@@ -26,18 +26,13 @@ Recorded upstream metadata discrepancy
 
 Dependency inventory
 
-- [bundled-native] miniaudio 0.11.25 — MIT — https://github.com/mackron/miniaudio/tree/0.11.25
 - [bundled-native] NumPy macOS Accelerate wheel native extensions 2.5.1 — BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 — https://files.pythonhosted.org/packages/b5/59/2b844c7a6e9deff69b404a66221e1542937734f65d5e6e39411876053862/numpy-2.5.1-cp314-cp314-macosx_14_0_arm64.whl
 - [bundled-native] SQLCipher Community Edition 4.12.0 — BSD-3-Clause — https://github.com/sqlcipher/sqlcipher/tree/v4.12.0
   - SQLite 3.51.1 — LicenseRef-SQLite-Public-Domain — https://www.sqlite.org/2025/sqlite-src-3510100.zip
-- [font-asset] geist-mono 5.2.8 — OFL-1.1 — https://registry.npmjs.org/@fontsource/geist-mono/-/geist-mono-5.2.8.tgz
-- [font-asset] geist-sans 5.2.5 — OFL-1.1 — https://registry.npmjs.org/@fontsource/geist-sans/-/geist-sans-5.2.5.tgz
 - [javascript] @babel/helper-string-parser 7.29.7 — MIT — https://registry.npmjs.org/@babel/helper-string-parser/-/helper-string-parser-7.29.7.tgz
 - [javascript] @babel/helper-validator-identifier 7.29.7 — MIT — https://registry.npmjs.org/@babel/helper-validator-identifier/-/helper-validator-identifier-7.29.7.tgz
 - [javascript] @babel/parser 7.29.7 — MIT — https://registry.npmjs.org/@babel/parser/-/parser-7.29.7.tgz
 - [javascript] @babel/types 7.29.7 — MIT — https://registry.npmjs.org/@babel/types/-/types-7.29.7.tgz
-- [javascript] @fontsource/geist-mono 5.2.8 — OFL-1.1 — https://registry.npmjs.org/@fontsource/geist-mono/-/geist-mono-5.2.8.tgz
-- [javascript] @fontsource/geist-sans 5.2.5 — OFL-1.1 — https://registry.npmjs.org/@fontsource/geist-sans/-/geist-sans-5.2.5.tgz
 - [javascript] @intlify/core-base 11.4.6 — MIT — https://registry.npmjs.org/@intlify/core-base/-/core-base-11.4.6.tgz
 - [javascript] @intlify/devtools-types 11.4.6 — MIT — https://registry.npmjs.org/@intlify/devtools-types/-/devtools-types-11.4.6.tgz
 - [javascript] @intlify/message-compiler 11.4.6 — MIT — https://registry.npmjs.org/@intlify/message-compiler/-/message-compiler-11.4.6.tgz
@@ -98,17 +93,14 @@ Dependency inventory
 - [python] anyio 4.14.2 — MIT — https://files.pythonhosted.org/packages/61/cc/a381afa6efea9f496eff839d4a6a1aed3bfafc7b3ab4b0d1b243a12573dd/anyio-4.14.2.tar.gz
 - [python] bidict 0.23.1 — MPL-2.0 — https://files.pythonhosted.org/packages/9a/6e/026678aa5a830e07cd9498a05d3e7e650a4f56a42f267a53d22bcda1bdc9/bidict-0.23.1.tar.gz
 - [python] certifi 2026.6.17 — MPL-2.0 — https://files.pythonhosted.org/packages/c9/c7/424b75da314c1045981bd9777432fad05a9e0c69daa4ed7e308bbaffe405/certifi-2026.6.17.tar.gz
-- [python] cffi 2.1.0 — MIT-0 — https://files.pythonhosted.org/packages/57/5f/ff100cae70ebe9d8df1c01a00e510e45d9adb5c1fdda84791b199141de97/cffi-2.1.0.tar.gz
 - [python] click 8.4.2 — BSD-3-Clause — https://files.pythonhosted.org/packages/76/d4/81420972a676e8ffea40450d8c8c92943e7218a78fe9b64359836cc9876b/click-8.4.2.tar.gz
 - [python] construct 2.10.70 — MIT — https://files.pythonhosted.org/packages/02/77/8c84b98eca70d245a2a956452f21d57930d22ab88cbeed9290ca630cf03f/construct-2.10.70.tar.gz
 - [python] h11 0.16.0 — MIT — https://files.pythonhosted.org/packages/01/ee/02a2c011bdab74c6fb3c75474d40b3052059d95df7e73351460c8588d963/h11-0.16.0.tar.gz
 - [python] idna 3.18 — BSD-3-Clause — https://files.pythonhosted.org/packages/cd/63/9496c57188a2ee585e0f1db071d75089a11e98aa86eb99d9d7618fc1edce/idna-3.18.tar.gz
-- [python] miniaudio 1.71 — MIT — https://files.pythonhosted.org/packages/d8/d5/e5439dc08561f73656bfeb3340fc64ab63163e101426593d8fb9a025ff1e/miniaudio-1.71.tar.gz
 - [python] mutagen 1.48.1 — GPL-2.0-or-later — https://files.pythonhosted.org/packages/df/70/1675da133ea92227da41bf5b24e1c66be597ff736a1533ade41da986852f/mutagen-1.48.1.tar.gz
 - [python] numpy 2.5.1 — BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 — https://files.pythonhosted.org/packages/22/fd/89965aa4ac08c74998539fcbf24fa3540f3e15237fbeb6bcf9c908f4aade/numpy-2.5.1.tar.gz
 - [python] packaging 26.2 — Apache-2.0 OR BSD-2-Clause — https://files.pythonhosted.org/packages/d7/f1/e7a6dd94a8d4a5626c03e4e99c87f241ba9e350cd9e6d75123f992427270/packaging-26.2.tar.gz
 - [python] psutil 7.2.2 — BSD-3-Clause — https://files.pythonhosted.org/packages/aa/c6/d1ddf4abb55e93cebc4f2ed8b5d6dbad109ecb8d63748dd2b20ab5e57ebe/psutil-7.2.2.tar.gz
-- [python] pycparser 3.0 — BSD-3-Clause — https://files.pythonhosted.org/packages/1b/7d/92392ff7815c21062bea51aa7b87d45576f649f16458d78b7cf94b9ab2e6/pycparser-3.0.tar.gz
 - [python] pyrekordbox 0.4.4 — MIT — https://files.pythonhosted.org/packages/39/8b/8fb7f21f4eb676df35c53214129ad33624634e2b678069abbf6a88509c6b/pyrekordbox-0.4.4.tar.gz
 - [python] python-dateutil 2.9.0.post0 — Apache-2.0 OR BSD-3-Clause — https://files.pythonhosted.org/packages/66/c0/0c8b6ad9f17a802ee498c46e004a0eb49bc148f2fd230864601a86dcf6db/python-dateutil-2.9.0.post0.tar.gz
 - [python] rapidfuzz 3.14.5 — MIT — https://files.pythonhosted.org/packages/2c/21/ef6157213316e85790041254259907eb722e00b03480256c0545d98acd33/rapidfuzz-3.14.5.tar.gz

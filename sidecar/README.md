@@ -1,9 +1,10 @@
 # sidecar — Python domain engine
 
 All of Syncbox's domain logic lives here: Spotify sync, matching, events,
-duplicates/missing/untagged, Smart Fixes, quality verdicts, Doctor. It is a
-Starlette app served by uvicorn on `127.0.0.1:8766` (REST + one SSE job
-stream), spawned and supervised by the Tauri shell. Spotify PKCE uses a
+performances, the checks of the collection (duplicates, missing files, tracks
+without a tag, titles), backups. It is a Starlette app served by uvicorn on
+`127.0.0.1:8766` (REST + one SSE job stream), spawned and supervised by the
+Tauri shell. Spotify PKCE uses a
 separate access-log-free listener on the exact
 `http://127.0.0.1:8765/callback`; it exists only during an authorization
 attempt and closes after a terminal response, timeout, disconnect, or process
@@ -16,6 +17,11 @@ shutdown.
   timestamped backup, freshness fingerprint, soft-delete discipline.
 - Rekordbox writes: [src/syncbox/rb_write.py](src/syncbox/rb_write.py)
   (pyrekordbox; also maintains `masterPlaylists6.xml`).
+- One lock guards the app database and the snapshot of the collection. Network
+  requests and downloads never run while holding it: the interface stays
+  responsive during a sync.
+- The log records every write request with its status and duration, and any
+  request slower than half a second.
 - App DB migrations: plain SQL in
   [src/syncbox/migrations/](src/syncbox/migrations/), applied via
   `PRAGMA user_version`.
@@ -37,7 +43,7 @@ without creating application data:
 dist/syncbox-sidecar/syncbox-sidecar --packaging-check
 ```
 
-That check imports the packaged CA bundle, audio/native stack, Rekordbox
+That check imports the packaged CA bundle, the tag reader, the Rekordbox
 reader, Trash integration, and the local SQLCipher CommonCrypto extension,
 then opens an in-memory encrypted database and reports the provider/status.
 The release scanner in `scripts/run_phase6_packaging.py`

@@ -437,3 +437,51 @@ def test_read_rb_plays_normalizes_the_rekordbox_shape(tmp_path, monkeypatch):
     assert rows[1]["title"] is None  # obfuscated -> pending API resolution
     assert rows[1]["spotify_track_id"] == "190jyVPHYjAqEaOGmMzdyk"
     assert rows[1]["played_at"] == "2026-07-05 03:32:36"
+
+
+def _event(conn, name, content_ids, status="applied"):
+    event_id = conn.execute(
+        "INSERT INTO events (name, slug, default_tag, staging_dir) VALUES (?, ?, ?, '')",
+        (name, name, name),
+    ).lastrowid
+    conn.executemany(
+        "INSERT INTO event_tracks (event_id, title, content_id, status) VALUES (?, ?, ?, ?)",
+        [(event_id, f"T{cid}", cid, status) for cid in content_ids],
+    )
+    return event_id
+
+
+def test_played_event_is_the_one_whose_tracks_were_played(conn):
+    """Naming by content, not by date: it also works for USB imports, whose
+    timestamps are the import moment."""
+    ingest(
+        conn,
+        [
+            play(f"u{i}", "s1", f"2026-07-04 22:{i:02}:00", track_no=i, content_id=str(i))
+            for i in range(30)
+        ],
+    )
+    rebuild(conn)
+    performance_id = list_performances(conn)[0]["id"]
+    # 9 shared tracks: too few to be sure
+    _event(conn, "Small", [str(i) for i in range(9)])
+    assert performances.played_event(conn, performance_id) is None
+    # 12 shared out of 60: mostly not played, probably another gig
+    _event(conn, "Big", [str(i) for i in range(18, 78)])
+    assert performances.played_event(conn, performance_id) is None
+    wedding = _event(conn, "Wedding", [str(i) for i in range(5, 25)])
+    assert performances.played_event(conn, performance_id) == {
+        "id": wedding,
+        "name": "Wedding",
+        "played": 20,
+        "total": 20,
+    }
+
+
+def test_typed_gig_date_survives_the_reclustering_and_orders_the_list(conn):
+    ingest(conn, [play("u1", "s1", "2026-08-21 20:00:00"), play("u2", "s2", "2026-08-10 20:00:00")])
+    rebuild(conn)
+    imported = list_performances(conn)[0]["id"]
+    conn.execute("UPDATE performances SET played_on = '2026-08-01' WHERE id = ?", (imported,))
+    rebuild(conn)
+    assert [p["played_on"] for p in list_performances(conn)] == [None, "2026-08-01"]

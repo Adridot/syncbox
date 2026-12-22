@@ -26,7 +26,11 @@ def archive(tmp_path, monkeypatch, *, protocol=1):
 
 def test_install_checks_archive_and_protocol_and_preserves_previous_install(tmp_path, monkeypatch):
     path, expected = archive(tmp_path, monkeypatch)
+    earlier = web_audio.component_root(tmp_path).with_name('0.0.1')
+    earlier.mkdir(parents=True)
+    assert web_audio.component_status(tmp_path)['size'] == expected['size']
     assert web_audio.install_component(tmp_path)['installed']
+    assert not earlier.exists()
     installed = web_audio.component_root(tmp_path) / web_audio.NAME
     original = installed.read_bytes()
     path.write_bytes(b'corrupted')

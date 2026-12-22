@@ -9,17 +9,17 @@ against the manifest embedded in the matching application.
 
 ## User workflow
 
-In an existing event, paste a track, album or playlist link and choose **Preview**.
-For a YouTube video with playlist context, select the video or the playlist.
-Review the source order, unavailable entries and existing tracks, then confirm
-the selected subset. Removed/ignored tracks require the explicit re-add option.
+In an existing event, paste one or several links. A single track goes straight
+into the event; an album or a playlist opens a list where you choose what to
+take. For a YouTube video with playlist context, select the video or the
+playlist. Removed/ignored tracks require the explicit re-add option.
 Confirmation saves a snapshot; it does not synchronize that playlist or download
-any audio. Reopening the event restores the preview or committed result.
+any audio. Reopening the event restores a list left unconfirmed.
 
 Download missing audio separately. Spotify keeps its existing Deezer ISRC/manual
 association. Direct Deezer, YouTube and SoundCloud rows require the exact linked
 item. An approximate local recording cannot replace it automatically. You can
-explicitly select a local file in the Missing center; its path and hash are
+explicitly choose a file of yours from the missing track; its path and hash are
 recorded. Acquisition jobs persist source intent and publication hashes, so a
 restart can finish publication without downloading a second copy. Source quality
 and measured output properties remain distinct when a conversion is necessary.

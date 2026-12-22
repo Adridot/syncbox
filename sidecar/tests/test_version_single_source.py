@@ -118,7 +118,7 @@ def test_vite_injects_the_version():
 
 
 def test_no_hardcoded_version_in_the_ui_spots():
-    for spot in ("components/AppSidebar.vue", "screens/SettingsScreen.vue"):
+    for spot in ("screens/SettingsScreen.vue", "screens/settings/GeneralSettings.vue"):
         text = (REPO / "ui" / "src" / spot).read_text()
         assert "__APP_VERSION__" in text, f"{spot} no longer renders the injected version"
         hardcoded = re.findall(r"\bv\d+\.\d+", text)

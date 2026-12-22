@@ -1,47 +1,51 @@
 <script setup lang="ts">
-// 428 consent broker host (M4-PLAN §4): the API client asks HERE before
-// re-calling once with the consent flag. Concurrent consents are QUEUED
-// FIFO — never a single overwritten slot that would strand a promise and
-// leave jobRunning stuck (REMARKS review finding). Consent is per-call,
-// never remembered.
+// Two things the Rekordbox backup cannot undo: a file erased from a disk with
+// no trash, and cue points when an audio file is replaced. The API client asks
+// here before going on. Requests queue up; a consent is never remembered.
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 import { type ApiErrorBody, setConsentBroker } from '../api/client'
-import AnlzReplaceModal from './AnlzReplaceModal.vue'
-import IrreversibleDeleteModal from './IrreversibleDeleteModal.vue'
+import ModalShell from './ModalShell.vue'
 
-interface PendingConsent {
-  body: ApiErrorBody
-  resolve: (granted: boolean) => void
-}
-
-const queue = ref<PendingConsent[]>([])
+const { t } = useI18n()
+const queue = ref<Array<{ body: ApiErrorBody; resolve: (granted: boolean) => void }>>([])
+const understood = ref(false)
 
 onMounted(() =>
-  setConsentBroker(
-    (body) =>
-      new Promise<boolean>((resolve) => {
-        queue.value.push({ body, resolve })
-      }),
-  ),
+  setConsentBroker((body) => new Promise((resolve) => queue.value.push({ body, resolve }))),
 )
 onBeforeUnmount(() => setConsentBroker(null))
 
 function settle(granted: boolean) {
+  understood.value = false
   queue.value.shift()?.resolve(granted)
 }
 </script>
 
 <template>
-  <IrreversibleDeleteModal
-    v-if="queue[0]?.body.consent === 'permanent_delete'"
-    :path="queue[0].body.path"
-    @cancel="settle(false)"
-    @confirm="settle(true)"
-  />
-  <AnlzReplaceModal
-    v-else-if="queue[0]?.body.consent === 'anlz'"
-    @cancel="settle(false)"
-    @confirm="settle(true)"
-  />
+  <ModalShell
+    v-if="queue[0]?.body.consent"
+    :key="queue[0].body.path"
+    :title="t(`consent.${queue[0].body.consent}.title`)"
+    @close="settle(false)"
+  >
+    <p>{{ t(`consent.${queue[0].body.consent}.body`) }}</p>
+    <div v-if="queue[0].body.path" class="path">{{ queue[0].body.path }}</div>
+    <p>{{ t(`consent.${queue[0].body.consent}.safe`) }}</p>
+    <label class="check">
+      <input v-model="understood" type="checkbox" />
+      {{ t(`consent.${queue[0].body.consent}.check`) }}
+    </label>
+    <template #foot>
+      <button class="btn-secondary" @click="settle(false)">{{ t('common.cancel') }}</button>
+      <button
+        :class="queue[0].body.consent === 'permanent_delete' ? 'btn-danger' : 'btn-primary'"
+        :disabled="!understood"
+        @click="settle(true)"
+      >
+        {{ t(`consent.${queue[0].body.consent}.confirm`) }}
+      </button>
+    </template>
+  </ModalShell>
 </template>

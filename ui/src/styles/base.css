@@ -1,4 +1,5 @@
-/* Minimal app-wide base — everything else is component-scoped. */
+/* The shared vocabulary of the app: every screen is built from these classes,
+   so a component only styles what is specific to it. */
 
 :root {
   color-scheme: dark;
@@ -6,7 +7,7 @@
 
 @supports (scrollbar-color: auto) {
   :root {
-    scrollbar-color: var(--scrollbar-thumb) transparent;
+    scrollbar-color: var(--line-strong) transparent;
   }
 }
 
@@ -18,16 +19,15 @@ html,
 body {
   margin: 0;
   height: 100%;
-  /* desktop app, not a web page: the window itself never scrolls — only the
-     inner content region does (owner feedback 07/07) */
+  /* a desktop app: the window never scrolls, only the panes do */
   overflow: hidden;
 }
 
 body {
   background: var(--bg-base);
-  color: var(--text-primary);
-  font-family: var(--font-ui);
-  font-size: var(--size-body);
+  color: var(--text);
+  font: var(--size-body) / 1.4 var(--font-ui);
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -35,15 +35,42 @@ body {
   height: 100%;
 }
 
-button {
+h1,
+h2,
+h3,
+p {
+  margin: 0;
   font: inherit;
 }
+h1 {
+  font-size: var(--size-title);
+  font-weight: 600;
+  line-height: 30px; /* the buttons beside it */
+}
+h2 {
+  font-size: var(--size-large);
+  font-weight: 600;
+}
+h3 {
+  font-weight: 600;
+}
 
-/* Desktop chrome and action controls should behave like native controls: a
-   pointer drag must not highlight their labels. Keep this selective rather
-   than applying it to the application root so useful content remains
-   copyable. The prefixed property covers the WKWebView compatibility alias. */
-.sidebar,
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+/* Controls behave like native ones: dragging over them never selects their
+   label. Content stays selectable. */
+.titlebar,
 button,
 a,
 label,
@@ -56,162 +83,448 @@ select,
   user-select: none;
 }
 
-/* Shared control vocabulary (SPEC-DESIGN §7.3) — one definition per tone,
-   consumed by every screen instead of per-component copies. */
+/* --- text ---------------------------------------------------------------- */
+.dim {
+  color: var(--text-dim);
+}
+.soft {
+  color: var(--text-soft);
+}
+.cue {
+  color: var(--cue);
+}
+.play {
+  color: var(--play);
+}
+.stop {
+  color: var(--stop);
+}
+.path {
+  font: var(--size-small) / 1.5 var(--font-mono);
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.spacer {
+  flex: 1;
+}
+
+/* --- buttons ------------------------------------------------------------- */
 .btn-primary,
 .btn-secondary,
-.btn-danger {
-  padding: 9px 15px;
-  border-radius: 9px;
-  font-size: 13px;
-  cursor: pointer;
-  white-space: nowrap;
-  text-decoration: none;
+.btn-play,
+.btn-danger,
+.btn-quiet,
+.btn-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
+  flex: none;
+  min-height: var(--control);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  font-weight: 500;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
 }
 .btn-primary {
-  background: var(--accent);
-  border: 1px solid var(--accent);
-  color: #06131f;
-  font-weight: 600;
+  background: var(--text);
+  color: var(--bg-side);
+}
+.btn-primary:hover {
+  background: #fff;
 }
 .btn-secondary {
-  background: #14171f;
-  border: 1px solid #2a3140;
-  color: var(--text-secondary-bright);
-  font-weight: 500;
+  background: var(--bg-high);
+  color: var(--text);
 }
-.btn-danger {
-  background: var(--danger);
-  border: 1px solid var(--danger);
-  color: #1f0606;
+.btn-secondary:hover {
+  background: #474747;
+}
+/* the one green button: it writes to Rekordbox */
+.btn-play {
+  background: var(--play);
+  color: var(--play-ink);
   font-weight: 600;
 }
-.btn-primary:disabled,
-.btn-secondary:disabled,
-.btn-danger:disabled {
-  opacity: 0.55;
-  cursor: default;
+.btn-play:hover {
+  background: #6bdb95;
 }
-
-/* R2: the ↻ glyph renders thinner/smaller in Geist than in the mockup's
-   system font — size/weight compensation, no glyph/asset swap. */
+.btn-danger {
+  background: var(--stop-fill);
+  color: #fff;
+}
+.btn-danger:hover {
+  background: #d4463a;
+}
+.btn-quiet {
+  padding: 0 8px;
+  color: var(--text-soft);
+}
 .btn-icon {
-  color: var(--accent);
-  font-size: 1.15em;
-  font-weight: 700;
+  width: var(--control);
+  padding: 0;
+  color: var(--text-soft);
+}
+.btn-quiet:hover,
+.btn-icon:hover {
+  background: var(--bg-high);
+  color: var(--text);
+}
+button:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.link,
+summary {
+  min-height: 24px;
+}
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.link:hover {
+  text-decoration-color: var(--text);
 }
 
-@keyframes slideup {
-  from {
-    transform: translateY(14px);
-    opacity: 0;
-  }
-  to {
-    transform: translateY(0);
-    opacity: 1;
-  }
-}
-
-@keyframes shimmer {
-  from {
-    background-position: -200px 0;
-  }
-  to {
-    background-position: 200px 0;
-  }
-}
-
-@keyframes barflow {
-  from {
-    background-position: 0 0;
-  }
-  to {
-    background-position: 24px 0;
-  }
-}
-
-/* One dark field style for EVERY text input (owner feedback 16/07/2026: the
-   Deezer search field rendered browser-white) — same vocabulary as
-   .btn-secondary; component-scoped styles may still override locally. */
-input[type='text'],
-input[type='number'],
-input[type='search'],
-input[type='url'],
-input[type='password'],
+/* --- fields -------------------------------------------------------------- */
+input:not([type='checkbox'], [type='radio'], [type='range']),
 textarea,
 select {
-  background: #14171f;
-  border: 1px solid #2a3140;
-  color: var(--text-primary);
-  border-radius: 8px;
-  padding: 8px 11px;
-  font: inherit;
-  font-size: 13px;
+  min-height: var(--control);
+  min-width: 0;
+  padding: 4px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-side);
+  color: var(--text);
 }
-input[type='text'],
-input[type='number'],
-input[type='search'],
-input[type='url'],
-input[type='password'],
+input:not([type='checkbox'], [type='radio'], [type='range']),
 textarea {
   -webkit-user-select: text;
   user-select: text;
 }
-input[type='text']:focus-visible,
-input[type='number']:focus-visible,
-input[type='search']:focus-visible,
-input[type='url']:focus-visible,
-input[type='password']:focus-visible,
-textarea:focus-visible,
-select:focus-visible {
-  outline: none;
-  border-color: var(--accent-border);
+::placeholder {
+  color: var(--text-dim);
 }
-input::placeholder,
-textarea::placeholder {
-  color: var(--text-muted);
+input[type='checkbox'],
+input[type='radio'] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--text);
+  cursor: pointer;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.field > label,
+.field-label {
+  font-weight: 500;
+}
+.field-help {
+  color: var(--text-dim);
+  font-size: var(--size-small);
+  max-width: 68ch;
+}
+.field-error {
+  color: var(--stop);
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  cursor: pointer;
 }
 
-/* Instant tooltip for icon-only controls (owner feedback 16/07/2026): the
-   native title needs a ~1 s hover — data-tip shows right away, BELOW-right
-   of the control (above would clip under sticky heads / scroll containers
-   for the first table rows). Pair with aria-label for screen readers. */
-[data-tip] {
+/* one answer among several, in a dialog */
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.choice:has(input:checked) {
+  border-color: var(--text);
+  background: var(--bg-high);
+}
+.choice > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.choice b {
+  color: var(--text);
+}
+
+/* --- list on the left, detail on the right: the frame of every screen ---- */
+.split {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+}
+@media (max-width: 1100px) {
+  .split {
+    grid-template-columns: 236px minmax(0, 1fr);
+  }
+}
+.split-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--bg-side);
+}
+.split-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 12px 8px;
+}
+.split-items {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 8px 12px;
+  list-style: none;
+}
+.split-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+.split-item {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.split-item:hover {
+  background: var(--bg-raised);
+}
+.split-item[aria-current='true'],
+.split-item[aria-current='page'] {
+  background: var(--bg-high);
+}
+.split-item .name {
+  display: block;
+  font-weight: 500;
+}
+.split-item .state {
+  display: block;
+  font-size: var(--size-small);
+  color: var(--text-dim);
+}
+.split-item .state.cue {
+  color: var(--cue);
+}
+/* a number at the end of a list entry */
+.split-item.with-count {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.split-item.with-count .name {
+  flex: 1;
+}
+.split-detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
   position: relative;
 }
-[data-tip]::after {
-  content: attr(data-tip);
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  background: var(--surface-raised);
-  border: 1px solid var(--border-2);
-  color: var(--text-secondary-bright);
-  font-size: 11px;
-  font-weight: 500;
-  padding: 3px 8px;
-  border-radius: 6px;
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s ease 0.1s;
-  z-index: 40;
+.detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px 20px 10px;
 }
-[data-tip]:hover::after,
-[data-tip]:focus-visible::after {
-  opacity: 1;
+.detail-head > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.detail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 20px 24px;
 }
 
-/* Selection targets are comfortable everywhere (owner feedback 07/07/2026):
-   18px boxes, accent-tinted, and the pointer shows they are clickable. */
-input[type='checkbox'] {
-  width: 18px;
-  height: 18px;
-  accent-color: var(--accent);
+/* one thing to know under the heading, and the way to act on it */
+.hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 0 20px 10px;
+  color: var(--text-soft);
+}
+
+/* --- filters: they also carry the legend of the status colours ------------ */
+.filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 0 14px 6px;
+}
+.filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-soft);
   cursor: pointer;
-  flex: none;
+}
+.filter:hover {
+  background: var(--bg-raised);
+}
+.filter[aria-pressed='true'] {
+  background: var(--bg-high);
+  color: var(--text);
+}
+.filter .n {
+  color: var(--text-dim);
+}
+
+/* --- track tables --------------------------------------------------------- */
+.table {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+}
+.table-head,
+.row {
+  display: grid;
+  align-items: center;
+  column-gap: 14px;
+  padding: 0 20px;
+}
+/* inside the scrolling body: the columns line up whatever the scrollbar takes */
+.table-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  min-height: 28px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-base);
+  color: var(--text-dim);
+  font-size: var(--size-small);
+}
+.table-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.v-rows {
+  position: relative;
+  width: 100%;
+}
+.v-rows > .row {
+  position: absolute;
+  inset: 0 0 auto;
+}
+.row {
+  min-height: var(--row);
+}
+.row:hover {
+  background: var(--bg-raised);
+}
+.row[data-selected='true'] {
+  background: var(--bg-high);
+}
+.row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+.row-note {
+  grid-column: 1 / -1;
+  margin-top: -5px;
+  padding-bottom: 8px;
+  color: var(--text-dim);
+  font-size: var(--size-small);
+}
+.title-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* a cue button blinks while the player gets ready */
+@keyframes cue {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* --- messages ------------------------------------------------------------- */
+.empty {
+  max-width: 420px;
+  margin: 72px auto 0;
+  padding: 0 24px;
+  color: var(--text-soft);
+  text-align: center;
+}
+.empty h2 {
+  margin-bottom: 6px;
+  color: var(--text);
+}
+.empty button {
+  margin-top: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

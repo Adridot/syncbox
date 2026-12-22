@@ -1,21 +1,21 @@
 # User Guide
 
-Syncbox 0.2.2 supports macOS 14 or later on Apple Silicon. It is an ad-hoc
+Syncbox supports macOS 14 or later on Apple Silicon. It is an ad-hoc
 signed application with no Developer ID signature, notarization, or automatic
 updater. Public availability and successful download-back evidence are recorded in the
 release closure report (archived in git history).
 
 ## Install and first launch
 
-1. Obtain `Syncbox-0.2.2-macos-arm64.zip` from the verified
-   [GitHub Release](https://github.com/Adridot/syncbox/releases/tag/v0.2.2),
-   unzip it, and move `Syncbox.app` to Applications if desired.
+1. Download the disk image from the
+   [latest release](https://github.com/Adridot/syncbox/releases/latest), open it,
+   and drag `Syncbox.app` to Applications.
 2. Launch the app once. If macOS blocks an artifact you trust, open **System
    Settings → Privacy & Security**, select **Open Anyway**, then confirm
    **Open**. See Apple's current
    [unknown-developer guidance](https://support.apple.com/guide/mac-help/mh40616/mac).
 
-3. In onboarding, select the Rekordbox `master.db` file and a storage root.
+3. On the first page, select the Rekordbox `master.db` file and a storage root.
    The usual Rekordbox path is
    `~/Library/Pioneer/rekordbox/master.db`. Syncbox validates both paths before
    showing them as ready.
@@ -37,10 +37,12 @@ encrypted SQLCipher secret store protected by an owner-only per-install key.
 Syncbox does not use Keychain in this ad-hoc-signed, non-Developer-ID release.
 The durable macOS bundle identifier is `io.github.adridot.syncbox`; changing
 to that identifier does not move this product-named data directory, so existing
-settings and encrypted secrets remain available after an update. Because the
-identifier also changes the WKWebView storage namespace, the onboarding dialog
-may appear once after this update; completing or dismissing it does not replace
-the preserved database or secret store.
+settings and encrypted secrets remain available after an update.
+
+An update may add columns to that database, and an older version then refuses to
+open it. Syncbox first keeps a copy of it as it was, `syncbox.db.v12` for
+example. To go back to the older version, quit Syncbox and put that copy in the
+place of `syncbox.db`.
 
 ## Rekordbox write safety
 
@@ -63,93 +65,71 @@ does not move or rename ordinary library audio as a background action.
 
 ## Main screens
 
-### Dashboard
-
-The Dashboard summarizes configuration, Rekordbox status, followed sources,
-events, review work, backups, and current jobs. The activity list is fed by the
-local SSE connection. If the backend cannot recover after bounded restarts, an
-overlay explains that the backend is unavailable and offers a manual restart.
-
-### Library
-
-Add a Spotify playlist as a source, synchronize it, review ISRC/fuzzy matches,
-assign MyTags, and apply selected matches while Rekordbox is closed. Removed or
-ambiguous tracks remain review items; Syncbox does not silently apply them.
-
-Tracks missing from the owned collection are handled through the Missing
-center. Beatport and Bandcamp searches remain the primary path and open in the
-system browser. Syncbox can also use a separately distributed optional Deezer
-component after explicit setup; it is disabled by default and never required
-for the base application.
+The title bar holds the four places and the settings (⌘1 to ⌘4, and ⌘,). It
+also says what Syncbox is doing, and when it waits for you to quit Rekordbox.
+Everything can be prepared while Rekordbox is open; only writing needs it closed.
 
 ### Events
 
-Create an event from a Spotify playlist or as a manual event, review its
-matches, add individual Spotify track links, and claim lawfully obtained files
-from the event staging folder. Applying creates or updates the event MyTag and
-smart playlist. Re-applying handles only the pending delta.
+One event per gig. Create it from a Spotify playlist, or empty, then paste links
+to tracks, albums or playlists. The strip shows the whole set, one cell per
+track. Each missing track carries its own actions: buy it on Beatport or
+Bandcamp, use a file you have, or download it with the optional add-on. Store
+results are searches, not guaranteed matches: check the version before buying.
+**Add files from a folder…** opens the folder of the event; what you drop there
+is picked up when you come back.
 
-Event deletion always presents an exact preview. A retained staging track with
-other active MyTags is migrated to
-`<storage root>/rekordbox/Collection/` while preserving its Rekordbox content
-identity and memberships. Already-permanent files stay in place. Event-only
-managed files follow the guarded delete path.
+**Apply to Rekordbox** creates or updates the tag and the smart playlist of the
+event. Applying again only writes what changed. When several recordings could be
+the right one, pick the version; when a track leaves the Spotify playlist, keep
+it or remove it.
 
-### Collection Health
+Deleting one or several events always shows what goes first. A downloaded track
+that also carries other tags is kept: its file moves to
+`<storage root>/rekordbox/Collection/`, with its cue points and its playlists.
+Files you already had do not move.
 
-The Health hub contains five tabs:
+### Performances
 
-- **Duplicates**: review proposed duplicate groups and choose the keeper;
-- **Missing**: repair missing Rekordbox file references;
-- **Untagged**: review structurally untagged or suspicious entries;
-- **Smart Fixes**: preview conservative metadata corrections before applying;
-- **Backups**: inspect, rotate, and restore guarded Rekordbox backups, and
-  reconcile event downloads whose recording (same ISRC) was already in the
-  collection.
+Your sets, rebuilt from the Rekordbox history. **Gigs** shows those of 25 tracks
+or more and those you named; **All** shows everything. A set copied from a USB
+stick lost its date: type it. **Create the Rekordbox playlist** writes the
+tracklist in the order it was played.
 
-Audio-quality diagnostics are local and read-only. An uncertain spectral
-cutoff is keeper-neutral; it is not presented as proof of a lossy transcode.
+### Library
 
-### Missing
+Follow the Spotify playlists you sort your music with, and choose the Rekordbox
+tag their tracks get. Syncbox reads them again once a day, or when you ask, and
+each playlist says what is left to find and to apply. **Set aside** hides a track
+you do not want. Stopping to follow a playlist changes nothing in Rekordbox.
 
-The Missing center separates library, event, and Rekordbox-collection scopes.
-For a missing acquisition, open a Beatport or Bandcamp search and buy from the
-artist/store, then place or select the file you lawfully own and relink it.
-Store results are searches, not guaranteed exact matches; verify artist,
-title, version, and duration before buying.
+### Collection
 
-For optional Deezer acquisition:
-
-1. Enable it in Settings.
-2. Save a valid Premium credential. The value is sent only to the local
-   sidecar, stored in the encrypted secret database, and immediately cleared
-   from the input field.
-3. Install the matching component. Local archive installation is validated.
-   Online installation becomes available only after the exact versioned macOS
-   arm64 archive is published to the matching GitHub Release and downloaded
-   back for verification. Syncbox checks its exact byte size and SHA-256,
-   extracts it into app data, and runs its self-check before marking it ready.
-4. Start acquisition explicitly from a missing track with a valid ISRC.
-
-The component is Deezer-only at the Syncbox interface. It does not expose
-SoundCloud or invoke ffmpeg. Each job passes the credential through an
-owner-only one-shot file, never as a command-line value. Purchase links remain
-available even when the component is absent or disabled. Only acquire music
-when your account and local law authorize it.
+Four checks, each with its count: duplicates, missing files, tracks without a
+tag, titles to clean up. The suggested copy of a duplicate is the one whose file
+is there, then the best quality, then the one with cue points, then the one you
+play. Nothing is written before you confirm.
 
 ### Settings
 
-Settings contains the Spotify Client ID and connection flow, optional Deezer
-enablement and component controls, Rekordbox and storage paths, backup
-retention, language, matching controls, and transfer tools. Secret fields are
-write-only: the UI receives only a boolean indicating whether a value exists.
-Blank credential updates preserve an existing value.
+- **Music services**: the Spotify connection, and the optional download add-ons.
+- **Folders**: the Rekordbox database and your music folder.
+- **Backups**: how many recent backups to keep (20 by default), and the way back
+  to any of them. Older ones thin out by themselves: one per day for a month,
+  then one per week, then one per month for a year. 0 keeps them all.
+- **General**: language, moving to another computer, and the log.
 
-**Settings export** creates JSON containing portable non-secret settings.
-**All-data export** creates one coherent Syncbox SQLite snapshot. Neither
-format contains OAuth tokens or the Deezer credential. All-data import
-validates and migrates a staged copy before atomically replacing current data
-and keeps a safety backup of the previous database.
+The settings file contains no secret. The complete export is one coherent copy
+of the Syncbox database. Neither contains the Spotify or Deezer session.
+Importing a complete export first saves the present data.
+
+### Optional downloads
+
+Buying stays the recommended way. The Deezer add-on is off by default: turn it on
+in **Settings → Music services**, install it, and save the session of a Premium
+account. Syncbox checks the size and the SHA-256 of the add-on before using it.
+YouTube and SoundCloud links use a separate add-on. Only download music when
+your account and local law allow it.
 
 ## Managed storage
 

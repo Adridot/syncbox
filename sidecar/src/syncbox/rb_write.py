@@ -22,6 +22,7 @@ from mutagen import File as MutagenFile
 from pyrekordbox.db6 import Rekordbox6Database, tables
 from pyrekordbox.db6.smartlist import LogicalOperator, Operator, SmartList
 
+from syncbox.matching import find_recording
 from syncbox.safety.paths import stored_form
 from syncbox.safety.statuses import reactivate_values, soft_delete_values
 from syncbox.spotify import SPOTIFY_TRACK_PREFIX
@@ -423,7 +424,7 @@ def add_streaming_content(db, spotify_track_id: str, length_seconds=None):
 
 # --- content -----------------------------------------------------------------------
 
-_FILE_TYPE_BY_EXT = {
+FILE_TYPE_BY_EXT = {
     ".mp3": int(tables.FileType.MP3),
     ".m4a": int(tables.FileType.M4A),
     ".flac": int(tables.FileType.FLAC),
@@ -483,9 +484,6 @@ def audio_metadata(path: Path) -> dict:
     }
 
 
-_audio_metadata = audio_metadata  # historical private name (legacy backfill)
-
-
 def _content_metadata(db, path: Path, metadata: dict) -> dict:
     audio = audio_metadata(path)
 
@@ -524,45 +522,6 @@ def _content_metadata(db, path: Path, metadata: dict) -> dict:
     }
 
 
-def _blank_metadata_value(value) -> bool:
-    return value in (None, "", 0, "0")
-
-
-def backfill_content_metadata(db, content_id: str, source: dict) -> tuple[str, ...]:
-    """Fill only the six supported blank fields on one existing content row."""
-    row = db.query(tables.DjmdContent).filter_by(ID=str(content_id)).one()
-    changed = []
-
-    if _blank_metadata_value(row.AlbumID) and source.get("album"):
-        album_artist_name = source.get("album_artist")
-        album_artist = (
-            find_or_create_artist(db, album_artist_name) if album_artist_name else None
-        )
-        row.AlbumID = find_or_create_album(db, source["album"], album_artist).ID
-        changed.append("album")
-
-    if _blank_metadata_value(row.GenreID) and source.get("genre"):
-        row.GenreID = find_or_create_genre(db, source["genre"]).ID
-        changed.append("genre")
-
-    direct_fields = {
-        "track_number": "TrackNo",
-        "disc_number": "DiscNo",
-        "release_date": "ReleaseDate",
-        "release_year": "ReleaseYear",
-    }
-    for source_name, column_name in direct_fields.items():
-        value = source.get(source_name)
-        if _blank_metadata_value(
-            getattr(row, column_name)
-        ) and not _blank_metadata_value(value):
-            setattr(row, column_name, value)
-            changed.append(source_name)
-
-    db.flush()
-    return tuple(changed)
-
-
 def add_content(db, staging_path, metadata: dict, *, storage_root):
     """New content row for a staged event file (SPEC-01 1.6, the POC 05
     phase-4 pattern verified on a real RB 7.x master.db).
@@ -596,7 +555,7 @@ def add_content(db, staging_path, metadata: dict, *, storage_root):
         # Unrecognized extensions land as FileType 0 (unknown); Rekordbox
         # re-derives the real type at import/analysis. Extend the
         # map only when a real event stages another container.
-        FileType=_FILE_TYPE_BY_EXT.get(path.suffix.lower(), 0),
+        FileType=FILE_TYPE_BY_EXT.get(path.suffix.lower(), 0),
         FileSize=file_stat.st_size,
         DeviceID=device.ID if device else None,
         MasterDBID=device.MasterDBID if device else None,
@@ -622,6 +581,37 @@ def find_active_content_by_path(db, stored_path: str):
         if not int(row.rb_local_deleted or 0):
             return row
     return None
+
+
+def import_recording(db, track: dict, collection: list[dict], storage_root) -> str:
+    """Content id of a downloaded track, creating an entry only when needed.
+
+    The same recording often arrives twice: it is in several followed
+    playlists, or in two events. One recording is one Rekordbox entry with
+    all the tags, whatever the number of files. ``collection``: the snapshot
+    rows, completed here so that the next track of the batch sees this one.
+    A track whose version was settled by hand keeps its own file.
+    """
+    stored = stored_form(track["staging_file_path"], storage_root)
+    existing = find_active_content_by_path(db, stored)
+    if existing is not None:
+        return str(existing.ID)
+    by_hand = (
+        track.get("chosen_content_id") is not None  # event track
+        or track.get("match_method") == "manual"  # library track
+    )
+    if not by_hand:
+        content_id = find_recording(track, collection)
+        if content_id is not None:
+            return str(content_id)
+    metadata = {
+        key: track[key] for key in ("title", "artist", "duration_ms", "isrc")
+    }
+    content = add_content(
+        db, track["staging_file_path"], metadata, storage_root=storage_root
+    )
+    collection.append({**metadata, "content_id": str(content.ID)})
+    return str(content.ID)
 
 
 def soft_delete_content(db, content_id: str) -> None:

@@ -22,7 +22,7 @@
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "theme": "Dark",
-        "backgroundColor": "#0a0c10",
+        "backgroundColor": "#1d1d1d",
         "trafficLightPosition": {
           "x": 16,
           "y": 18

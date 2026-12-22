@@ -1,0 +1,44 @@
+<script setup lang="ts">
+// The outcome of the last action, shown where it was made.
+import { useI18n } from 'vue-i18n'
+
+import Icon from './Icon.vue'
+
+export interface Notice {
+  tone: 'success' | 'error'
+  text: string
+}
+defineProps<{ notice: Notice | null }>()
+const emit = defineEmits<{ close: [] }>()
+const { t } = useI18n()
+</script>
+
+<template>
+  <div v-if="notice" class="notice" :data-tone="notice.tone" :role="notice.tone === 'error' ? 'alert' : 'status'">
+    <span class="text">{{ notice.text }}</span>
+    <slot />
+    <button class="btn-icon" :aria-label="t('common.close')" @click="emit('close')">
+      <Icon name="close" />
+    </button>
+  </div>
+</template>
+
+<style scoped>
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 20px 10px;
+  padding: 3px 4px 3px 12px;
+  border-left: 3px solid var(--play);
+  background: var(--bg-raised);
+}
+.notice[data-tone='error'] {
+  border-color: var(--stop);
+}
+.text {
+  flex: 1;
+  -webkit-user-select: text;
+  user-select: text;
+}
+</style>

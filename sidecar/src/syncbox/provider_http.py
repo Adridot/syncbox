@@ -101,7 +101,18 @@ def public_connection(address, timeout=15, source_address=None):
     raise last_error or OSError("provider_address_unavailable")
 
 
-def request(url, *, hosts, headers=None, data=None, method="GET", headers_only=False, max_bytes=4 * 1024 * 1024, timeout=15):
+class Unreachable(OSError):
+    """Nobody answered: offline, DNS failure, refused or timed-out connection."""
+
+
+def request(url, **options):
+    try:
+        return _request(url, **options)
+    except OSError as error:
+        raise Unreachable(str(error)) from error
+
+
+def _request(url, *, hosts, headers=None, data=None, method="GET", headers_only=False, max_bytes=4 * 1024 * 1024, timeout=15):
     deadline = time.monotonic() + 30
     origin = urlsplit(url).hostname
     for _ in range(6):

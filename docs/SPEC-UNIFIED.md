@@ -17,10 +17,10 @@
 | Project magnitude | **Decided** — rewrite *from scratch* |
 | Forks A, B, C, D | **Resolved** (§7.1). Tauri and the separate streamrip component are validated for local macOS Apple Silicon artifacts. Developer ID signing and notarization are explicitly deferred; they are not v1 POC gates. |
 | Questions §10.1–§10.8 | **Decided** (§7.2), sourced + verified (Phase 2 adversarial review) |
-| Questions §10.9 (UI/UX) & §10.10 (configurable matching) | **Implemented and tested** (§9): six routed destinations, deep-linked Health/Missing views, guided onboarding, and bounded advanced matching settings |
+| Questions §10.9 (UI/UX) & §10.10 (configurable matching) | **Implemented and tested, revised 2026-12** (§9): four places and the settings, one first page. Matching is fixed: its settings were never changed by anyone |
 | Decisions D1–D25 | **Integrated** (§7.3) |
 | SPEC-01 §9 non-negotiables | **Preserved** (§3), with reframing of the test contract |
-| Product scope (OVERHAUL-01, 2026-06-16) | **Integrated** (§4, §5.11–§5.13, §6.5, §6.12, §7.4, §8). macOS v1 includes A1 Smart Fixes, the conservative A3 spectral fallback, optional B1 Deezer/streamrip acquisition, and B2 legal Track Matcher. Full A3 classification is `NO-GO`: the fallback reports `ok` or `incertain` and never penalizes keeper selection. B1 returned `GO` on 2026-07-13 after a real full-track Deezer POC. A2/Chromaprint remains deferred. Event web-audio support is approved separately; see §5.7 and its release gates. |
+| Product scope (OVERHAUL-01, 2026-06-16) | **Integrated** (§4, §5.11–§5.13, §6.5, §6.12, §7.4, §8). macOS v1 includes A1 Smart Fixes, optional B1 Deezer/streamrip acquisition, and B2 legal Track Matcher. A3 (spectral analysis) was removed in 2026-12: its verdict never influenced anything (§5.12). B1 returned `GO` on 2026-07-13 after a real full-track Deezer POC. A2/Chromaprint remains deferred. Event web-audio support is approved separately; see §5.7 and its release gates. |
 
 ---
 
@@ -78,7 +78,7 @@ Handle the macOS TCC cloud-folder quirk through exact-path `Path.exists()` check
 
 `pyrekordbox` plus the inventoried local `sqlcipher3-wheels` CommonCrypto build for `master.db` (**writes `master.db`, cannot generally write ANLZ** — bounds reversibility, see §3.1/§5.1); Spotify Web API **OAuth PKCE** (read-only); `mutagen` (tags); and `rapidfuzz` (similarity). B1 uses streamrip, deezer-py, and Pillow only in the separate optional component; the base app must not depend on any Deezer acquisition package.
 
-**v1 additions (OVERHAUL-01 scope)**: `miniaudio` + direct `numpy` for the conservative, read-only A3 spectral diagnostic (§5.12); `urllib.parse` **stdlib** for B2 purchase links (§5.13, zero dependency and zero network on the app side); and Pillow 10.4.0 only in the optional component for artwork embedding. `fpcalc`/Chromaprint remains deferred to v2.
+**v1 additions (OVERHAUL-01 scope)**: `urllib.parse` **stdlib** for B2 purchase links (§5.13, zero dependency and zero network on the app side); and Pillow 10.4.0 only in the optional component for artwork embedding. `fpcalc`/Chromaprint remains deferred to v2.
 
 The owner accepted the inventoried non-permissive redistribution boundaries: mutagen GPL-2.0-or-later in the base; streamrip GPL-3.0-only and deezer-py GPL-3.0-or-later only in the optional component; the PyInstaller bootloader under GPL-2.0-or-later with its Bootloader exception; and the exact reviewed MPL-2.0 packages. Generated notices, exact versions, source locations, and license texts are mandatory in each artifact. Any additional unlisted copyleft dependency fails closed.
 
@@ -94,7 +94,7 @@ Spotify OAuth tokens **never in plaintext** (incompatible with open source). See
 
 ### 3.7 — macOS v1 boundary
 
-The validated v1 target is macOS 14+ on Apple Silicon. Keep platform boundaries clean, but do not add Windows implementation or packaging before v2. In the base artifact, A3 (`miniaudio` + `cffi`) is the only v1 feature adding a new native runtime; B1/streamrip remains a separate optional component installed only after explicit enablement. A2/`fpcalc` remains outside v1.
+The validated v1 target is macOS 14+ on Apple Silicon. Keep platform boundaries clean, but do not add Windows implementation or packaging before v2. No v1 feature adds a native runtime to the base artifact; B1/streamrip remains a separate optional component installed only after explicit enablement. A2/`fpcalc` remains outside v1.
 
 ### 3.8 — FR/EN i18n
 
@@ -115,11 +115,12 @@ Entities that survive regardless of the technology (details SPEC-01 §6):
 - **Event** — temporary import (wedding, party). Attributes: name, slug, `default_tag` (= name, **“Situation”** category), `spotify_playlist_id` (or `manual:<slug>`), folders, `status` (`pending → applied|partially_applied`). Tracks (`matched/ambiguous/missing/ready/applied/ignored/acquisition_failed`) + staging files.
 - **B1 acquisition job** — optional macOS v1 Deezer acquisition after the Phase 5 `GO`. It covers all three scopes in one table. The implemented job lifecycle is `queued → running → downloaded|relinked|relink_blocked|relink_failed|failed`; repeated same-state updates are idempotent and every other transition is rejected. A successful library or event download also moves the track row to `ready`; a failed one moves it to `acquisition_failed`. B2 purchase links remain primary and available when B1 is disabled or fails.
 - **Smart Fixes job** (A1, v1) — bulk metadata cleanup (extract artist/remixer from title, casing, stray characters/URLs, encoding). Cycle **`dry-run` (exact preview, no write) → `confirm` → `mutate`**. Writes `master.db` via `_mutate` (§3.1/§5.11). Reuses the **single D19 normalization** (§5.3) — which in turn improves fuzzy matching accuracy.
-- **Rekordbox track** (non-persistent snapshot) — `content_id`, title, artist, isrc, durationMs, filePath, fileType, bitRate/sampleRate/bitDepth/fileSize, bpm, rating, analysed, cueCount, playlistCount, tagCount, `ownership`, `fileMissing`, and dateCreated. Ownership is informational and does not affect keeper choice or filter Smart Fixes. The snapshot is cached on the `(mtime,size)` fingerprint of `master.db(+wal)`. The v1 A3 fallback exposes only non-persistent `ok` or `incertain`; `lossy_source_probable` remains reserved vocabulary and is never emitted by the conservative classifier.
+- **Rekordbox track** (non-persistent snapshot) — `content_id`, title, artist, isrc, durationMs, filePath, fileType, bitRate/sampleRate/bitDepth/fileSize, bpm, rating, analysed, cueCount, playlistCount, tagCount, `ownership`, `fileMissing`, and dateCreated. Ownership is informational and does not affect keeper choice or filter Smart Fixes. The snapshot is cached on the `(mtime,size)` fingerprint of `master.db(+wal)`.
 - **MyTag** — Rekordbox tag system (categories → tags). “Situation” for events, “Genre” by default otherwise.
 - **Duplicate group** — ≥2 identical (ISRC) or close (fuzzy) contents, with a *keeper*. Group identity = sorted set of contentIds. *(A2 dedup by audio fingerprint is deferred to v2; no integration is planned in v1 and the group key is unchanged.)*
-- **Rekordbox backup** — timestamped folder under `_rekordbox_sync/backups/`, contains `master.db(+wal/shm)`. N rotation (default 15, 0 = unlimited).
-- **Settings** — Spotify credentials, 4 paths, `backup_retention`, OAuth tokens (encrypted, §6.7), and the optional `deezer_acquisition_enabled` flag. The Deezer ARL is never a setting; it is stored only in encrypted secrets.
+- **Rekordbox backup** — timestamped folder under `<storage_root>/_syncbox/backups/`, contains `master.db(+wal/shm)`. The N most recent are kept (default 20, 0 = keep them all); beyond them, one per hour over 48 hours, one per day over 30 days, one per week over 12 weeks, one per month over a year. These reaches are **elapsed time**, never a number of backups: counted in backups, an occasional user kept everything.
+- **Performance** — a set rebuilt from the Rekordbox history. Name, hidden flag, and `played_on`: the real date of a set copied back from a USB stick, typed by the user, used for its place in the list and for the name of the exported playlist.
+- **Settings** — Spotify client ID, two paths (`rekordbox_db_path`, `storage_root`), `backup_retention`, `language` (empty = the language of the system), and the two add-on switches. OAuth tokens and the Deezer ARL are never settings; they are stored only in encrypted secrets (§6.7).
 
 **Storage layout**: `<storage_root>/rekordbox/{Collection, Collection manuelle}` is `permanent_library`; only audio under the Syncbox `events` and `inbox` working directories is `app_managed`; every other location is `external`. The application database lives in the OS application-data directory (§6.9).
 
@@ -129,24 +130,21 @@ Entities that survive regardless of the technology (details SPEC-01 §6):
 
 > These are the business rules, invariants, and edge cases that **must survive** regardless of technology. SPEC-01 §3 preserves historical detail; the current source and executable tests are authoritative evidence.
 >
-> The **numeric constants** cited below (weights, buckets, thresholds) are the
-> defaults carried over from SPEC-01 §3. Advanced Settings exposes the
-> confidence threshold, ambiguity margin, weights, and guarded ISRC policy with
-> bounded controls and reset-to-default behavior. ISRC-first ordering, D19
-> normalization, and duration buckets remain locked invariants (§9).
+> The **numeric constants** cited below (weights, buckets, thresholds) come from
+> SPEC-01 §3. They are constants of `matching.py`, not settings: a wrong or
+> unsure match is settled track by track, in the interface (§9).
 
 **5.1 Rekordbox safety** — see §3.1. The mutation guard strictly re-filters the process (path contains `/rekordbox.app/`·`/rekordboxagent.app/` or ends with `/rekordbox`·`/rekordboxagent` on macOS; `rekordbox.exe`·`rekordboxAgent.exe` on Windows). `rekordboxAgent` survives window closure → always checked. Backup before mutation, N rotation, same-second collision → suffix. Restore validates name (rejects paths outside backups root), snapshots first, requires RB closed.
 
 **5.2 Path resolution** — see §3.2. `path_lookup_keys` emits raw / volume-resolved / expanduser / `.resolve()` / volume-relative forms so an absolute staging path matches a volume-relative DB row.
 
-**5.3 Spotify → Rekordbox matching.** Order: **exact ISRC first**, then fuzzy. ISRC uppercase → `confidence=100`, `status="matched"`. **ISRC collision guard**: an ISRC match is rejected **only if** `|duration Δ| > 15000 ms` **AND** title similarity `< 82` (missing duration = blind trust in ISRC). Fuzzy: `confidence = title*0.52 + artist*0.36 + duration*0.12`, default threshold **82**; below → `missing`. **Ambiguity**: if `(best − second) < 6` → `ambiguous` (still returns the best `content_id`). Duration buckets: ≤1500 ms→100, ≤5000→80, ≤12000→55, otherwise 0. Normalization: NFKD→ASCII, lowercase, parentheses/brackets removed, `&`→`and`, `fuzz.token_sort_ratio`. **D19: a single shared normalization pipeline** for matching/dedup (fixes the two currently divergent normalizations).
+**5.3 Spotify → Rekordbox matching.** Order: **exact ISRC first**, then fuzzy. ISRC uppercase → `confidence=100`, `status="matched"`. **ISRC collision guard**: an ISRC match is rejected **only if** `|duration Δ| > 15000 ms` **AND** title similarity `< 82` (missing duration = blind trust in ISRC). Fuzzy: `confidence = title*0.52 + artist*0.36 + duration*0.12`, threshold **82**; below → `missing`. **Ambiguity**: if `(best − second) < 6` → `ambiguous` (still returns the best `content_id`). Duration buckets: ≤1500 ms→100, ≤5000→80, ≤12000→55, otherwise 0. Normalization: NFKD→ASCII, lowercase, parentheses/brackets removed, `&`→`and`, `fuzz.token_sort_ratio`. **D19: a single shared normalization pipeline** for matching/dedup (fixes the two currently divergent normalizations).
 
 **5.4 Duplicates & keeper.** ISRC: bucket by strip+upper ISRC. All-ISRC + coherent titles → **99**; all-ISRC + divergent titles → **60 + warning** (excluded from bulk). Fuzzy: threshold 0.87, duration tolerance 2000 ms (rises to 0.93 if duration unknown); signature = `artist_norm + " " + title_norm`; **fuzzy group → confidence 80** (SPEC-01 canonical, `dedup.py`), eligible for bulk via D5 (per-group confirmation) like ISRC groups. Group key = sorted set of contentIds. **“Not a duplicate”** persisted (idempotent dismiss).
 - **D5**: **suggested** keeper but **confirmation per group**; **remove 1-click bulk auto-resolve**.
-- **D6**: use an explicit ordered keeper scale with a displayed reason. Criteria are, in order: (1) present file over `fileMissing`; (2) discrete bitrate bucket; (3) stable creation-date and content-ID tie-breaks. Ownership never affects keeper priority. The conservative v1 A3 fallback emits no penalizing verdict, so both `ok` and `incertain` are keeper-neutral.
+- **D6**: use an explicit ordered keeper scale with a displayed reason. Criteria are, in order: (1) present file over `fileMissing`; (2) discrete bitrate bucket; (3) cue points, then (4) plays, because removing a copy moves its playlists and its tags to the kept one, but neither its cue points nor its place in the history; (5) stable creation-date and content-ID tie-breaks. Ownership never affects keeper priority.
 - **File safety**: never delete the keeper; **order** = relink memberships → soft-delete losers (in the txn) → file deletion **only AFTER successful commit** (see §6.9 trash). Relink reassigns playlists+MyTags from loser to keeper.
 - **UX safety (fixes B10)**: the confirmation text for a destructive action reflects **exactly** the executed payload (never the opposite of the action).
-- **A3 × keeper (D6)**: the full penalizing classifier is `NO-GO` for v1 because a spectral cutoff alone cannot distinguish a transcode from a legitimate band-limited master. The retained fallback reports only `ok` or `incertain`; both are neutral and bitrate remains the active D6 quality criterion. The dormant `lossy_source_probable` ordering hook is tested but receives no v1 classifier output.
 
 **5.5 Acquisition.** The optional runner resolves one normalized ISRC to a numeric Deezer track ID and reports the real `track.download_path`; it does not implement metadata search or an ambiguity threshold. The job lifecycle is the bounded transition set in §4. Every output must be a regular file inside its per-job directory. Library and event downloads become `ready` staged rows that the existing guarded apply flow imports; failures become `acquisition_failed` and retain B2 links. Collection downloads remain in the acquisition directory and are offered by manual relink discovery. An immediate collection relink is attempted only when explicitly requested, uses the normal Rekordbox-running guard and ANLZ consent, and retains the output on `relink_blocked` or `relink_failed`.
 - **D18**: use only the downloader's real output path; never reconstruct a filename.
@@ -155,22 +153,22 @@ Entities that survive regardless of the technology (details SPEC-01 §6):
 - **Concurrency (fixes F2/F3)**: download→track correlation by **explicit identity** (resolved `track_id`), **never by list index**; **no shared mutable acquisition state** between concurrent jobs — ARL and `downloadPath` carried by **job/request**, not in process global.
 - **Real progress (fixes F16)**: displayed progress derives from the **job SSE stream**, never from tone/status.
 
-**5.6 Library sync.** Diffing by track: duplicate Spotify in a playlist → `ignored`; `ignored`/`ready` carried over unchanged; `imported`/`matched` reconciled; fresh match → `matched`/`conflict` (if ambiguous)/`new`; absent from playlist → `removed_from_source`. Default tags inherited from `source.tags`. Spotify snapshot (`snapshot_id`) detects changes. Apply: only `matched`/`ready` imported/tagged (otherwise 409); **library MyTags must pre-exist**. Removing a source = stop following only (RB tracks + MyTags preserved). **D9**: remove legacy `tag_rules` table (cause of B4); concept preserved via `source.tags`.
+**5.6 Library sync.** Diffing by track: duplicate Spotify in a playlist → `ignored`; `ignored`/`ready` carried over unchanged; `imported`/`matched` reconciled; fresh match → `matched`/`conflict` (if ambiguous)/`new`; absent from playlist → `removed_from_source`. Default tags inherited from `source.tags`; changing the tags of a source updates its tracks and marks them to apply again. The Spotify `snapshot_id` only spares the pagination of an unchanged playlist: its rows are still checked against Rekordbox, which changes on its own. A track whose proposed versions the user refused stays refused. **One recording is one Rekordbox entry** whatever the number of followed playlists and events it belongs to: an import first looks for the same file, then for the same recording (§5.3), and adds its tags there; it creates an entry only when there is none, or when the user chose the file by hand. Apply: only `matched`/`ready` imported/tagged (otherwise 409); **library MyTags must pre-exist**. Removing a source = stop following only (RB tracks + MyTags preserved). **D9**: remove legacy `tag_rules` table (cause of B4); concept preserved via `source.tags`.
 
-**5.7 Events.** 3 modes (from playlist / empty / by link). Unique atomic folder (`mkdir(exist_ok=False)`, slug collision → `-2`…). `default_tag` = event name (“Situation” category). Event matching: `ambiguous`→`ambiguous` (not `conflict`), no default tags. Staging/claim for Spotify/manual rows: one file shared only between two tracks with the **same non-empty ISRC**. Direct provider links require verified same-item provenance, an ISRC-equal collection content, or an explicit local-file association instead. Apply: creates/repairs a **smart playlist** under “Event Imports”, restores the XML after commit. **Smart playlist**: `SmartList = "<playlistId>:<tagId>"` (operator 8 = contains); IDs > 2³¹ converted to **signed 32-bit** — **load-bearing**. RB write: new rows with **string ID** (mixed int+string PKs crash SQLAlchemy on flush); self-heal of a soft-deleted artist. Delete preview read **inside** the mutation session. **D10**: remove Live Import M3U8 (UI + `live_import.py` + route); always require RB closed and write the collection directly (eliminates B12). **D11/D23**: delete event **always with exact preview** + **guarded on `mutationAllowed`** like apply (fixes B11). **Cleanup (fixes T8/T12)**: event deletion removes its **disk artifacts** (staging folder, audio, `.xml.bak` snapshots) — no orphans.
+**5.7 Events.** 3 modes (from playlist / empty / by link). Unique atomic folder (`mkdir(exist_ok=False)`, slug collision → `-2`…). `default_tag` = event name (“Situation” category). Event matching: `ambiguous`→`ambiguous` (not `conflict`), no default tags; the user then picks one of the close recordings, or none, and that choice survives the next matching. Applying writes only what changed since the last time. Staging/claim for Spotify/manual rows: one file shared only between two tracks with the **same non-empty ISRC**. Direct provider links require verified same-item provenance, an ISRC-equal collection content, or an explicit local-file association instead. Apply: creates/repairs a **smart playlist** under “Event Imports”, restores the XML after commit. **Smart playlist**: `SmartList = "<playlistId>:<tagId>"` (operator 8 = contains); IDs > 2³¹ converted to **signed 32-bit** — **load-bearing**. RB write: new rows with **string ID** (mixed int+string PKs crash SQLAlchemy on flush); self-heal of a soft-deleted artist. Delete preview read **inside** the mutation session. **D10**: remove Live Import M3U8 (UI + `live_import.py` + route); always require RB closed and write the collection directly (eliminates B12). **D11/D23**: delete event **always with exact preview** + **guarded on `mutationAllowed`** like apply (fixes B11). **Cleanup (fixes T8/T12)**: event deletion removes its **disk artifacts** (staging folder, audio, `.xml.bak` snapshots) — no orphans.
 
 **Event link snapshots (2026-09-07).** Existing events accept Spotify/Deezer tracks, albums and playlists; YouTube videos and playlists, including YouTube Music album representations; and SoundCloud tracks and sets/albums. A video with playlist context requires an explicit scope choice. A bounded background worker resolves a persisted preview, keeping source order and disclosed unavailable entries. Confirmation atomically adds only selected entries as manual rows, deduplicates provider/item identity, and stores the result for replay. Removed/ignored items require explicit re-addition. Preview, dismissal and confirmation create no audio jobs and never write Rekordbox. Imports do not change the event's synchronized Spotify playlist.
 
-Direct Deezer/YouTube/SoundCloud rows preserve the exact linked recording through matching, staging, acquisition, restart, apply and managed-file migration. Automatic reuse requires recorded same-item provenance plus a matching file hash or, failing that, an active local collection content with the same ISRC that passes the ISRC duration guard; apply re-verifies that ISRC before any Rekordbox write. Title/artist/duration similarity and staged-file metadata scoring never establish identity, so a remix (its own ISRC) never lands on its original. Health > Backups previews and executes a trash-first reconciliation of downloads that duplicate an ISRC-equal collection content. Explicit local selection records the selected path and hash. Spotify retains existing ISRC/fuzzy matching and automatic/manual Deezer association. Each acquisition job stores its provider, server-owned selector, effective item, actual final path, source quality, output properties and processing. The shared FIFO continues after per-item failures; published-output recovery verifies owner, selector and hash. Web audio requires its own enablement/component, independently of Deezer credentials. Spotify disconnect removes Spotify previews/provenance while preserving direct-source jobs and imports.
+Direct Deezer/YouTube/SoundCloud rows preserve the exact linked recording through matching, staging, acquisition, restart, apply and managed-file migration. Automatic reuse requires recorded same-item provenance plus a matching file hash or, failing that, an active local collection content with the same ISRC that passes the ISRC duration guard; apply re-verifies that ISRC before any Rekordbox write. Title/artist/duration similarity and staged-file metadata scoring never establish identity, so a remix (its own ISRC) never lands on its original. Explicit local selection records the selected path and hash. Spotify retains existing ISRC/fuzzy matching and automatic/manual Deezer association. Each acquisition job stores its provider, server-owned selector, effective item, actual final path, source quality, output properties and processing. The shared FIFO continues after per-item failures; published-output recovery verifies owner, selector and hash. Web audio requires its own enablement/component, independently of Deezer credentials. Spotify disconnect removes Spotify previews/provenance while preserving direct-source jobs and imports.
 
 Previews are bounded to 1,000 entries, 100 catalogue pages, a 4 MiB stored manifest and a 120-second resolution budget; provider access failures and limits are explicit. Authenticated Spotify track hydration uses bounded individual requests with partial-result preservation and the existing anonymous title-only fallback. Spotify collections require a connected account with access to their items. Web acquisition prefers original/native supported audio, remuxes when possible, otherwise converts to MP3; complete short audio needs no artwork. Source and output quality are displayed separately. Ordinary Rekordbox apply/reapply guards remain mandatory.
 
-**5.8 Untagged & Missing Files.** Untagged: 4 sorted categories **junk < dup_of_tagged < alt_version < review**. **D7**: replace personal-language junk patterns with **universal structural rules** (`spotify:track:` stub, empty title, `rekordbox` artist) **+ user-configurable patterns**; fix B5 (1-token artist, `song_key` must keep the full artist) and B7 (greedy `feat.` regex). **D15 owner override**: `delete_untagged` is ownership-neutral, performs only a reversible Rekordbox soft-delete, and never deletes audio. Missing Files: re-download (collection job) / re-link (ISRC score→100 then title/name ≥70, cap candidates, **bounded `rglob`** — fixes F11) / remove (soft-delete); re-link preserves cues/tags/playlists (cues in `master.db`; ANLZ limit §3.1).
+**5.8 Untagged & Missing Files.** Untagged: 4 sorted categories **junk < dup_of_tagged < alt_version < review**. **D7**: replace personal-language junk patterns with **universal structural rules** (title still a `spotify:track:` stub, empty title, `rekordbox` artist); a Spotify streaming reference carries no tag by nature and is never listed; fix B5 (1-token artist, `song_key` must keep the full artist) and B7 (greedy `feat.` regex). **D15 owner override**: `delete_untagged` is ownership-neutral, performs only a reversible Rekordbox soft-delete, and never deletes audio. Missing Files: re-download (collection job) / re-link (ISRC score→100 then title/name ≥70, cap candidates, **bounded `rglob`** — fixes F11) / remove (soft-delete); re-link preserves cues/tags/playlists (cues in `master.db`; ANLZ limit §3.1).
 
 **5.9 Spotify (auth and reads).** **D3: PKCE OAuth only** (S256), with the read-only `playlist-read-private` and `playlist-read-collaborative` scopes. No app-only mode, client secret, username flow, or Basic-auth branch exists. Refresh preserves the stored `refresh_token` when Spotify omits a replacement. Retry is bounded to four attempts: 429 waits `Retry-After + attempt`; 401 forces one refresh only on the first attempt; 204 returns `{}`; errors preserve the upstream status. A private or inaccessible playlist returns an actionable connection message. **Callback:** see §6.10; the exact `127.0.0.1:8765` listener is temporary, while API/SSE remains on 8766. No deprecated audio-features or recommendations endpoint is required. Playlist access remains a monitored platform risk, not a claim of permanent Spotify availability.
 
 **5.10 Settings, persistence, and backup/restore.** Settings are persisted in SQLite and are **never re-saved at startup**; defaults are applied when reading so stored credentials cannot be blanked. **Blank protection:** a credential update with an empty value preserves the stored value. Rekordbox and storage paths are validated. Settings JSON exports and all-data SQLite exports **exclude OAuth tokens entirely**; encryption at rest does not make a readable export safe. All-data export uses `VACUUM INTO` for one coherent file, and import validates and migrates a staged copy before atomic replacement while preserving a safety backup of the current database. The UI reads one canonical settings store.
-- **Doctor (F9, KEEP v1)**: diagnostics center exposing the **list / restore / N rotation of backups** (§4, §5.1) and access to **logs**. The mechanics live here (§5.1/§5.10); the implemented UI surface is the Backups tab in the Collection Health hub (§9). No collection analysis (orphans/never-played) in v1 — deferred to v2 (§7.4).
+- **Doctor (F9, KEEP v1)**: diagnostics center exposing the **list / restore / N rotation of backups** (§4, §5.1) and access to **logs**. The mechanics live here (§5.1/§5.10); the UI surface is Settings: Backups, and General for the log (§9). No collection analysis (orphans/never-played) in v1 — deferred to v2 (§7.4).
 
 **Decided cross-cutting bug fixes** (D14–D25, already integrated above or below): **D16** bulk tags as **delta add/remove** (never overwrite by union, fixes B3); **D17** distinct “applied with warnings” state (not red/error, fixes B8); **D22** restore `unignore` restores the **previous status** (not `new`, fixes B9); **D24** no auto-update (consistent with memory `no-auto-build-release`); **D25** remove dead tables/fields (`event_playlists`, `ProposalType.*_to_spotify`, unused tones); **D21** global reversibility preserved (soft-delete + backups + restore), **extended** to file trash (§6.9).
 
@@ -180,9 +178,9 @@ Previews are bounded to 1,000 entries, 100 catalogue pages, a 4 MiB stored manif
 
 > Same rules as above: observable behavior to reproduce, covered by new tests. Constants/thresholds to **calibrate in POC** (§8), not frozen here. Each addition carries a `Minimal-design note`.
 
-**5.11 Smart Fixes (A1).** Use the strict `dry-run → confirm → mutate` cycle. Dry-run reads the cached snapshot without opening `master.db` for writing and remains available while Rekordbox is open. Execution revalidates the complete payload and the snapshot fingerprint, then uses the shared `_mutate` unit of work for the Rekordbox-running guard, timestamped backup, commit, cache invalidation, and rollback. Rules compose in a fixed order, omit no-ops, and reach a fixpoint. File ownership never filters metadata fixes. The exact preview and backup are the safeguards against overwriting user edits. The catalog remains fixed in v1; do not add a user rule engine.
+**5.11 Smart Fixes (A1).** Use the strict `dry-run → confirm → mutate` cycle. The user may leave tracks out: a subset is accepted when it holds whole tracks, never a part of the changes of one track. A fix never repeats an artist who is already credited. Dry-run reads the cached snapshot without opening `master.db` for writing and remains available while Rekordbox is open. Execution revalidates the complete payload and the snapshot fingerprint, then uses the shared `_mutate` unit of work for the Rekordbox-running guard, timestamped backup, commit, cache invalidation, and rollback. Rules compose in a fixed order, omit no-ops, and reach a fixpoint. File ownership never filters metadata fixes. The exact preview and backup are the safeguards against overwriting user edits. The catalog remains fixed in v1; do not add a user rule engine.
 
-**5.12 Fake-320 / fake-FLAC detection (A3) — conservative spectral fallback, read-only.** Full source classification is `NO-GO` for v1: the measured cutoff cannot safely distinguish a lossy transcode from a legitimate band-limited master, so the implementation never emits `lossy_source_probable`. It decodes PCM through `miniaudio` on the exact resolved path after `Path.exists()`/`stat`, never enumerates the parent, never moves or copies a file, never enters `_mutate`, and performs no network call. Direct `numpy.fft` computes a Hann-windowed average spectrum over at most 60 one-second frames. The calibrated full-spectrum boundaries are 19.8 kHz for lossy containers and 20.8 kHz for lossless containers: at or above the relevant boundary the verdict is `ok`; every lower cutoff is `incertain`, never an accusation or keeper penalty. Unknown decoded containers, missing files, silence/short files, undecodable AAC/m4a/opus, I/O failures, and cloud-read failures degrade to neutral `ok` without an exception. The cutoff and verdict are not persisted. `ok` and `incertain` are equivalent for D6; bitrate remains the active quality criterion. The three-label UI vocabulary retains `lossy_source_probable` only as a dormant future-compatible value. No ffmpeg, ML model, AcoustID, or network enrichment is included. Reopening a penalizing classifier requires new evidence that resolves band-limited-master false positives and a new owner decision.
+**5.12 Fake-320 / fake-FLAC detection (A3) — removed in 2026-12.** Full classification was `NO-GO`: a cutoff alone cannot tell a transcode from a legitimate band-limited master. The conservative fallback that shipped decoded every duplicate to print `ok` or `incertain`, two values the keeper scale treated alike. It delayed the first list of duplicates by about a third of a second per file, brought three dependencies, and decided nothing. Reopening it requires new evidence that resolves the false positives.
 
 **5.13 Legal Track Matcher (B2) — purchase links, pure read/display.** Consumes the already computed missing list (statuses `missing`/`acquisition_failed` only — `removed_from_source` excluded, §4); **writes nothing** (no `_mutate` txn, no backup required). Builds **deep search URLs** to **Beatport** and **Bandcamp** by **pure templating** (`urllib.parse.quote`, stdlib) from `artist+title` **normalized via D19/§5.3** (no ad-hoc normalization). **No network call from the app**: the user’s browser opens the URL → **§3.5/certifi not involved, §3.6/secrets not involved**. **Explicit ban** on any fetch/scraping/URL resolution on sidecar side (would reactivate §3.5 and run into Beatport anti-bot 403). **FIXED catalog** (build constant, **not a §4 model entity**): literal list `{name, template_url}` (Beatport, Bandcamp) — **no user editor** in v1, **no network probe** (consistent with §3.5: the app contacts no store). Two failure modes, **both boundary-safe** (B2 = pure read, never corruption): (a) **store disappears** ⇒ **remove its entry** in the next build ⇒ button **absent** (*Juno Download closed on 2026-06-01*); (b) **URL format stale but store alive** ⇒ URL lands at worst on a generic page. Maintaining the catalog = **edit the build list**, not the code. Button labels in parallel `en.ts`/`fr.ts` (§3.8). Template robustness validated in POC #7 (§8). *(Minimal-design note: stdlib is enough (~5 lines); **fixed 2-store catalog, no user editor in v1** — adding a store = adding an entry if a DJ asks for it; no Beatport v4 API (de facto closed portal) and no third-party aggregator; **iTunes Search API upgrade = out of v1 / v2 only** (would reactivate §3.5, non-negotiable network re-validation required), marked “AAC 256k” if exact price+link is ever required. **In v1, B2 makes STRICTLY no network call.**)*
 
@@ -224,7 +222,7 @@ Optimized for safety first, then footprint and responsiveness, with maintainabil
 
 > Minimal-design note: final size is **dominated by the Python sidecar** (non-excludable numpy + sqlcipher3 ≈ 95–120 MB), not by the shell. Tauri’s shell gain (~140 MB) is real but secondary; the **real size lever** is the sidecar (measure POC #2). Do not oversell the “−140 MB”.
 >
-> Minimal-design note: **v1 additions budget**: A1 Smart Fixes and B2 Track Matcher = **0 MB** (pyrekordbox/stdlib already there); A3 fake-320 = **~2-3 MB** (`miniaudio`+`cffi`+`pycparser`; numpy FFT is free); **A2 fingerprint dedup = 0 MB in v1 because deferred** (otherwise `fpcalc` +~1.8-2.6 MB **LGPL 2.1** to notarize). We deliberately avoid heavy bars: **FFmpeg in the base bundle** (excluded; the approved event web-audio runtime is downloaded separately) and ML (rejected). Uncompressed measurement to confirm in POC #2.
+> Minimal-design note: **v1 additions budget**: A1 Smart Fixes and B2 Track Matcher = **0 MB** (pyrekordbox/stdlib already there); **A2 fingerprint dedup = 0 MB in v1 because deferred** (otherwise `fpcalc` +~1.8-2.6 MB **LGPL 2.1** to notarize). We deliberately avoid heavy bars: **FFmpeg in the base bundle** (excluded; the approved event web-audio runtime is downloaded separately) and ML (rejected).
 
 ### 6.2 Shell — Tauri v2 (Fork B)
 
@@ -237,6 +235,10 @@ The v1 distribution contract uses ad-hoc signing only. Developer ID signing, har
 `reco` **Starlette + `sse-starlette`**, served by **uvicorn 1 worker launched programmatically in the main asyncio loop**. We **keep localhost HTTP REST + SSE** (decided decision) and **reject JSON-RPC stdio**. We **remove FastAPI/Pydantic v2** (documented cause of cold start; uvicorn multi-worker bug under PyInstaller is avoided with 1 worker).
 
 **Transport requirements.** The permanent API/SSE server binds only `127.0.0.1:8766` and restricts origins to the loopback regex `http://(127.0.0.1|localhost):\d+` plus the measured Tauri origins, with `allow_credentials=False`. The OAuth callback is not exposed by that server; §6.10 owns a separate temporary `127.0.0.1:8765` listener. SSE generators must close cleanly under a bounded graceful timeout.
+
+**One lock, never held while waiting.** A single lock guards the app database and the snapshot cache. No handler makes a network request, downloads, or decodes audio while holding it: it reads, releases, works, then takes the lock again to store. A sync or a download must never freeze the interface.
+
+**Every failure is an answer.** Errors are JSON with a stable `error` code: 423 `mutation_blocked`, 409 `stale_snapshot` / `conflict`, 428 `consent_required`, 502 `provider_unreachable` / `spotify_api_error`, 500 `internal_error` (logged with its trace). Only the absence of an answer means that the engine is down.
 
 **Transport conditions.** Launch uvicorn **in the main asyncio loop** so `sse-starlette` shutdown remains correct. Use a single reactive UI cache layer and one **canonical jobs SSE stream**.
 
@@ -303,15 +305,15 @@ The callback port never rotates because Spotify requires the registered URI to m
 
 > Minimal-design note: Nuitka remains unnecessary after measurement. PyInstaller `onedir` is the validated path, with deterministic packaging around its output. The stable bundle resource path supports the CommonCrypto secret store. PyOxidizer and packager replacement are out of scope.
 
-### 6.12 Advanced Hygiene — Place of v1 Additions A1/A3/B2 (B1 acquisition/sourcing is handled in §6.5)
+### 6.12 Advanced Hygiene — Place of v1 Additions A1/B2 (B1 acquisition/sourcing is handled in §6.5)
 
-Three v1 additions live **in the Python sidecar**, without a new shell or service. Placement and isolation:
+Two v1 additions live **in the Python sidecar**, without a new shell or service. Placement and isolation:
 - **A1 Smart Fixes (§5.11)** — business module on **pyrekordbox** (already there). Bulk write **only** through the `_mutate` unit of work (§3.1); no new dependency. filter→dry-run→confirm→mutate pattern (ref. `rekordbox-bulk-edit`).
-- **A3 fake-320/FLAC (§5.12)** — **read-only conservative diagnostic** module: `miniaudio` decodes PCM and direct `numpy.fft` computes rolloff. It never enters `_mutate`. Full classification is `NO-GO`; the v1 fallback emits only keeper-neutral `ok` or `incertain`.
 - **B2 Legal Track Matcher (§5.13)** — pure **stdlib URL builder** (`urllib.parse`), with no app-side network call, dependency, or secret. The UI exposes purchase buttons for missing tracks.
 - **A2 fingerprint dedup — deferred to v2**: any future `fpcalc` integration first requires a measured residual missed by ISRC+fuzzy and a complete native-binary distribution review.
 
-> Minimal-design note: none of these additions introduces a shell, inbound network service, or generic rule engine. A1/B2 = 0 MB; A3 = ~2-3 MB (miniaudio, not ffmpeg); **A2 = 0 MB (deferred to v2 — no integration planned in v1)**.
+> Minimal-design note: none of these additions introduces a shell, inbound network service, or generic rule engine. A1/B2 = 0 MB; **A2 = 0 MB (deferred to v2 — no integration planned in v1)**.
+
 
 ---
 
@@ -338,8 +340,8 @@ Three v1 additions live **in the Python sidecar**, without a new shell or servic
 | 10.6 | Multi-OS abstraction | `psutil` (process) + `send2trash` (trash, deletion+warning fallback) + stdlib (paths). §6.9 |
 | 10.7 | OAuth callback | Exact temporary `127.0.0.1:8765/callback`, hard-coded redirect URI, PKCE; permanent API/SSE on 8766. §6.10 |
 | 10.8 | Robustness / supervision | Homegrown Tauri supervisor (bounded restart + `backend-down`), critical tree-kill, single-instance. §6.6 |
-| 10.9 | UI/UX | **Implemented and tested**: six hash-routed destinations, deep-linked Health/Missing views, dashboard-first fallback, five Health tabs, and ten-step onboarding. §9 |
-| 10.10 | Configurable matching | **Implemented and tested**: bounded threshold, ambiguity-margin, weight, and ISRC-policy controls with reset; ISRC-first ordering, D19 normalization, and duration buckets stay locked. §9 |
+| 10.9 | UI/UX | **Implemented and tested, revised 2026-12**: four places and the settings, each one opening on what is left to do, and one first page. §9 |
+| 10.10 | Configurable matching | **Removed 2026-12**: the threshold, the margin, the weights and the ISRC policy are constants. ISRC settles 98 % of the real matches; the others are settled track by track. §9 |
 
 ### 7.3 Decisions D1–D25 — Integration
 
@@ -350,8 +352,8 @@ Three v1 additions live **in the Python sidecar**, without a new shell or servic
 | D3 Spotify PKCE only | SIMPLIFY | §5.9, §6.10 |
 | D4 acquisition | RESOLVED (= Fork D) | §6.5 |
 | D5 dedup confirmation per group | CHANGE | §5.4 |
-| D6 keeper explicit scale, quality=bitrate | CHANGE | §5.4 |
-| D7 untagged structural + configurable rules | KEEP-BUT-FIX | §5.8 |
+| D6 keeper explicit scale, quality=bitrate, then cue points and plays | CHANGE | §5.4 |
+| D7 untagged structural rules | KEEP-BUT-FIX (no user pattern) | §5.8 |
 | D8 remove cleanup CLI script | REMOVE | (covered by Duplicates+Untagged) |
 | D9 remove `tag_rules` | REMOVE | §5.6 |
 | D10 remove Live Import M3U8 | REMOVE | §5.7 |
@@ -377,10 +379,10 @@ Three v1 additions live **in the Python sidecar**, without a new shell or servic
 |---|---|---|
 | A1 Smart Fixes (metadata cleanup) | **ADD v1** | §4 (Smart Fixes job), §5.11, §6.12 |
 | A2 fingerprint dedup (Chromaprint) | **DEFERRED to v2** (narrow residual + native binary, no v1 integration) | §4, §6.12 |
-| A3 fake-320/FLAC detection | **CONSERVATIVE FALLBACK v1**; full classification `NO-GO`, only keeper-neutral `ok`/`incertain` | §4, §5.12, §6.12 |
+| A3 fake-320/FLAC detection | **REMOVED 2026-12**: full classification `NO-GO`, and the fallback decided nothing | §5.12 |
 | B1 streamrip backend (Deezer-only) | **ADD v1** after Phase 5 `GO`: optional OFF by default, exact pinned component, artwork support, encrypted one-shot ARL, and no Deezer runtime in the base. Event web audio is approved separately, subject to release gates | §5.5, §6.5, §7.1, _handoffs/phase-05-b1-acquisition.md (archived) |
 | B2 Legal Track Matcher (ISRC purchase links) | **ADD v1** | §4, §5.13, §6.5/§6.12, POC evidence archived in git history, indexed in [POC-EVIDENCE.md](POC-EVIDENCE.md) |
-| D7 structural + configurable untagged | already decided (KEEP-BUT-FIX) | §5.8 |
+| D7 structural untagged | already decided (KEEP-BUT-FIX) | §5.8 |
 
 > **Unchanged KEEP v1 corpus** (OVERHAUL-01 §7.2: F1 Spotify sync, F2 ISRC+fuzzy Match, F4 simplified Events, F5 Duplicates, F6 Missing Files, F7 Untagged/D7, **F8 Safety/Backup** (OVERHAUL verdict “cover ANLZ” **corrected Gate-1** → documented ANLZ limit, §3.1/§5.1), **F9 Doctor** — diagnostics + backup management/rotation + logs, mechanics §5.1/§5.10, UI surface §9 —, F10 Settings/i18n) — carried by §3/§5, not re-debated here. (**F3 Acquisition = B2 primary + optional B1 Deezer in macOS v1** after the Phase 5 `GO`.)
 > OVERHAUL-01 §7.3 exclusions preserved (local energy/key/vocal analysis, harmonic set-prep, ReplayGain, auto-cues, cross-app conversion, mobile/cloud, beatgrid editing, playable streaming). v2/SHOULD: A2 fingerprint, A4 keeper-merge, A5 ISRC enrichment (AcoustID→MusicBrainz), F1 Doctor analytics (orphans/never-played), E1 setlist export. Event web-audio support now has its own approved component boundary.
@@ -391,11 +393,11 @@ Three v1 additions live **in the Python sidecar**, without a new shell or servic
 
 1. **Signing/notarization** — closed by scope: v1 is ad-hoc signed, with no Developer ID, notarization, or Gatekeeper-trust claim.
 2. **Process lifecycle** — `GO`: source, frozen, embedded, and packaged lanes validate process-group termination, clean SQLCipher shutdown, 1/2/4-second restart exhaustion, manual recovery, single instance, foreign/stale listeners, no orphan, and release of ports 8766 and 8765.
-3. **Real bundle size + cold start** — measured with PyInstaller `onedir`, CommonCrypto SQLCipher, and the complete A3 runtime. Exact final sizes belong to the final release handoff; packager replacement is not justified.
+3. **Real bundle size + cold start** — measured with PyInstaller `onedir` and CommonCrypto SQLCipher. Exact final sizes belong to the final release handoff; packager replacement is not justified.
 4. **Packaged WKWebView/SSE** — `GO` on the local and publicly downloaded 0.2.2 artifact. WebView2 remains deferred with Windows v2.
 5. **Real Rekordbox fidelity** — `GO`: the ten-node private harness, retained-event migration harness, and Smart Fix copied-fixture node pass with zero skips and unchanged sources. The owner-approved Rekordbox 7.2.16 CommonCrypto disposable-copy walkthrough also passed and the untouched live directory was restored exactly.
 6. **Acquisition B1** — `GO` for the full-track, artwork, and packaged boundary. Source, exact frozen, installed, and packaged lanes verify the embedded cover. FFmpeg remains outside the base and Deezer bundles; the separate event web-audio artifact has its own notice and packaged-workflow gates.
-7. **A3** — full classifier `NO-GO`; conservative read-only fallback `GO`, deterministic and keeper-neutral.
+7. **A3** — full classifier `NO-GO`; its fallback was removed (§5.12).
 8. **B2 purchase links** — `GO` for browser-only Beatport/Bandcamp templates and the removed-store fallback. A2 fingerprint dedup remains deferred to v2.
 9. **A1 Smart Fixes** — `GO`: dry-run equals the executed payload, fixed composition is deterministic and idempotent, ownership is neutral, `_mutate` is mandatory, and stale snapshots abort before writing.
 
@@ -403,21 +405,28 @@ Three v1 additions live **in the Python sidecar**, without a new shell or servic
 
 ## 9. Implemented Design Decisions
 
-The design phase closed the two questions that Gate 1 delegated:
+Gate 1 delegated two questions. Both were answered in v1, then revised in
+2026-12 from six months of real use:
 
-- **§10.9 — UI/UX.** Vue uses a hash router with six destinations:
-  Dashboard, Library, Events, Collection Health, Missing, and Settings.
-  Collection Health deep-links its Duplicates, Missing, Untagged, Smart Fixes,
-  and Backups tabs; Missing deep-links library, event, and collection scopes.
-  Unknown routes return to Dashboard, and the ten-step onboarding remains
-  replayable from Settings. The UI suite covers routing, core screens,
-  onboarding, FR/EN parity, and guarded mutation dialogs.
-- **§10.10 — Configurable matching.** The collapsed Advanced Settings section
-  exposes bounded confidence-threshold, ambiguity-margin, title/artist/duration
-  weights, and ISRC-policy controls with validation and reset. ISRC-first
-  ordering, shared D19 normalization, duration buckets, and all write-safety
-  invariants remain locked. These design choices are implemented behavior, not
-  remaining release gates.
+- **§10.9 — UI/UX.** One window, four places and the settings: Events (the gigs
+  to prepare), Performances (the gigs played), Library (the followed playlists),
+  Collection (four checks), Settings (music services, folders, backups, general).
+  - *Work lives where it shows.* A track to find carries its own actions on its
+    own line; there is no separate Missing centre, no dashboard to go through.
+  - *Each place opens on what is left to do*, with its count: to find, to pick,
+    to apply. The application opens on Events, the most used place.
+  - *A colour has one meaning*: green writes to Rekordbox, orange waits for the
+    user, red deletes or failed. Nothing else is coloured.
+  - *A refusal says why and what to do.* Everything can be prepared while
+    Rekordbox runs; the button that writes says that it waits for it to close.
+  - *One first page* asks for the two folders and, optionally, for Spotify. It
+    speaks the language of the system.
+  - The keyboard reaches everything: ⌘1 to ⌘4 for the places, ⌘, for the
+    settings, Escape closes what is open.
+- **§10.10 — Configurable matching.** Removed. The constants of §5.3 are the
+  contract. When Syncbox is not sure it asks, with the close recordings side by
+  side, and it remembers the answer.
+
 
 ---
 

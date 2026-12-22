@@ -171,17 +171,21 @@ def test_transitions_missing_to_resolutions_and_failures(conn):
     assert set_missing_status(conn, "library", tracks[0]["id"], "purchase_linked")[
         "status"
     ] == "purchase_linked"
-    assert set_missing_status(conn, "library", tracks[1]["id"], "relinked")[
-        "status"
-    ] == "relinked"
+    relinked = set_missing_status(
+        conn, "library", tracks[1]["id"], "relinked", path="/music/mine.mp3"
+    )
+    assert (relinked["status"], relinked["staging_file_path"]) == (
+        "ready",
+        "/music/mine.mp3",
+    )
     failed = set_missing_status(
         conn, "library", tracks[2]["id"], "purchase_link_unavailable"
     )
     assert failed["status"] == "purchase_link_unavailable"
     # a failure status is still missing-family: it can be resolved later
-    assert set_missing_status(conn, "library", tracks[2]["id"], "relinked")[
+    assert set_missing_status(conn, "library", tracks[2]["id"], "purchase_linked")[
         "status"
-    ] == "relinked"
+    ] == "purchase_linked"
 
 
 def test_ignored_stores_prior_and_restore_returns_it_never_new(conn):
@@ -209,9 +213,12 @@ def test_invalid_transitions_are_rejected(conn):
     with pytest.raises(ValueError, match="invalid missing resolution"):
         set_missing_status(conn, "library", tracks[1]["id"], "imported")
     with pytest.raises(ValueError):
-        set_missing_status(conn, "collection", 1, "relinked")
+        set_missing_status(conn, "collection", 1, "purchase_linked")
     with pytest.raises(KeyError):
-        set_missing_status(conn, "library", 99999, "relinked")
+        set_missing_status(conn, "library", 99999, "purchase_linked")
+    # a relink that forgets its file is what used to lose the track
+    with pytest.raises(ValueError, match="a path goes with"):
+        set_missing_status(conn, "library", tracks[1]["id"], "relinked")
 
 
 # --- relink_collection_file -----------------------------------------------------------
@@ -290,10 +297,10 @@ def test_relink_collection_file_writes_stored_form_and_preserves_links(tmp_path)
     # prefer a row that actually has tag/cue/playlist links to protect
     target = max(
         rows,
-        key=lambda r: (r["tag_count"] + r["cue_count"] + r["playlist_count"]),
+        key=lambda r: (len(r["tags"]) + r["cue_count"] + r["playlist_count"]),
     )
     content_id = target["content_id"]
-    links_before = (target["tag_count"], target["cue_count"], target["playlist_count"])
+    links_before = (len(target["tags"]), target["cue_count"], target["playlist_count"])
     assert sum(links_before) > 0  # the preservation assertion must bite
 
     # Target file under <storage_root>/rekordbox/ is stored as the canonical

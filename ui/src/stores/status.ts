@@ -1,6 +1,7 @@
-/* Status store (M4-PLAN §4): /api/status polled (interval + window focus +
-   after any 423). RB banner, dashboard hero and "Rekordbox ouvert — bloqué"
-   CTA variants ALL derive from here — no second source of truth. */
+/* What the engine says of the outside world: is Rekordbox open, is Spotify
+   connected. Read every 30 s, when the window comes back to the front, and
+   after any refusal because Rekordbox is open. Every button that writes to
+   Rekordbox reads it here. */
 
 import { defineStore } from 'pinia'
 

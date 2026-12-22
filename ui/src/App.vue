@@ -1,24 +1,47 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
-import AppSidebar from './components/AppSidebar.vue'
 import BackendDownOverlay from './components/BackendDownOverlay.vue'
 import ConsentHost from './components/ConsentHost.vue'
-import OnboardingOverlay from './components/OnboardingOverlay.vue'
-import RbGuardBanner from './components/RbGuardBanner.vue'
-import { onboardingVisible } from './lib/onboarding'
+import SetupOverlay from './components/SetupOverlay.vue'
+import TitleBar from './components/TitleBar.vue'
+import { useDownloadsStore } from './stores/downloads'
+import { useSettingsStore } from './stores/settings'
 import { useStatusStore } from './stores/status'
 
+const { t } = useI18n()
 const status = useStatusStore()
+const settings = useSettingsStore()
+const downloads = useDownloadsStore()
 const router = useRouter()
 
-// ⌘, (macOS convention) opens Settings
+// as soon as the engine answers, however long it took to start
+watch(
+  () => status.loaded,
+  async (ready) => {
+    if (!ready) return
+    await settings.load().catch(() => {}) // the folder page loads them again
+    await downloads.resume()
+  },
+  { immediate: true },
+)
+
+// Mac conventions: ⌘1 to ⌘4 for the places, ⌘, for the settings
+const SHORTCUTS: Record<string, string> = {
+  '1': '/events',
+  '2': '/performances',
+  '3': '/library',
+  '4': '/collection',
+  ',': '/settings',
+}
 function onKeydown(event: KeyboardEvent) {
-  if ((event.metaKey || event.ctrlKey) && event.key === ',') {
-    event.preventDefault()
-    void router.push('/settings')
-  }
+  const path = (event.metaKey || event.ctrlKey) && SHORTCUTS[event.key]
+  // a dialog belongs to its screen: it is answered or closed first
+  if (!path || document.querySelector('[aria-modal="true"]')) return
+  event.preventDefault()
+  void router.push(path)
 }
 onMounted(() => window.addEventListener('keydown', onKeydown))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
@@ -26,59 +49,48 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 <template>
   <div class="app">
-    <div class="window-drag-region" data-tauri-drag-region aria-hidden="true"></div>
-    <AppSidebar />
-    <div class="main">
-      <RbGuardBanner v-if="status.rbOpen" />
-      <div class="content">
-        <!-- keep-alive: EVERY screen keeps its data across navigations —
-             reopening shows the last state instantly while useRefreshOnReturn
-             refreshes silently (skeleton on first load only, owner 16/07) -->
-        <router-view v-slot="{ Component }">
-          <keep-alive>
-            <component :is="Component" />
-          </keep-alive>
-        </router-view>
-      </div>
+    <TitleBar :inert="settings.setupOpen" />
+    <main class="main" :inert="settings.setupOpen">
+      <p v-if="settings.loaded && !settings.configured" class="no-folders" role="status">
+        {{ t('status.notConfigured') }}
+        <router-link class="link" to="/settings/folders">{{ t('status.chooseFolders') }}</router-link>
+      </p>
+      <!-- keep-alive: a screen reopens on its last state, then refreshes
+           silently (useRefreshOnReturn) -->
+      <router-view v-if="status.loaded" v-slot="{ Component }">
+        <keep-alive>
+          <component :is="Component" class="screen" />
+        </keep-alive>
+      </router-view>
       <BackendDownOverlay v-if="status.backendDown" />
-    </div>
+      <!-- the engine takes a few seconds to start: no screen asks it before -->
+      <p v-else-if="!status.loaded" class="empty" role="status">{{ t('status.starting') }}</p>
+    </main>
     <ConsentHost />
-    <OnboardingOverlay v-if="onboardingVisible" />
+    <SetupOverlay v-if="settings.setupOpen" />
   </div>
 </template>
 
 <style scoped>
 .app {
   display: flex;
+  flex-direction: column;
   height: 100vh;
-  overflow: hidden;
-  position: relative;
-}
-.window-drag-region {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: var(--traffic-light-clearance);
-  height: var(--top-chrome-height);
-  z-index: 1;
-  -webkit-user-select: none;
-  user-select: none;
 }
 .main {
+  position: relative;
   flex: 1;
-  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  position: relative;
-  height: 100vh;
-  padding-top: var(--top-chrome-height);
-  background: var(--bg-base);
-  overflow-y: auto;
-  scrollbar-gutter: stable;
 }
-.content {
+.screen {
   flex: 1;
-  min-width: 0;
   min-height: 0;
+}
+.no-folders {
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+  color: var(--cue);
 }
 </style>

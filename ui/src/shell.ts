@@ -1,7 +1,7 @@
 /* Bridge to the Tauri shell. Every call degrades gracefully in plain
    browser dev (pnpm dev without the shell): dynamic imports + fallbacks. */
 
-/** Manual "Relancer" after the supervisor exhausted its restarts. */
+/** Asked by hand, once the supervisor has used up its own restarts. */
 export async function restartSidecar(): Promise<void> {
   try {
     const { invoke } = await import('@tauri-apps/api/core')
@@ -11,9 +11,8 @@ export async function restartSidecar(): Promise<void> {
   }
 }
 
-/** External links (purchase, Spotify authorize, logs folder) MUST go
-    through the opener plugin — target=_blank is not a system browser in a
-    webview (M4-PLAN §3). */
+/** Every web page opens through the opener plugin: in a webview, target=_blank
+    does not reach the system browser. */
 export async function openExternal(url: string): Promise<void> {
   try {
     const { openUrl } = await import('@tauri-apps/plugin-opener')
@@ -41,8 +40,7 @@ export async function openSpotify(appUri: string, webUrl: string): Promise<void>
   await openExternal(webUrl)
 }
 
-/** Reveal a local file's folder ("Ouvrir le dossier de logs") — same opener
-    plugin; browser dev has no equivalent, so it degrades to a no-op. */
+/** Show a file or a folder in the Finder; does nothing in browser dev. */
 export async function revealInFolder(path: string): Promise<void> {
   try {
     const { revealItemInDir } = await import('@tauri-apps/plugin-opener')
@@ -52,8 +50,8 @@ export async function revealInFolder(path: string): Promise<void> {
   }
 }
 
-/** Native file/folder pickers (Réglages + onboarding paths). Return null
-    when cancelled — and in browser dev, where there is no dialog plugin. */
+/** Native file and folder pickers. null when cancelled, and in browser dev,
+    where there is no dialog plugin. */
 export async function pickFile(): Promise<string | null> {
   try {
     const { open } = await import('@tauri-apps/plugin-dialog')
@@ -74,8 +72,8 @@ export async function pickDirectory(): Promise<string | null> {
   }
 }
 
-/** Native save dialog (settings / all-data export, §5.10). Overwrite is the
-    dialog's own question — the sidecar honors the confirmed path. */
+/** Native save dialog. It asks by itself before replacing a file, so the
+    engine may overwrite the path it returns. */
 export async function pickSaveFile(defaultName: string): Promise<string | null> {
   try {
     const { save } = await import('@tauri-apps/plugin-dialog')
@@ -86,17 +84,7 @@ export async function pickSaveFile(defaultName: string): Promise<string | null> 
   }
 }
 
-/** Native confirm — window.confirm is not guaranteed in a webview. */
-export async function confirmDialog(message: string): Promise<boolean> {
-  try {
-    const { confirm } = await import('@tauri-apps/plugin-dialog')
-    return await confirm(message)
-  } catch {
-    return window.confirm(message) // browser dev fallback
-  }
-}
-
-/** True inside the Tauri shell — gates shell-only affordances (Parcourir…). */
+/** True inside the Tauri shell: what needs it (file pickers) hides otherwise. */
 export function hasShell(): boolean {
   return '__TAURI_INTERNALS__' in window
 }

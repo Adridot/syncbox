@@ -18,7 +18,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from syncbox import api, appdb, platform_os, quality, server
+from syncbox import api, appdb, platform_os, server
 from syncbox.safety import backup as safety_backup
 from syncbox.secrets import SecretsStore
 from syncbox.spotify import SpotifyAuth, SpotifyClient
@@ -84,29 +84,12 @@ def compose(data_dir=None, *, oauth_listener=None):
     return app
 
 
-def _quality_analyze(path: str) -> int:
-    """Print one read-only A3 result without composing the application."""
-    result = quality.analyze(path)
-    print(
-        json.dumps(
-            {
-                "verdict": result.verdict,
-                "cutoff_hz": result.cutoff_hz,
-                "reason": result.reason,
-            },
-            ensure_ascii=False,
-        )
-    )
-    return 0
-
-
 def _packaging_check() -> int:
     """Exercise packaged native/runtime dependencies without app data."""
     import importlib.metadata
     import importlib.util
 
     import certifi
-    import miniaudio
     import numpy
     import pyrekordbox
     import send2trash
@@ -131,7 +114,6 @@ def _packaging_check() -> int:
         name: importlib.metadata.version(name)
         for name in (
             "certifi",
-            "miniaudio",
             "numpy",
             "pyrekordbox",
             "send2trash",
@@ -139,7 +121,7 @@ def _packaging_check() -> int:
         )
     }
     # Keep imports live: PyInstaller must collect each dependency above.
-    assert miniaudio and numpy and pyrekordbox and send2trash
+    assert numpy and pyrekordbox and send2trash
     print(
         json.dumps(
             {
@@ -163,15 +145,6 @@ def _packaging_check() -> int:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] == "--legacy-metadata-backfill":
-        from syncbox.legacy_metadata_backfill import main as backfill_main
-
-        return backfill_main(argv[1:])
-    if argv and argv[0] == "--quality-analyze":
-        if len(argv) != 2:
-            print("usage: syncbox-sidecar --quality-analyze PATH", file=sys.stderr)
-            return 2
-        return _quality_analyze(argv[1])
     if argv and argv[0] == "--packaging-check":
         if len(argv) != 1:
             print("usage: syncbox-sidecar --packaging-check", file=sys.stderr)

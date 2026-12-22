@@ -1,5 +1,5 @@
 """Duplicate detection and explainable keeper choice
-(SPEC-UNIFIED 5.4, SPEC-01 2.2; A3 hook per 5.12).
+(SPEC-UNIFIED 5.4, SPEC-01 2.2).
 
 Uses the D19 normalization pipeline from matching.py - never a local fork.
 """
@@ -145,29 +145,24 @@ def bitrate_bucket(bit_rate) -> int:
     return 0
 
 
-def _quality_rank(track) -> tuple:
-    # The A3 verdict PRIMES over declared bitRate (5.4/5.12): a
-    # lossy_source_probable track ranks below EVERY non-flagged copy at the
-    # quality criterion - this is what makes the misleading fake-FLAC-1411
-    # lose against a genuine 320 despite its higher declared bitrate. The
-    # effect is binary: 'incertain' and 'ok' are both neutral, never a
-    # penalty (5.12).
-    flagged = track.get("quality_verdict") == "lossy_source_probable"
-    return (0 if flagged else 1, bitrate_bucket(track.get("bit_rate")))
-
-
 def _keeper_sort_key(track) -> tuple:
     return (
         0 if track.get("file_missing") else 1,  # (1) present file beats missing
-        _quality_rank(track),  # (2) verdict, then bitrate bucket
-        -(track.get("date_created_order") or 0),  # (3) older wins, stable
+        bitrate_bucket(track.get("bit_rate")),  # (2) better file
+        # (3)(4) removing a copy moves its playlists and tags to the kept one,
+        # but not its cue points, nor its place in the history of the gigs
+        track.get("cue_count") or 0,
+        track.get("play_count") or 0,
+        -(track.get("date_created_order") or 0),  # (5) older wins, stable
         str(track["content_id"]),  # full determinism
     )
 
 
 REASON_LEVELS = [
     ("file_present", lambda t: not t.get("file_missing")),
-    ("quality", _quality_rank),
+    ("quality", lambda t: bitrate_bucket(t.get("bit_rate"))),
+    ("cues", lambda t: t.get("cue_count") or 0),
+    ("plays", lambda t: t.get("play_count") or 0),
     ("date", lambda t: -(t.get("date_created_order") or 0)),
     ("content_id", lambda t: str(t["content_id"])),
 ]

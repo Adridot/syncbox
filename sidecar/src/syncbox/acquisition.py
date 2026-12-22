@@ -186,28 +186,18 @@ def _component_manifest() -> dict:
 
 
 def component_status(data_dir) -> dict:
-    marker = _marker_path(data_dir)
-    executable = component_executable(data_dir)
+    """Absent, damaged or left by another version: ``installed`` is False and
+    the same download (``size`` bytes) repairs all three."""
     try:
         manifest = _component_manifest()
     except RuntimeError:
-        return {"installed": False, "reason": "component manifest is invalid"}
-    if not marker.is_file() or not executable.is_file():
-        return {
-            "installed": False,
-            "streamrip_version": STREAMRIP_VERSION,
-            "streamrip_commit": STREAMRIP_COMMIT,
-            "certifi_version": CERTIFI_VERSION,
-            "python_version": OPTIONAL_PYTHON_VERSION,
-            "pillow_version": PILLOW_VERSION,
-            "component_version": manifest["component_version"],
-        }
+        return {"installed": False, "reason": "deezer_release_unavailable"}
     try:
-        payload = json.loads(marker.read_text(encoding="utf-8"))
+        marker = json.loads(_marker_path(data_dir).read_text(encoding="utf-8"))
     except json.JSONDecodeError, OSError:
-        return {"installed": False, "reason": "component marker is invalid"}
-    installed = all(
-        payload.get(key) == manifest[key]
+        marker = {}
+    installed = component_executable(data_dir).is_file() and all(
+        marker.get(key) == manifest[key]
         for key in (
             "component_version",
             "sha256",
@@ -220,7 +210,7 @@ def component_status(data_dir) -> dict:
             "pillow_wheel_sha256",
         )
     )
-    return {**payload, "installed": installed}
+    return {**marker, "installed": installed, "size": manifest["size"]}
 
 
 def _copy_component_archive(manifest: dict, destination, *, archive_env=COMPONENT_ARCHIVE_ENV) -> None:
@@ -654,7 +644,3 @@ def run_deezer_download(
         raise RuntimeError("Deezer acquisition output is not a regular file")
     payload["output_path"] = str(output_path)
     return payload
-
-
-def remove_component(data_dir) -> None:
-    shutil.rmtree(component_root(data_dir), ignore_errors=True)

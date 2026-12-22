@@ -4,7 +4,6 @@ import {
   ApiError,
   NetworkError,
   api,
-  onInFlightMutations,
   setConsentBroker,
   setMutationBlockedHook,
 } from '../client'
@@ -112,21 +111,4 @@ test('loopback requests bypass the persistent WebKit HTTP cache', async () => {
   vi.stubGlobal('fetch', fetchMock)
   await api.get('/health')
   expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'GET', cache: 'no-store' })
-})
-
-test('in-flight mutation count feeds jobRunning; GETs are ignored', async () => {
-  let resolveFetch!: (v: unknown) => void
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockImplementation(() => new Promise((resolve) => (resolveFetch = resolve))),
-  )
-  const counts: number[] = []
-  const unsubscribe = onInFlightMutations((n) => counts.push(n))
-
-  const pending = api.post('/api/sources/sync')
-  expect(counts).toEqual([1])
-  resolveFetch(jsonResponse(200, { results: [] }))
-  await pending
-  expect(counts).toEqual([1, 0])
-  unsubscribe()
 })

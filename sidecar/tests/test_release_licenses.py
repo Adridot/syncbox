@@ -238,7 +238,7 @@ def test_frozen_distributions_must_match_locked_and_inventoried_versions(tmp_pat
 
 def test_license_bundles_are_complete_and_policy_reviewed(materialized):
     scanner = _load_scanner()
-    expected = {"base": (323, 590), "optional": (47, 87)}
+    expected = {"base": (315, 585), "optional": (47, 87)}
     for target, (entries, files) in expected.items():
         result = scanner.validate_license_bundle(
             REPO / f"release/licenses/{target}", target
@@ -459,7 +459,7 @@ def test_base_native_builds_are_exact_and_use_apple_system_crypto():
 
 @pytest.mark.parametrize(
     ("target", "mapped", "project_owned"),
-    [("base", 29, 1), ("optional", 28, 0)],
+    [("base", 27, 1), ("optional", 28, 0)],
 )
 def test_every_native_artifact_maps_to_inventoried_license_owners(
     target, mapped, project_owned

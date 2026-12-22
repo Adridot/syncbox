@@ -1,6 +1,5 @@
 # Syncbox Provider Data and Privacy
 
-Includes the event link-import change under development for Syncbox 0.10.0.
 
 Syncbox is a local, single-user macOS application. It has no Syncbox cloud backend and does not create a Syncbox account.
 
@@ -39,15 +38,18 @@ records retain source identity, measured output properties and file hashes for
 recovery and integrity. Explicit local-file selection records a path and hash.
 Disabling a component leaves these local operational records intact. Deleting
 an event removes its preview snapshots; normal event file-ownership rules apply.
-The web-audio release is currently gated on a complete dependency notice bundle.
 
 ## Disconnect and deletion
 
-Use **Settings → Spotify → Disconnect** at any time. Syncbox immediately deletes its stored Spotify access and refresh tokens and cancels any pending PKCE exchange. It also deletes followed Spotify sources, their local track rows and synchronization history, deletes Spotify-related library/event acquisition job history and Spotify preview snapshots, and replaces Spotify identifiers on retained local events with local identifiers.
+Use **Settings → Music services → Disconnect** at any time. Syncbox immediately deletes its stored Spotify access and refresh tokens and cancels any pending PKCE exchange. It also deletes followed Spotify sources, their local track rows and synchronization history, deletes Spotify-related library/event acquisition job history and Spotify preview snapshots, and replaces Spotify identifiers on retained local events with local identifiers.
 
 Local event titles and operational track metadata already incorporated into an event are preserved so the user can safely manage the corresponding local Rekordbox lifecycle. The Spotify Client ID, local Rekordbox database, local audio and analysis files, manual collection records, collection-only acquisition history, and direct-source event imports/acquisition history are not changed. Disconnect never opens or writes the Rekordbox database.
 
 You can also revoke Syncbox from the Spotify account applications page. Revocation makes the next refresh fail closed and clears the stored local Spotify session; use Syncbox's Disconnect action as well to remove the local playlist relationships described above.
+
+## Log
+
+Syncbox writes a log on your Mac (`~/Library/Application Support/Syncbox/logs`), four files of 1 MB at most. It records the actions that change something and the slow ones: time, kind of action, result and duration, never a title, a name or a credential. An unexpected error also leaves its technical details, which can quote the name of a file. The log is never sent anywhere: read it before you attach it to a report.
 
 ## Network access
 

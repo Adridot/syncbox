@@ -8,7 +8,7 @@ Spotify attribution arrows revealed on row hover must never linger as ghost elem
 
 ### Requirement: Attribution arrows reveal on pointer hover via explicit state
 
-In every hover-reveal container, the Spotify attribution arrow SHALL become visible when the pointer enters its row and hidden when the pointer leaves it, driven by state the component manages from pointer events rather than by a CSS `:hover` selector. Keyboard focus inside the row SHALL keep revealing the arrow. Sites that display the arrow permanently (History, re-match modal) SHALL be unaffected.
+In every hover-reveal container, the Spotify attribution arrow SHALL become visible when the pointer enters its row and hidden when the pointer leaves it, driven by state the component manages from pointer events rather than by a CSS `:hover` selector. Keyboard focus inside the row SHALL keep revealing the arrow. A site without a hover-reveal container (the header of a followed playlist) SHALL display the arrow permanently.
 
 #### Scenario: Pointer enters and leaves a row
 
@@ -22,7 +22,7 @@ In every hover-reveal container, the Spotify attribution arrow SHALL become visi
 
 ### Requirement: Scrolling never leaves ghost arrows visible
 
-When any scrolling occurs in a view containing hover-reveal rows, every arrow revealed by pointer hover SHALL be hidden, and SHALL only reappear after a new pointer enter on a row. At no time after a scroll SHALL more than one hover-revealed arrow remain visible, in any of the hover-reveal sites (Library sources and tracks, Events, Missing center, add-source picker and preview).
+When any scrolling occurs in a view containing hover-reveal rows, every arrow revealed by pointer hover SHALL be hidden, and SHALL only reappear after a new pointer enter on a row. At no time after a scroll SHALL more than one hover-revealed arrow remain visible, in any of the hover-reveal sites (the tracks of Library, Events and Performances).
 
 #### Scenario: Scrolling a list with a revealed arrow
 

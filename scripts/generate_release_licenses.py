@@ -873,15 +873,6 @@ def native_entries(target: str, output: Path, entries: list[dict]) -> list[dict]
         return [
             {
                 "ecosystem": "bundled-native",
-                "license": "MIT",
-                "license_files": entry_license_files(entries, "python", "miniaudio"),
-                "name": "miniaudio",
-                "scope": "base-static-extension",
-                "source": "https://github.com/mackron/miniaudio/tree/0.11.25",
-                "version": "0.11.25",
-            },
-            {
-                "ecosystem": "bundled-native",
                 "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
                 "license_files": entry_license_files(entries, "python", "numpy"),
                 "name": "NumPy macOS Accelerate wheel native extensions",
@@ -1211,29 +1202,6 @@ def notice(target: str, entries: list[dict], reviewed: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def font_asset_entries(entries: list[dict]) -> list[dict]:
-    result = []
-    for name in ("@fontsource/geist-mono", "@fontsource/geist-sans"):
-        package = next(
-            entry
-            for entry in entries
-            if entry["ecosystem"] == "javascript" and entry["name"] == name
-        )
-        result.append(
-            {
-                "ecosystem": "font-asset",
-                "license": "OFL-1.1",
-                "license_files": package["license_files"],
-                "name": name.removeprefix("@fontsource/"),
-                "scope": "base-bundled-fonts",
-                "source": package["source"],
-                "source_integrity": package["source_integrity"],
-                "version": package["version"],
-            }
-        )
-    return result
-
-
 def project_assets(target: str) -> list[dict[str, str]]:
     if target == "optional":
         return []
@@ -1275,7 +1243,6 @@ def generate(root: Path) -> None:
     )
     base_entries += build_runtime_entries("base", base, base_site)
     base_entries += node_inventory(base)
-    base_entries += font_asset_entries(base_entries)
     base_entries += rust_inventory(base)
     base_entries += native_entries("base", base, base_entries)
     optional_entries = python_inventory(

@@ -4,20 +4,6 @@
   "entries": [
     {
       "ecosystem": "bundled-native",
-      "license": "MIT",
-      "license_files": [
-        {
-          "path": "texts/python/miniaudio-1.71/00-LICENSE",
-          "sha256": "3e793d703da08a12a501ff6e7d5767d0af9adaa423154755300af2fcdbab7677"
-        }
-      ],
-      "name": "miniaudio",
-      "scope": "base-static-extension",
-      "source": "https://github.com/mackron/miniaudio/tree/0.11.25",
-      "version": "0.11.25"
-    },
-    {
-      "ecosystem": "bundled-native",
       "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
       "license_files": [
         {
@@ -173,36 +159,6 @@
       "version": "4.12.0"
     },
     {
-      "ecosystem": "font-asset",
-      "license": "OFL-1.1",
-      "license_files": [
-        {
-          "path": "texts/javascript/@fontsource/geist-mono-5.2.8/00-LICENSE",
-          "sha256": "cc815ed4fc045f0e991abb10395b7932bd028c6a067deb13316d6002105074e6"
-        }
-      ],
-      "name": "geist-mono",
-      "scope": "base-bundled-fonts",
-      "source": "https://registry.npmjs.org/@fontsource/geist-mono/-/geist-mono-5.2.8.tgz",
-      "source_integrity": "sha512-YqZUb3X42GjRaHkibUNyE8K4Rk9A6I9Ez81YpJYiuJN4ggmTW2ixoQpa9EWCPfXZtIsCQJTyrDoV9OJOZO/UcA==",
-      "version": "5.2.8"
-    },
-    {
-      "ecosystem": "font-asset",
-      "license": "OFL-1.1",
-      "license_files": [
-        {
-          "path": "texts/javascript/@fontsource/geist-sans-5.2.5/00-LICENSE",
-          "sha256": "934b987e215a2bc463d7b1a99456c1d83e9505f5ef6d8b0dd439181fb2414b1b"
-        }
-      ],
-      "name": "geist-sans",
-      "scope": "base-bundled-fonts",
-      "source": "https://registry.npmjs.org/@fontsource/geist-sans/-/geist-sans-5.2.5.tgz",
-      "source_integrity": "sha512-anllOHyJbElRs9fV15TeDRqAeb1IKm4bSknPl6ZMoyPTx1BBy7logudcUwpNjmQLkzn4Q0JGQLRCUKJYoyST6A==",
-      "version": "5.2.5"
-    },
-    {
       "ecosystem": "javascript",
       "license": "MIT",
       "license_files": [
@@ -261,36 +217,6 @@
       "source": "https://registry.npmjs.org/@babel/types/-/types-7.29.7.tgz",
       "source_integrity": "sha512-4zBIxpPzowiZpusoFkyGVwakdRJUyuH5PxQ/PrqghfdFWWasvnCdPfQXHrenDai+gyLARulZjZowCOj6fjT4pA==",
       "version": "7.29.7"
-    },
-    {
-      "ecosystem": "javascript",
-      "license": "OFL-1.1",
-      "license_files": [
-        {
-          "path": "texts/javascript/@fontsource/geist-mono-5.2.8/00-LICENSE",
-          "sha256": "cc815ed4fc045f0e991abb10395b7932bd028c6a067deb13316d6002105074e6"
-        }
-      ],
-      "name": "@fontsource/geist-mono",
-      "scope": "base-production",
-      "source": "https://registry.npmjs.org/@fontsource/geist-mono/-/geist-mono-5.2.8.tgz",
-      "source_integrity": "sha512-YqZUb3X42GjRaHkibUNyE8K4Rk9A6I9Ez81YpJYiuJN4ggmTW2ixoQpa9EWCPfXZtIsCQJTyrDoV9OJOZO/UcA==",
-      "version": "5.2.8"
-    },
-    {
-      "ecosystem": "javascript",
-      "license": "OFL-1.1",
-      "license_files": [
-        {
-          "path": "texts/javascript/@fontsource/geist-sans-5.2.5/00-LICENSE",
-          "sha256": "934b987e215a2bc463d7b1a99456c1d83e9505f5ef6d8b0dd439181fb2414b1b"
-        }
-      ],
-      "name": "@fontsource/geist-sans",
-      "scope": "base-production",
-      "source": "https://registry.npmjs.org/@fontsource/geist-sans/-/geist-sans-5.2.5.tgz",
-      "source_integrity": "sha512-anllOHyJbElRs9fV15TeDRqAeb1IKm4bSknPl6ZMoyPTx1BBy7logudcUwpNjmQLkzn4Q0JGQLRCUKJYoyST6A==",
-      "version": "5.2.5"
     },
     {
       "ecosystem": "javascript",
@@ -1232,22 +1158,6 @@
     },
     {
       "ecosystem": "python",
-      "license": "MIT-0",
-      "license_files": [
-        {
-          "path": "texts/python/cffi-2.1.0/00-LICENSE",
-          "sha256": "5ba24ddc57067f9249add644c3afc41a5d6dc37e23433ef759d95df370b0af63"
-        }
-      ],
-      "name": "cffi",
-      "scope": "base-runtime",
-      "source": "https://files.pythonhosted.org/packages/57/5f/ff100cae70ebe9d8df1c01a00e510e45d9adb5c1fdda84791b199141de97/cffi-2.1.0.tar.gz",
-      "source_sha256": "efc1cdd798b1aaf39b4610bba7aad28c9bea9b910f25c784ccf9ec1fa719d1f9",
-      "source_size": 531036,
-      "version": "2.1.0"
-    },
-    {
-      "ecosystem": "python",
       "license": "BSD-3-Clause",
       "license_files": [
         {
@@ -1309,22 +1219,6 @@
       "source_sha256": "ffb385a7e039654cef1ab9ef32c6fafe283c0c0467bba1d9029738ce4a14a848",
       "source_size": 196711,
       "version": "3.18"
-    },
-    {
-      "ecosystem": "python",
-      "license": "MIT",
-      "license_files": [
-        {
-          "path": "texts/python/miniaudio-1.71/00-LICENSE",
-          "sha256": "3e793d703da08a12a501ff6e7d5767d0af9adaa423154755300af2fcdbab7677"
-        }
-      ],
-      "name": "miniaudio",
-      "scope": "base-runtime",
-      "source": "https://files.pythonhosted.org/packages/d8/d5/e5439dc08561f73656bfeb3340fc64ab63163e101426593d8fb9a025ff1e/miniaudio-1.71.tar.gz",
-      "source_sha256": "ff51e2887bb673e2e757752b586b3dc924d59aa5fbcae9bbc45f4a111bd3262b",
-      "source_size": 1116480,
-      "version": "1.71"
     },
     {
       "ecosystem": "python",
@@ -1481,22 +1375,6 @@
       "source_sha256": "0746f5f8d406af344fd547f1c8daa5f5c33dbc293bb8d6a16d80b4bb88f59372",
       "source_size": 493740,
       "version": "7.2.2"
-    },
-    {
-      "ecosystem": "python",
-      "license": "BSD-3-Clause",
-      "license_files": [
-        {
-          "path": "texts/python/pycparser-3.0/00-LICENSE",
-          "sha256": "0c846399369ea76ddd7b5c44fe6d16497415fcf015f5cbb508c24bf98b81c5b1"
-        }
-      ],
-      "name": "pycparser",
-      "scope": "base-runtime",
-      "source": "https://files.pythonhosted.org/packages/1b/7d/92392ff7815c21062bea51aa7b87d45576f649f16458d78b7cf94b9ab2e6/pycparser-3.0.tar.gz",
-      "source_sha256": "600f49d217304a5902ac3c37e1281c9fe94e4d0489de643a9504c5cdfdfc6b29",
-      "source_size": 103492,
-      "version": "3.0"
     },
     {
       "ecosystem": "python",
@@ -6820,8 +6698,8 @@
   ],
   "inputs": {
     "cargo_lock_sha256": "cadd18afc0fa44cc57f2ecee2c2ffa17ca3dfd6124929457b604a90d71dec46e",
-    "pnpm_lock_sha256": "9167ad4c2062672bcbf637e48f05ff963f68bcd387b3d429f358e5da5e016c47",
-    "python_lock_sha256": "7c02c45496f3987c52fa0315c6b64deae2f407eeba7be95d93abd15417bf12cb",
+    "pnpm_lock_sha256": "adf0e57d659006ac2e60aa4797c003b43314f96b65688c6b196c02586a034553",
+    "python_lock_sha256": "085d9386afb5ae97e8ae9fa125ac949ae95c40b85ce779b39c41850d9bf5e708",
     "release_build_sha256": "0626f4c389864cad6b74193442d19f1522cc6bc7a1db3e786a88963082cd2c3a"
   },
   "project": {

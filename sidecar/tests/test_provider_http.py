@@ -98,3 +98,11 @@ def test_dns_wait_is_bounded_and_private_addresses_never_connect(monkeypatch):
     monkeypatch.setattr(provider_http.socket, 'socket', lambda *a: pytest.fail('private address must not be fetched'))
     with pytest.raises(ValueError, match='private_network_destination'):
         provider_http.public_connection(('example.com', 443))
+
+
+def test_no_answer_is_one_error_whatever_the_socket_said(monkeypatch):
+    def offline(*args):
+        raise socket.gaierror(8, 'nodename nor servname provided')
+    monkeypatch.setattr(provider_http, '_addresses', offline)
+    with pytest.raises(provider_http.Unreachable, match='nodename'):
+        provider_http.request('https://api.deezer.com/track/1', hosts={'api.deezer.com'})

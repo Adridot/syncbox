@@ -7,7 +7,7 @@ def track(title, artist="deadmau5"):
     return {"title": title, "artist": artist}
 
 
-# --- junk: universal structural rules + user patterns ---------------------------
+# --- junk: universal structural rules ------------------------------------------
 
 
 def test_structural_junk_rules():
@@ -17,11 +17,6 @@ def test_structural_junk_rules():
     assert is_junk(track("Real Title", artist="rekordbox"))
     assert is_junk(track("Real Title", artist="ReKordBox"))
     assert not is_junk(track("Strobe"))
-
-
-def test_user_configurable_patterns():
-    assert is_junk(track("Strobe [PREVIEW]"), user_patterns=[r"\[preview\]"])
-    assert not is_junk(track("Strobe"), user_patterns=[r"\[preview\]"])
 
 
 # --- D7 keys --------------------------------------------------------------------

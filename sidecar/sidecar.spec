@@ -1,7 +1,6 @@
 # PyInstaller spec — onedir per SPEC-UNIFIED 6.11. Frozen behavior must be
 # validated from a fresh build; source comments are not POC evidence.
-# _cffi_backend hiddenimport and optimize=0 per SPEC-UNIFIED 6.12 (cffi breaks
-# under bytecode optimization). Entrypoint = the composition root run as a
+# Entrypoint = the composition root run as a
 # script (same code path as `python -m syncbox`); pathex resolves the package
 # from src/ — the sidecar has no build backend by design.
 #
@@ -32,7 +31,6 @@ build_main.create_base_library_zip = _create_sorted_base_library_zip
 runtime_metadata = []
 for distribution_name in (
     "certifi",
-    "miniaudio",
     "numpy",
     "pyrekordbox",
     "send2trash",
@@ -64,7 +62,7 @@ a = Analysis(
         ("src/syncbox/migrations/*.sql", "syncbox/migrations"),
         ("src/syncbox/optional_component.json", "syncbox"),
     ],
-    hiddenimports=["_cffi_backend", "syncbox.migrations"],
+    hiddenimports=["syncbox.migrations"],
     hookspath=[],
     runtime_hooks=[],
     # Development/build tooling must not leak into the production archive.

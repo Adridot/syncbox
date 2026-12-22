@@ -50,8 +50,13 @@ WHERE c.rb_local_deleted = 0
 _COUNT_SQL = {
     "cue_count": "SELECT ContentID, COUNT(*) FROM djmdCue WHERE rb_local_deleted = 0 GROUP BY ContentID",
     "playlist_count": "SELECT ContentID, COUNT(*) FROM djmdSongPlaylist WHERE rb_local_deleted = 0 GROUP BY ContentID",
-    "tag_count": "SELECT ContentID, COUNT(*) FROM djmdSongMyTag WHERE rb_local_deleted = 0 GROUP BY ContentID",
 }
+
+_TAG_SQL = """
+SELECT s.ContentID, t.Name
+FROM djmdSongMyTag s JOIN djmdMyTag t ON t.ID = s.MyTagID
+WHERE s.rb_local_deleted = 0 AND t.rb_local_deleted = 0
+"""
 
 
 def _epoch(value) -> int:
@@ -68,6 +73,9 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
     conn = open_readonly(db_path)
     try:
         counts = {name: dict(conn.execute(sql)) for name, sql in _COUNT_SQL.items()}
+        tags = {}
+        for content_id, name in conn.execute(_TAG_SQL):
+            tags.setdefault(content_id, []).append(name)
         rows = []
         for (
             content_id, title, artist, remixer, length, isrc, bit_rate, folder_path,
@@ -118,7 +126,7 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
                     "analysed": analysed,
                     "cue_count": counts["cue_count"].get(content_id, 0),
                     "playlist_count": counts["playlist_count"].get(content_id, 0),
-                    "tag_count": counts["tag_count"].get(content_id, 0),
+                    "tags": tags.get(content_id, []),
                 }
             )
         return rows

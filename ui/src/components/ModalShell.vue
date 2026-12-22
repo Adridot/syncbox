@@ -1,28 +1,31 @@
 <script setup lang="ts">
-// Shared dialog container (SPEC-DESIGN §6): overlay backdrop + slide-up,
-// closes on esc and backdrop click, minimal focus trap (M4.13 a11y): focus
-// moves into the dialog on open, Tab cycles inside it, and returns to the
-// opener on close.
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+// The one dialog frame: title, a body that scrolls, buttons that stay in view.
+// Focus moves in on opening, Tab cycles inside, and goes back to the opener.
+import { onBeforeUnmount, onMounted, ref, useId } from 'vue'
 
-defineOptions({ inheritAttrs: false })
-defineProps<{ width?: string }>()
+/** busy: the request is on its way, the dialog stays to tell how it ended */
+const props = defineProps<{ title: string; width?: string; busy?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
+const close = () => props.busy || emit('close')
 
+const titleId = useId()
 const modal = ref<HTMLElement | null>(null)
 let opener: HTMLElement | null = null
 
 function focusables(): HTMLElement[] {
   return [
     ...(modal.value?.querySelectorAll<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      'button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])',
     ) ?? []),
-  ].filter((el) => !el.hasAttribute('disabled'))
+  ].filter((el) => !el.hasAttribute('disabled') && !el.closest('[popover]'))
 }
 
 function onKeydown(event: KeyboardEvent) {
+  const active = document.activeElement as HTMLElement | null
+  // another dialog (a consent) or a menu is on top of this one: its turn
+  if (active && active !== document.body && !modal.value?.contains(active)) return
   if (event.key === 'Escape') {
-    emit('close')
+    if (!active?.closest('[popover]')) close()
     return
   }
   if (event.key !== 'Tab') return
@@ -30,11 +33,10 @@ function onKeydown(event: KeyboardEvent) {
   if (!items.length) return
   const first = items[0]
   const last = items[items.length - 1]
-  const active = document.activeElement as HTMLElement | null
-  if (event.shiftKey && (active === first || !modal.value?.contains(active))) {
+  if (event.shiftKey && (active === first || active === modal.value)) {
     event.preventDefault()
     last.focus()
-  } else if (!event.shiftKey && (active === last || !modal.value?.contains(active))) {
+  } else if (!event.shiftKey && active === last) {
     event.preventDefault()
     first.focus()
   }
@@ -43,7 +45,9 @@ function onKeydown(event: KeyboardEvent) {
 onMounted(() => {
   opener = document.activeElement as HTMLElement | null
   document.addEventListener('keydown', onKeydown)
-  ;(focusables()[0] ?? modal.value)?.focus()
+  // the first field if there is one; never a button that would act on Enter
+  const field = modal.value?.querySelector<HTMLElement>('[autofocus], input:not([type="checkbox"])')
+  ;(field ?? modal.value)?.focus()
 })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown)
@@ -53,17 +57,19 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div class="backdrop" @click.self="emit('close')">
+    <div class="backdrop" @mousedown.self="close">
       <div
         ref="modal"
-        v-bind="$attrs"
         class="modal"
         role="dialog"
         aria-modal="true"
+        :aria-labelledby="titleId"
         tabindex="-1"
-        :style="{ maxWidth: width ?? '560px' }"
+        :style="{ maxWidth: width ?? '520px' }"
       >
-        <slot />
+        <h2 :id="titleId">{{ title }}</h2>
+        <div class="modal-body"><slot /></div>
+        <div v-if="$slots.foot" class="modal-foot"><slot name="foot" /></div>
       </div>
     </div>
   </Teleport>
@@ -73,22 +79,44 @@ onBeforeUnmount(() => {
 .backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(5, 7, 10, 0.7);
-  backdrop-filter: blur(2px);
+  z-index: 60;
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 60;
   padding: 24px;
+  background: rgb(0 0 0 / 0.55);
 }
 .modal {
-  background: var(--surface-2);
-  border: 1px solid var(--border-2);
-  border-radius: var(--radius-modal);
-  box-shadow: var(--shadow-overlay);
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-height: calc(100vh - 48px);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-modal);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+  outline: none;
+}
+h2 {
+  padding: 18px 22px 10px;
+}
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
   overflow-y: auto;
-  animation: slideup var(--motion-modal) ease-out;
+  padding: 2px 22px 4px;
+  color: var(--text-soft);
+}
+.modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 16px 22px 18px;
+}
+.modal-foot > :slotted(.left) {
+  margin-right: auto;
 }
 </style>

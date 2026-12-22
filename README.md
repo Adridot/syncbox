@@ -32,7 +32,10 @@ messy titles.
 It runs entirely on your Mac. There is no account to create and no server to
 sign in to.
 
-![Syncbox Overview screen: a green banner confirms Rekordbox is closed and mutations are allowed, above collection counters, file health and genre distribution](docs/assets/dashboard.png)
+Four places, in one window: **Events** for the gigs you prepare,
+**Performances** for the ones you played, **Library** for the playlists you
+follow, **Collection** for what needs fixing. Each one opens on what is left to
+do.
 
 ## Who it's for
 
@@ -67,69 +70,67 @@ Honest limits, up front:
 *The problem:* you follow a playlist all month, then discover on Friday that
 none of it is tagged in Rekordbox.
 
-Add a Spotify playlist as a source and Syncbox matches every track against the
-music you already own — first by the recording's unique industry identifier
-(which both services carry), then by title and artist when that identifier is
-missing. You review the proposed matches and choose which ones to apply.
-Syncbox then writes them into Rekordbox as **MyTags**, Rekordbox's own tagging
-system. Anything ambiguous stays a review item; nothing is applied silently.
+Follow a Spotify playlist and Syncbox matches every track against the music you
+already own — first by the recording's unique industry identifier (which both
+services carry), then by title and artist when that identifier is missing. Each
+playlist says what is left to do: tracks to find, versions to pick, tags to
+write. One button then writes them into Rekordbox as **MyTags**, Rekordbox's own
+tagging system. When several recordings could be the right one, Syncbox asks;
+nothing is applied silently.
 
-![Library screen: 17 followed Spotify playlists on the left, and the match review on the right with a confidence percentage and bitrate for each track](docs/assets/library.png)
+![Library screen: the followed Spotify playlists on the left, each with what is left to apply, and on the right the tracks with the tag each one is about to get](docs/assets/library.png)
 
 ### Events — one gig, one set
 
 *The problem:* a gig has a name, a date and a tracklist. Rekordbox has a flat
 pile of playlists.
 
-Create an event from a Spotify playlist or a link. Syncbox turns it into a
-MyTag and a smart playlist inside Rekordbox. Tracks you do not own yet are
-listed as **missing**, with Beatport and Bandcamp searches so you can buy from
-the store or the artist — purchase links remain the primary path. Events stay
-open after you apply them: add tracks later, re-apply, and only the pending
-delta is written. Nothing gets duplicated.
+Create an event from the playlist your client sent, or empty. Syncbox turns it
+into a MyTag and a smart playlist inside Rekordbox. A strip above the list shows
+the whole set at a glance, one cell per track: ready, or still to find. Each
+missing track carries its own actions: Beatport and Bandcamp searches, so you
+can buy from the store or the artist — purchase links remain the primary path —
+or a file you already have. Events stay open after you apply them: add tracks
+later, apply again, and only what changed is written. A recording you already
+own is never imported twice.
 
 An optional Deezer component exists for tracks you cannot buy anywhere. It is
 distributed separately, disabled by default, requires explicit setup, and is
 never needed for anything else in the app.
 
-Event link imports provide snapshot previews for Spotify/Deezer tracks,
-albums and playlists, YouTube/YouTube Music links and SoundCloud tracks/sets.
-Direct-source rows preserve the linked recording: an existing collection track
-is reused only when it carries the same ISRC, never because its title or artist
-looks alike, so a remix is not taken for its original. Spotify retains its
-existing Deezer association. YouTube and SoundCloud use the separate, opt-in web-audio
-component, distributed alongside the application with pinned dependency notices.
-See [component setup and limits](web-audio-component/README.md).
+You can also paste links, several at once: Spotify and Deezer tracks, albums and
+playlists, YouTube and YouTube Music, SoundCloud tracks and sets. A single track
+goes straight into the event; for an album or a playlist, you choose what to
+take. A Deezer, YouTube or SoundCloud link means that exact recording: a track
+of your collection is used instead only when it carries the same identifier,
+never because its title or artist looks alike, so a remix is not taken for its
+original. YouTube and SoundCloud use a separate, opt-in add-on, distributed
+alongside the application with pinned dependency notices. See
+[component setup and limits](web-audio-component/README.md).
 
-![Events screen: an event of 52 titles, 47 ready to apply and 5 still missing, with an Apply button targeting the Event Imports playlist](docs/assets/events.png)
+![Events screen: a set of 57 tracks shown as a strip of cells, the six that need you in orange; each of them has its own Buy or Pick button in the list below, and one green button applies the 51 others to Rekordbox](docs/assets/events.png)
 
-### Collection health
+### A clean collection
 
 *The problem:* after a few years, every collection carries duplicates, dead
 file links, tracks that escaped your tagging habit, and titles still wearing
 junk from wherever they came from.
 
-- **Duplicates** — groups them, proposes the copy worth keeping (file
-  availability, quality, bitrate), moves the losers' playlist and tag
-  memberships onto the keeper so you lose nothing, and sends the losing files
-  to the macOS Trash.
-- **Missing files** — finds tracks whose audio file is gone. Relink them to a
-  file you own, or remove them with a reversible soft delete.
-- **Untagged** — surfaces tracks that slipped through your tagging workflow,
-  using structural rules plus patterns you define.
-- **Smart Fixes** — conservative metadata cleanup: trailing site junk,
-  invisible whitespace, exact encoded entities, selected reversible mojibake,
-  explicit featured credits, and known remixers added only where the field is
-  empty. Stylized casing and ambiguous patterns are left alone. You see the
-  complete before/after list, and it is re-checked field by field before
-  anything is written.
+- **Duplicates** — groups the copies of a recording and suggests the one worth
+  keeping: the one whose file is there, then the best quality, then the one you
+  gave cue points, then the one you play. It gets the playlists and the tags of
+  the others, whose files go to the macOS Trash.
+- **Missing files** — finds tracks whose audio file is gone. Replace it with a
+  file you own, or remove the track with a reversible soft delete.
+- **No tag** — shows the tracks no tag-based playlist will ever bring up, and
+  lets you tag them all in one go.
+- **Titles to clean up** — conservative fixes: web addresses, invisible spaces,
+  broken accents, guests moved from the title to the artist, and known remixers
+  added only where the field is empty. Stylized casing and ambiguous patterns
+  are left alone. You see every change, untick what should stay as it is, and
+  each one is checked again before anything is written.
 
-Audio-quality analysis is local, read-only and deliberately cautious: a clearly
-full spectrum reads as *consistent*, a lower cutoff reads as *uncertain*. A
-cutoff alone cannot tell a lossy transcode from a legitimately band-limited
-master, so an uncertain verdict never decides a duplicate keeper on its own.
-
-![Collection health screen showing the Duplicates, Missing files, Untagged, Smart Fixes and Backups & logs tabs](docs/assets/duplicates.png)
+![Collection screen: the four checks on the left with their counts, and on the right the copies of a recording with the suggested one selected](docs/assets/duplicates.png)
 
 ### Performance history
 
@@ -137,19 +138,22 @@ master, so an uncertain verdict never decides a duplicate keeper on its own.
 reconstruct it.
 
 Syncbox archives your Rekordbox play history locally and groups it into
-performances — surviving Rekordbox restarts, keeping overlapping sessions
-apart, and flagging bursts that look like a USB import rather than an actual
-set. While Rekordbox is running you get a live tracklist. Performances can be
-renamed or hidden, and any one of them can be exported as an ordered playlist.
+performances — surviving Rekordbox restarts and keeping overlapping sessions
+apart. Real gigs are told from the tracks you tried at home. When the event you
+had prepared was played that night, its name is one click away. A set copied
+back from a USB stick lost its date: type it once. While Rekordbox is running
+you get a live tracklist, and any performance can become an ordered Rekordbox
+playlist.
 
-![Performances screen: past gigs rebuilt from the Rekordbox play history, one selected showing its timed tracklist, with USB import badges on others](docs/assets/history.png)
+![Performances screen: past gigs rebuilt from the Rekordbox play history on the left, and the timed tracklist of the selected one on the right](docs/assets/history.png)
 
 ### Backups, logs and languages
 
-Every change to Rekordbox is preceded by a timestamped backup, rotated
-automatically and restorable from **Collection Health → Backups & logs**, where
-the application logs live too. The interface is available in **French and
-English**.
+Every change to Rekordbox is preceded by a timestamped backup. The recent ones
+are all kept, the older ones thin out by themselves, and any of them can be
+restored from **Settings → Backups**. The logs are in **Settings → General**. The
+interface is available in **French and English**, and starts in the language of
+your Mac.
 
 ## Your collection is safe
 
@@ -180,12 +184,11 @@ The full pipeline is documented in
    Security**, choose **Open Anyway**, then confirm **Open**. Apple describes
    this exception in
    [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/mh40616/mac).
-3. Follow the onboarding. It asks for three things: your Rekordbox database
-   (one click fills in the usual
-   `~/Library/Pioneer/rekordbox/master.db`), a storage folder Syncbox can use,
-   and — only if you want the Spotify features — a free Spotify developer
-   Client ID. The app walks you through creating one; it takes about two
-   minutes.
+3. Fill in the first page. It asks for three things: your Rekordbox database
+   (found by itself when it is in the usual
+   `~/Library/Pioneer/rekordbox/master.db`), your music folder, and — only if
+   you want the Spotify features — a free Spotify developer Client ID. The app
+   walks you through creating one; it takes about five minutes.
 
 ## FAQ
 
@@ -207,7 +210,7 @@ No. Syncbox is free and MIT-licensed.
 
 No. Ordinary library files are never moved or renamed. There is exactly one
 exception: if you keep a track that was staged for an event, it is moved into
-`<storage folder>/rekordbox/Collection/` when that event is removed, so it does
+`<music folder>/rekordbox/Collection/` when that event is removed, so it does
 not disappear with the event.
 </details>
 
@@ -232,15 +235,15 @@ in [docs/PRIVACY.md](docs/PRIVACY.md).
 <summary><b>Can I undo something?</b></summary>
 
 Yes. A backup is taken before every change and can be restored from
-**Collection Health → Backups & logs**. Database deletions are soft deletes,
-and deleted audio files go to the macOS Trash.
+**Settings → Backups**. Database deletions are soft deletes, and deleted audio
+files go to the macOS Trash.
 </details>
 
 <details>
 <summary><b>Where does Syncbox keep my data?</b></summary>
 
 Application data lives in `~/Library/Application Support/Syncbox`. Rekordbox
-database backups live under `<storage folder>/_syncbox/backups`. Nothing is
+database backups live under `<music folder>/_syncbox/backups`. Nothing is
 uploaded anywhere. Back up your audio files separately — Syncbox's backups
 protect Rekordbox metadata, not your music.
 </details>

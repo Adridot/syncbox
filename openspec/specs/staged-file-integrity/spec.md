@@ -8,12 +8,12 @@ A staged audio file that disappears from disk must never leave a track stuck in 
 
 ### Requirement: A ready track whose staged file vanished becomes actionable again
 
-A library or event track in status `ready` whose `staging_file_path` no longer points to a regular file on disk SHALL be reclassified to status `missing`, with its `staging_file_path` cleared. Prior acquisition jobs SHALL be retained unchanged as history. After reclassification the track SHALL be eligible for the Missing center exactly like any other `missing` track. For library tracks, this validation SHALL run during source synchronization, when prior `ready` rows are carried over.
+A library or event track in status `ready` whose `staging_file_path` no longer points to a regular file on disk SHALL be reclassified to status `missing`, with its `staging_file_path` cleared. Prior acquisition jobs SHALL be retained unchanged as history. After reclassification the track SHALL offer the same actions as any other `missing` track. For library tracks, this validation SHALL run during source synchronization, when prior `ready` rows are carried over.
 
 #### Scenario: Library sync detects a vanished staged file
 
 - **WHEN** a source is synchronized and a prior `ready` row's `staging_file_path` does not resolve to a regular file
-- **THEN** the row is carried with status `missing` and an empty `staging_file_path`, its acquisition jobs are left untouched, and it appears in the Missing center
+- **THEN** the row is carried with status `missing` and an empty `staging_file_path`, its acquisition jobs are left untouched, and it is listed among the tracks to find
 
 #### Scenario: Staged file still present
 

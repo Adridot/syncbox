@@ -144,11 +144,16 @@ def list_missing(
     return [_decorate(entry, roots) for entry in entries]
 
 
-def set_missing_status(conn, scope: str, row_id: int, status: str) -> dict:
+def set_missing_status(
+    conn, scope: str, row_id: int, status: str, *, path=None, sha256=None
+) -> dict:
     """5.5 transition: missing-family -> resolution/failure status.
 
     D22: entering 'ignored' stores prior_status exactly once. Collection
     scope has no app-DB row - resolving it IS relink_collection_file().
+
+    'relinked' is the request, 'ready' the state it leaves: the file the user
+    picked is what the next apply imports, exactly like a downloaded one.
     """
     if scope not in _SCOPE_TABLES:
         raise ValueError(
@@ -157,6 +162,8 @@ def set_missing_status(conn, scope: str, row_id: int, status: str) -> dict:
         )
     if status not in RESOLUTION_STATUSES:
         raise ValueError(f"invalid missing resolution status {status!r}")
+    if (status == "relinked") != (path is not None):
+        raise ValueError("a path goes with 'relinked', and only with it")
     table = _SCOPE_TABLES[scope]
     conn.execute("BEGIN")
     try:
@@ -170,14 +177,23 @@ def set_missing_status(conn, scope: str, row_id: int, status: str) -> dict:
                 f"cannot transition {row['status']!r} -> {status!r}: "
                 "not a missing-family status"
             )
+        fields = {"status": status}
         if status == "ignored":
-            conn.execute(
-                f"UPDATE {table} SET prior_status = ? WHERE id = ?",
-                (row["status"], row_id),
-            )
+            fields["prior_status"] = row["status"]
+        elif status == "relinked":
+            fields = {
+                "status": "ready",
+                "staging_file_path": str(path),
+                "confidence": 100,
+            }
+            if scope == "event":
+                fields["selected_local_path"] = str(path)
+                fields["selected_local_sha256"] = sha256
+        assignments = ", ".join(f"{column} = ?" for column in fields)
         conn.execute(
-            f"UPDATE {table} SET status = ?, updated_at = datetime('now') WHERE id = ?",
-            (status, row_id),
+            f"UPDATE {table} SET {assignments}, updated_at = datetime('now') "
+            "WHERE id = ?",
+            (*fields.values(), row_id),
         )
         conn.execute("COMMIT")
     except BaseException:

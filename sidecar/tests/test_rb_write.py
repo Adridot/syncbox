@@ -11,7 +11,7 @@ import pytest
 
 from syncbox import rb
 from syncbox.rb_write import (
-    _audio_metadata,
+    audio_metadata,
     add_content,
     audio_metadata,
     find_or_create_album,
@@ -85,7 +85,7 @@ def test_audio_metadata_reads_standard_tags_and_stream_properties(
 
     monkeypatch.setattr("syncbox.rb_write.MutagenFile", lambda *args, **kwargs: Audio())
 
-    assert _audio_metadata(tmp_path / "track.mp3") == {
+    assert audio_metadata(tmp_path / "track.mp3") == {
         "title": "Title",
         "artist": "Artist",
         "album": "Album",

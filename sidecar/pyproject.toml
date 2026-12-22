@@ -17,8 +17,6 @@ dependencies = [
     "mutagen",
     "send2trash",
     "psutil",
-    "numpy",
-    "miniaudio",
     "starlette",
     "sse-starlette",
     "uvicorn",

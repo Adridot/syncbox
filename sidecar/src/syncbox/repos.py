@@ -78,7 +78,11 @@ def get_source(conn, source_id: int) -> dict | None:
 
 
 def list_sources(conn) -> list[dict]:
-    rows = conn.execute("SELECT * FROM sources ORDER BY id").fetchall()
+    rows = conn.execute(
+        "SELECT s.*, (SELECT MAX(finished_at) FROM sync_runs r "
+        "             WHERE r.source_id = s.id) AS last_synced_at "
+        "FROM sources s ORDER BY s.id"
+    ).fetchall()
     return [_row_to_dict(r) for r in rows]
 
 
@@ -110,7 +114,7 @@ def remove_source(conn, source_id: int) -> None:
 
 
 def replace_source_tracks(conn, source_id: int, rows: list[dict]) -> None:
-    """Upsert the full post-sync state for one source, one transaction.
+    """Upsert post-sync rows of one source, one transaction.
 
     Row keys follow the library_tracks columns; missing keys default to
     NULL. Keyed on (source_id, spotify_track_id), so existing row ids are
@@ -143,6 +147,21 @@ def list_source_tracks(conn, source_id: int) -> list[dict]:
         "SELECT * FROM library_tracks WHERE source_id = ? ORDER BY id", (source_id,)
     ).fetchall()
     return [_row_to_dict(r) for r in rows]
+
+
+def list_tracks(conn) -> list[dict]:
+    rows = conn.execute("SELECT * FROM library_tracks ORDER BY source_id, id")
+    return [_row_to_dict(r) for r in rows]
+
+
+def retag_tracks(conn, source_id: int, old_tags, new_tags) -> None:
+    """New default tags reach the source's tracks, except those the user tagged
+    by hand (their tags differ from the default)."""
+    conn.execute(
+        "UPDATE library_tracks SET tags = ?, updated_at = datetime('now') "
+        "WHERE source_id = ? AND tags = ?",
+        (json.dumps(list(new_tags)), source_id, json.dumps(list(old_tags))),
+    )
 
 
 def get_track(conn, track_id: int) -> dict | None:
@@ -243,27 +262,3 @@ def list_dismissed_groups(conn) -> set[str]:
     consumes."""
     rows = conn.execute("SELECT group_key FROM dismissed_duplicate_groups").fetchall()
     return {r["group_key"] for r in rows}
-
-
-# --- untagged patterns ------------------------------------------------------------
-
-
-def add_untagged_pattern(conn, pattern: str) -> int:
-    """User-configurable junk pattern (D7). Must compile as a regex - a bad
-    pattern must fail here, not crash the untagged scan later."""
-    if not pattern or not pattern.strip():
-        raise ValueError("pattern must not be empty")
-    re.compile(pattern)  # raises re.error on an invalid pattern
-    cursor = conn.execute(
-        "INSERT INTO untagged_patterns (pattern) VALUES (?)", (pattern,)
-    )
-    return cursor.lastrowid
-
-
-def list_untagged_patterns(conn) -> list[dict]:
-    rows = conn.execute("SELECT * FROM untagged_patterns ORDER BY id").fetchall()
-    return [dict(r) for r in rows]
-
-
-def remove_untagged_pattern(conn, pattern_id: int) -> None:
-    conn.execute("DELETE FROM untagged_patterns WHERE id = ?", (pattern_id,))

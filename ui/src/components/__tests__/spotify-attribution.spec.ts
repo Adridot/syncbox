@@ -41,7 +41,7 @@ test('prefers the desktop app URI and falls back to the canonical web URL', asyn
   const id = '37i9dQZF1DXcBWIGoYBM5M'
   const wrapper = mountLink('track', id)
 
-  expect(wrapper.get('button').attributes('title')).toBe('Ouvrir dans Spotify')
+  expect(wrapper.get('button').attributes('title')).toBe('Open in Spotify')
   await wrapper.get('button').trigger('click')
 
   expect(openSpotify).toHaveBeenCalledWith(
@@ -57,7 +57,7 @@ test('shows a local failure state when the opener rejects', async () => {
   await wrapper.get('button').trigger('click')
 
   expect(wrapper.get('button').attributes('data-failed')).toBe('true')
-  expect(wrapper.get('button').attributes('title')).toContain("n'a pas pu être ouvert")
+  expect(wrapper.get('button').attributes('title')).toBe('Spotify could not be opened')
 })
 
 test('pointer movement over the row reveals the arrow, moving away hides it', async () => {

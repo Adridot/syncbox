@@ -19,20 +19,19 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
-from syncbox import event_delete, library_service, relink, source_identity
-from syncbox.matching import _isrc, match
+from syncbox import event_delete, relink, source_identity
+from syncbox.matching import _isrc, find_recording, match
 from syncbox.rb_write import (
-    add_content,
     audio_metadata,
     create_or_repair_smart_playlist,
     ensure_playlist_folder,
-    find_active_content_by_path,
+    import_recording,
     find_or_create_mytag,
     open_rekordbox,
     tag_content,
 )
 from syncbox.safety.mutate import mutate
-from syncbox.safety.paths import SYNC_DIR_NAME, stored_form, resolve_stored_path
+from syncbox.safety.paths import SYNC_DIR_NAME, resolve_stored_path
 from syncbox.staging import reclassify_stale_ready, staged_file_ok
 
 EVENT_FOLDER_NAME = "Event Imports"
@@ -230,9 +229,9 @@ _REFRESHED_COLUMNS = ("title", "artist", "duration_ms", "isrc")
 _UNSIGNALLABLE = frozenset({"ignored", "removed_upstream", "removed"})
 
 
-def refresh_from_playlist(conn, event, spotify_client) -> dict:
-    """Reconcile the event with its Spotify playlist IN PLACE; returns
-    {added, updated, removed}.
+def refresh_from_playlist(conn, event, fetched: list[dict]) -> dict:
+    """Reconcile the event with ``fetched`` (library_service.fetch_playlist)
+    IN PLACE; returns {added, updated, removed}.
 
     NOT the 5.6 library diff: sync_one_source replaces a source's rows
     wholesale because a library row carries no irreplaceable local state,
@@ -242,9 +241,9 @@ def refresh_from_playlist(conn, event, spotify_client) -> dict:
     origin='playlist' rows only - a link-added, hand-typed or adopted row is
     never compared to the playlist and never touched.
 
-    The whole fetch + mapping happens BEFORE the first write (like
-    events_create): a Spotify failure leaves every event track exactly as it
-    was. No master.db write anywhere here, so it runs with Rekordbox open.
+    Taking the playlist already fetched means a Spotify failure leaves every
+    event track exactly as it was. No master.db write anywhere here, so it
+    runs with Rekordbox open.
 
     'updated' counts the rows whose metadata ACTUALLY moved, never every
     survivor: added + updated + removed == 0 is what tells the user the
@@ -252,8 +251,6 @@ def refresh_from_playlist(conn, event, spotify_client) -> dict:
     reporting 27 updates every time would make that unreachable.
     """
     event = get_event(conn, event["id"])
-    payload = spotify_client.get(f"/playlists/{event['spotify_playlist_id']}")
-    fetched = library_service._collect_tracks(spotify_client, payload)
     # An event is a SET of tracks, not a running order: collapse duplicate
     # playlist occurrences on spotify_track_id, first wins (as sync does).
     playlist: dict[str, dict] = {}
@@ -329,37 +326,51 @@ def refresh_from_playlist(conn, event, spotify_client) -> dict:
 # --- matching (5.7 event flavor) ---------------------------------------------------
 
 
-def match_event_tracks(conn, event, cache, storage_root, **thresholds) -> list[dict]:
+def match_event_tracks(conn, event, cache, storage_root) -> list[dict]:
     """Run the 5.3 matcher over the event's pending tracks.
 
     Event flavor (5.7): 'ambiguous' STAYS 'ambiguous' (never the library
     'conflict'), and NO default tag is attached to tracks - the event tag
-    is applied to CONTENT at apply time only. ``thresholds`` are the G4
-    matching knobs, forwarded verbatim to matching.match.
+    is applied to CONTENT at apply time only.
     """
     # streaming references can never be the local file a track needs
     candidates = [
         r for r in cache.get(storage_root) if not r.get("spotify_track_id")
     ]
+    known = {str(r["content_id"]) for r in candidates}
     now = _now()
     out = []
     for track in list_event_tracks(conn, event["id"]):
         if track["status"] not in REMATCHED_STATUSES:
             out.append(track)
             continue
+        chosen = track["chosen_content_id"]
+        if chosen is not None:
+            # settled by the user (choose_match): never scored again
+            found = chosen in known
+            settled = {
+                "status": "matched" if found else "missing",
+                "content_id": chosen if found else None,
+                "confidence": 100 if found else None,
+            }
+            conn.execute(
+                "UPDATE event_tracks SET status = ?, content_id = ?, confidence = ?,"
+                " updated_at = ? WHERE id = ?",
+                (*settled.values(), now, track["id"]),
+            )
+            out.append({**track, **settled})
+            continue
         if source_identity.exact_source(track):
             path = source_identity.known_file(conn, track)
             candidate = next((r for r in candidates if path and r.get("file_path") and
                               resolve_stored_path(r["file_path"], storage_root) == Path(path)), None)
-            if path is None and _isrc(track["isrc"]):
+            if path is None:
                 # Second identity proof after provenance: an equal ISRC under
                 # the matcher's duration guard. Fuzzy stays forbidden here, so
                 # a remix (its own ISRC) never lands on its original.
-                same = [r for r in candidates if _isrc(r.get("isrc")) == _isrc(track["isrc"])]
-                result = match({"title": track["title"], "duration_ms": track["duration_ms"],
-                                "isrc": track["isrc"]}, same, **thresholds)
-                if result.method == "isrc":
-                    candidate = {"content_id": result.content_id}
+                content_id = find_recording(track, candidates)
+                if content_id is not None:
+                    candidate = {"content_id": content_id}
             status = "matched" if candidate else "ready" if path else "missing"
             content_id = candidate["content_id"] if candidate else None
             confidence = 100 if candidate or path else None
@@ -377,7 +388,6 @@ def match_event_tracks(conn, event, cache, storage_root, **thresholds) -> list[d
                 "isrc": track["isrc"],
             },
             candidates,
-            **thresholds,
         )
         conn.execute(
             "UPDATE event_tracks SET status = ?, content_id = ?, confidence = ?,"
@@ -393,6 +403,26 @@ def match_event_tracks(conn, event, cache, storage_root, **thresholds) -> list[d
             }
         )
     return out
+
+
+def choose_match(conn, track, content_id: str | None) -> None:
+    """The user settles which collection entry a track is, or that none of
+    them is (None). Kept in chosen_content_id so the next automatic match,
+    which re-scores every unapplied row, does not undo the answer."""
+    if track["status"] not in REMATCHED_STATUSES:
+        raise ValueError(f"track {track['id']} is {track['status']!r}: nothing to choose")
+    conn.execute(
+        "UPDATE event_tracks SET status = ?, content_id = ?, confidence = ?,"
+        " chosen_content_id = ?, updated_at = ? WHERE id = ?",
+        (
+            "matched" if content_id else "missing",
+            content_id,
+            100 if content_id else None,
+            content_id or "",
+            _now(),
+            track["id"],
+        ),
+    )
 
 
 # --- staging claims (5.7 claim rule) -----------------------------------------------
@@ -575,11 +605,9 @@ def apply_event(
 ) -> dict:
     """Apply the event inside ONE mutate() unit-of-work (5.7, 11.2).
 
-    matched -> tag the existing content; ready -> create a new content row
-    from the staged file (rb_write.add_content) then tag it - unless an
-    active row for that staged path already exists (a retry after a
-    post-commit crash reuses it, never duplicates); applied tracks reset
-    their 11.2 delta flag.
+    matched -> tag the existing content; ready -> tag the entry of the staged
+    file, created unless this file or this recording already has one
+    (rb_write.import_recording); applied tracks reset their 11.2 delta flag.
 
     The 11.2 delta IS the matched/ready set: an applied row leaves it
     (status 'applied'), so a reapply naturally picks up BOTH rows added
@@ -594,7 +622,8 @@ def apply_event(
     tracks = list_event_tracks(conn, event["id"])
     applicable = [t for t in tracks if t["status"] in ("matched", "ready")]
     direct_matches = [track for track in applicable if track["status"] == "matched" and source_identity.exact_source(track)]
-    current = {str(row["content_id"]): row for row in cache.get(storage_root)} if direct_matches else {}
+    collection = list(cache.get(storage_root)) if applicable else []
+    current = {str(row["content_id"]): row for row in collection}
     invalid_matches = []
     for track in direct_matches:
         content = current.get(str(track["content_id"]), {})
@@ -642,27 +671,7 @@ def apply_event(
         tag_id, playlist_id = str(tag.ID), str(playlist.ID)
         for track in applicable:
             if track["status"] == "ready":
-                # Crash-window retry guard: a failure AFTER the durable
-                # master.db commit (xml restore, app-DB update, crash) leaves
-                # this row 'ready'; the retry must REUSE the content row the
-                # first commit created, never add a duplicate.
-                stored = stored_form(track["staging_file_path"], storage_root)
-                existing = find_active_content_by_path(db, stored)
-                if existing is not None:
-                    content_id = str(existing.ID)
-                else:
-                    content = add_content(
-                        db,
-                        track["staging_file_path"],
-                        {
-                            "title": track["title"],
-                            "artist": track["artist"],
-                            "duration_ms": track["duration_ms"],
-                            "isrc": track["isrc"],
-                        },
-                        storage_root=storage_root,
-                    )
-                    content_id = str(content.ID)
+                content_id = import_recording(db, track, collection, storage_root)
             else:
                 content_id = str(track["content_id"])
             tag_content(db, content_id, tag_id)  # the event tag - nothing else (5.7)
@@ -710,9 +719,6 @@ def apply_event(
 def _staging_files(staging_dir, cap: int = 10_000) -> list[Path]:
     return event_delete._staging_files(staging_dir, cap=cap)
 
-
-def _delete_preview(query, event, storage_root, db_path, db_fingerprint) -> dict:
-    return event_delete.build_plan(query, event, storage_root, db_path, db_fingerprint)
 
 
 def delete_event(

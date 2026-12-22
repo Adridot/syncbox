@@ -8,7 +8,6 @@ from starlette.testclient import TestClient
 
 from syncbox import acquisition
 from syncbox.__main__ import compose, main
-from syncbox.quality import QualityResult
 from syncbox.spotify import ACCESS_TOKEN, REFRESH_TOKEN
 
 
@@ -41,8 +40,7 @@ def test_compose_builds_a_live_wired_app(tmp_path):
     }
 
     # app DB opened + migrated: settings answer with defaults
-    settings = client.get("/api/settings").json()
-    assert settings["language"] in ("en", "fr")
+    assert client.get("/api/settings").json()["backup_retention"] == 20
 
     # log_path wired: doctor/logs sees the file basicConfig created
     logs = client.get("/api/doctor/logs").json()
@@ -91,38 +89,6 @@ def test_composed_exports_and_logs_exclude_encrypted_oauth_tokens(tmp_path):
     app.state.deps.conn.close()
 
 
-def test_quality_cli_is_read_only_and_skips_app_composition(
-    tmp_path, monkeypatch, capsys
-):
-    audio = tmp_path / "Folder With Spaces" / "音楽.flac"
-    audio.parent.mkdir()
-    audio.write_bytes(b"fixture path only")
-    seen = []
-
-    monkeypatch.setattr(
-        "syncbox.__main__.quality.analyze",
-        lambda path: seen.append(path)
-        or QualityResult("incertain", 16_000.0, "spectral_cutoff_ambiguous"),
-    )
-    monkeypatch.setattr(
-        "syncbox.__main__.compose",
-        lambda: (_ for _ in ()).throw(AssertionError("compose must not run")),
-    )
-
-    assert main(["--quality-analyze", str(audio)]) == 0
-    assert seen == [str(audio)]
-    assert json.loads(capsys.readouterr().out) == {
-        "verdict": "incertain",
-        "cutoff_hz": 16_000.0,
-        "reason": "spectral_cutoff_ambiguous",
-    }
-
-
-def test_quality_cli_requires_exactly_one_path(capsys):
-    assert main(["--quality-analyze"]) == 2
-    assert "--quality-analyze PATH" in capsys.readouterr().err
-
-
 def test_packaging_check_exercises_runtime_dependencies_without_app_data(
     tmp_path, monkeypatch, capsys
 ):
@@ -137,7 +103,6 @@ def test_packaging_check_exercises_runtime_dependencies_without_app_data(
     assert result["architecture"] == "arm64"
     assert result["packages"] == {
         "certifi": "2026.6.17",
-        "miniaudio": "1.71",
         "numpy": "2.5.1",
         "pyrekordbox": "0.4.4",
         "send2trash": "2.1.0",
@@ -156,21 +121,6 @@ def test_packaging_check_exercises_runtime_dependencies_without_app_data(
 def test_packaging_check_rejects_extra_arguments(capsys):
     assert main(["--packaging-check", "extra"]) == 2
     assert "--packaging-check" in capsys.readouterr().err
-
-
-def test_legacy_backfill_cli_skips_app_composition(monkeypatch):
-    seen = []
-    monkeypatch.setattr(
-        "syncbox.__main__.compose",
-        lambda: (_ for _ in ()).throw(AssertionError("compose must not run")),
-    )
-    monkeypatch.setattr(
-        "syncbox.legacy_metadata_backfill.main",
-        lambda argv: seen.append(argv) or 0,
-    )
-
-    assert main(["--legacy-metadata-backfill", "preview", "--manifest", "x"]) == 0
-    assert seen == [["preview", "--manifest", "x"]]
 
 
 def test_second_sidecar_fails_before_touching_the_first_instances_queue(

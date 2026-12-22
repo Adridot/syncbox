@@ -13,7 +13,8 @@ Three composable steps, all pure (no I/O):
 Rules carried exactly (5.6): a Spotify duplicate inside one playlist ->
 'ignored'; prior 'ignored'/'ready' carried as-is; prior 'imported'/
 'matched' carried into reconciliation (valid linkage is preserved without
-re-matching); everything else is re-matched fresh; absent from the playlist ->
+re-matching); a version refused by hand stays refused; everything else is
+re-matched fresh; absent from the playlist ->
 'removed_from_source'
 (Rekordbox tracks and MyTags are never touched by that transition).
 Fresh rows inherit the source's default tags.
@@ -54,9 +55,17 @@ def diff_tracks(
         seen.add(track_id)
 
         old = prior.get(track_id)
-        if old is not None and old["status"] in CARRIED_AS_IS | RECONCILED:
+        settled = old is not None and (
+            old["status"] in CARRIED_AS_IS | RECONCILED
+            # "none of these versions" is an answer too
+            or old.get("match_method") == "manual"
+        )
+        if settled:
             carried = dict(old)
             carried["spotify"] = track
+            if old["status"] == "removed_from_source":
+                # back in the playlist: the answer given by hand still holds
+                carried["status"] = "matched" if old.get("content_id") else "missing"
             result.append(carried)
         else:
             fresh = {
@@ -90,23 +99,18 @@ def _apply_match_result(row: dict, result: MatchResult) -> dict:
     return updated
 
 
-def reconcile_links(
-    rows: list[dict], candidates: list[dict], **thresholds
-) -> tuple[list[dict], int]:
+def reconcile_links(rows: list[dict], candidates: list[dict]) -> list[dict]:
     """Revalidate persisted Rekordbox links against eligible local content.
 
     Valid ``matched`` and ``imported`` links are preserved exactly. Only a
-    linked row whose target is absent is rematched, using fresh Spotify
-    metadata from a playlist diff when present or its stored metadata on the
-    unchanged-snapshot path. Spotify streaming references are not eligible
-    local targets.
+    linked row whose target is absent is rematched. Spotify streaming
+    references are not eligible local targets.
     """
     eligible = [
         candidate for candidate in candidates if not candidate.get("spotify_track_id")
     ]
     active_ids = {candidate["content_id"] for candidate in eligible}
     reconciled: list[dict] = []
-    changed = 0
 
     for row in rows:
         content_id = row.get("content_id")
@@ -121,21 +125,20 @@ def reconcile_links(
         spotify = row.get("spotify") or {
             key: row.get(key) for key in ("title", "artist", "duration_ms", "isrc")
         }
-        result = match(spotify, eligible, **thresholds)
+        result = match(spotify, eligible)
         reconciled.append(_apply_match_result(row, result))
-        changed += 1
 
-    return reconciled, changed
+    return reconciled
 
 
-def apply_matching(rows: list[dict], candidates: list[dict], **thresholds) -> list[dict]:
+def apply_matching(rows: list[dict], candidates: list[dict]) -> list[dict]:
     """Match every 'new' row against the Rekordbox snapshot candidates."""
     out = []
     for row in rows:
         if row["status"] != "new":
             out.append(row)
             continue
-        result = match(row["spotify"], candidates, **thresholds)
+        result = match(row["spotify"], candidates)
         out.append(_apply_match_result(row, result))
     return out
 
@@ -145,12 +148,10 @@ def sync_source(
     spotify_tracks: list[dict],
     candidates: list[dict],
     source_tags: list[str],
-    **thresholds,
 ) -> list[dict]:
     """Full sync pass for one source: diff, reconcile persisted links, match new."""
     eligible = [
         candidate for candidate in candidates if not candidate.get("spotify_track_id")
     ]
     rows = diff_tracks(previous, spotify_tracks, source_tags)
-    rows, _ = reconcile_links(rows, eligible, **thresholds)
-    return apply_matching(rows, eligible, **thresholds)
+    return apply_matching(reconcile_links(rows, eligible), eligible)

@@ -1,0 +1,288 @@
+<script setup lang="ts">
+// Paste one or several links, press Return: a single track goes straight into
+// the event, an album or a playlist asks which tracks to take. The engine
+// resolves the links and remembers them, so nothing is lost by leaving.
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+
+import { ApiError, api } from '../api/client'
+import type { EventLinkImport, LinkImportEntry } from '../api/types'
+import { describeError, explain } from '../lib/errors'
+import { trackName } from '../lib/tracks'
+import Icon from './Icon.vue'
+
+interface PastedLink {
+  url: string
+  token: string
+  import: EventLinkImport | null
+  selected: string[]
+  /** add back the tracks that were removed from the event */
+  readd: boolean
+  choice: boolean
+  code: string
+  error: string
+}
+
+const props = defineProps<{ eventId: number }>()
+const emit = defineEmits<{ added: [n: number] }>()
+const { t } = useI18n()
+
+const root = `/api/events/${props.eventId}/link-imports`
+const text = ref('')
+const links = ref<PastedLink[]>([])
+let gone = false
+
+const POLL_MS = 500
+const INACTIVE = ['removed', 'ignored', 'removed_upstream']
+const wasRemoved = (entry: LinkImportEntry) => INACTIVE.includes(entry.existing_status ?? '')
+const entriesOf = (link: PastedLink) => link.import?.manifest?.entries ?? []
+const isWaiting = (link: PastedLink) =>
+  !link.error && !link.choice && link.import?.state !== 'ready'
+const canAdd = (link: PastedLink, entry: LinkImportEntry) =>
+  entry.available &&
+  !entry.repeated &&
+  (!entry.existing_status || (link.readd && wasRemoved(entry)))
+const addable = (link: PastedLink) => entriesOf(link).filter((entry) => canAdd(link, entry))
+const toAdd = (link: PastedLink) =>
+  link.selected.filter((key) => addable(link).some((entry) => entry.entry_key === key))
+const waiting = computed(() => links.value.filter(isWaiting).length)
+
+function pasted(url: string, known: EventLinkImport | null = null): PastedLink {
+  return reactive({
+    url,
+    token: crypto.randomUUID(),
+    import: known,
+    selected: [],
+    readd: false,
+    choice: false,
+    code: '',
+    error: '',
+  })
+}
+
+function fail(link: PastedLink, cause: unknown) {
+  link.code = cause instanceof ApiError ? cause.message : String(cause)
+  link.choice = link.code === 'video_or_playlist_choice_required'
+  link.error = link.choice ? '' : describeError(cause)
+}
+
+/** Follow one link until the engine knows what is behind it. */
+async function resolve(link: PastedLink, direct: boolean, choice?: 'track' | 'playlist') {
+  link.error = link.code = ''
+  link.choice = false
+  try {
+    let current: EventLinkImport =
+      link.import ??
+      (await api.post(root, { url: link.url, request_token: link.token, choice }))
+    // a link restored from the list has no content yet: read it once at least
+    do {
+      if (link.import) await new Promise((next) => setTimeout(next, POLL_MS))
+      if (gone) return
+      current = await api.get<EventLinkImport>(`${root}/${current.id}`)
+      link.import = current
+    } while (current.state === 'queued' || current.state === 'resolving')
+    if (current.state === 'failed') {
+      link.code = current.error ?? 'provider_metadata_unavailable'
+      link.error = explain(link.code) ?? link.code
+      return
+    }
+    // one track, asked for by its link: even if it was removed before
+    const [only, ...others] = entriesOf(link)
+    if (only && !others.length) link.readd = wasRemoved(only)
+    link.selected = addable(link).map((entry) => entry.entry_key)
+    if (direct && !others.length && link.selected.length) await add(link)
+  } catch (cause) {
+    fail(link, cause)
+  }
+}
+
+async function submit() {
+  // several links at once, even when the paste glued them together
+  const urls = new Set(text.value.split(/\s+|(?=https?:\/\/)/).filter(Boolean))
+  text.value = ''
+  const added = [...urls].map((url) => pasted(url))
+  links.value.push(...added)
+  // one after the other: the engine bounds how many it resolves at once
+  for (const link of added) await resolve(link, true)
+}
+
+async function add(link: PastedLink) {
+  const keys = toAdd(link)
+  try {
+    const result = await api.post<{ added: number }>(`${root}/${link.import?.id}/commit`, {
+      selected_keys: keys,
+      readd_keys: entriesOf(link)
+        .filter((entry) => wasRemoved(entry) && keys.includes(entry.entry_key))
+        .map((entry) => entry.entry_key),
+    })
+    forget(link)
+    emit('added', result.added)
+  } catch (cause) {
+    fail(link, cause)
+  }
+}
+
+async function retry(link: PastedLink) {
+  try {
+    if (link.import?.state === 'failed')
+      link.import = await api.post(`${root}/${link.import.id}/retry`)
+    await resolve(link, true)
+  } catch (cause) {
+    fail(link, cause)
+  }
+}
+
+const forget = (link: PastedLink) => {
+  links.value = links.value.filter((other) => other !== link)
+}
+async function dismiss(link: PastedLink) {
+  forget(link)
+  if (link.import) await api.delete(`${root}/${link.import.id}`).catch(() => {})
+}
+
+/** A single track that cannot be added says why instead of showing a list. */
+function singleNote(link: PastedLink): string {
+  const [entry] = entriesOf(link)
+  const track = trackName(entry ?? {}) || link.url
+  return t(entry?.existing_status ? 'addTracks.alreadyThere' : 'addTracks.unavailable', { track })
+}
+
+onMounted(async () => {
+  try {
+    const { imports } = await api.get<{ imports: EventLinkImport[] }>(root)
+    const open = imports
+      .filter((row) => ['queued', 'resolving', 'ready', 'failed'].includes(row.state))
+      .map((row) => pasted(row.canonical_url, row))
+    links.value.push(...open)
+    // pasted earlier: shown again, never added behind the user's back
+    for (const link of open) await resolve(link, false)
+  } catch {
+    /* the event itself reports an unreachable engine */
+  }
+})
+onUnmounted(() => (gone = true))
+</script>
+
+<template>
+  <section class="add">
+    <form @submit.prevent="submit">
+      <input
+        v-model="text"
+        :placeholder="t('addTracks.placeholder')"
+        :aria-label="t('addTracks.label')"
+        autocomplete="off"
+        :spellcheck="false"
+      />
+      <button class="btn-secondary" type="submit" :disabled="!text.trim()">
+        {{ t('addTracks.add') }}
+      </button>
+    </form>
+
+    <div v-if="waiting" class="link dim" role="status">{{ t('addTracks.waiting', waiting) }}</div>
+
+    <template v-for="link in links" :key="link.token">
+      <div v-if="link.choice" class="link">
+        <span class="cut">{{ t('addTracks.choice') }}</span>
+        <button class="btn-secondary" @click="resolve(link, true, 'track')">
+          {{ t('addTracks.thisVideo') }}
+        </button>
+        <button class="btn-secondary" @click="resolve(link, true, 'playlist')">
+          {{ t('addTracks.wholePlaylist') }}
+        </button>
+        <button class="btn-icon" :aria-label="t('common.close')" @click="dismiss(link)">
+          <Icon name="close" />
+        </button>
+      </div>
+
+      <div v-else-if="link.error" class="link" role="alert">
+        <span class="stop">{{ link.error }} <span class="dim">{{ link.url }}</span></span>
+        <router-link
+          v-if="/web_audio|component|authentication_required/.test(link.code)"
+          class="btn-secondary"
+          to="/settings/accounts"
+        >
+          {{ t('addTracks.settings') }}
+        </router-link>
+        <button v-else class="btn-secondary" @click="retry(link)">{{ t('common.retry') }}</button>
+        <button class="btn-icon" :aria-label="t('common.close')" @click="dismiss(link)">
+          <Icon name="close" />
+        </button>
+      </div>
+
+      <template v-else-if="link.import?.state === 'ready' && link.import.manifest">
+        <div class="link">
+          <span v-if="entriesOf(link).length === 1 && !addable(link).length" class="cut">
+            {{ singleNote(link) }}
+          </span>
+          <template v-else>
+            <span class="cut">
+              <b>{{ link.import.manifest.title }}</b>
+              {{ t('addTracks.found', entriesOf(link).length) }}
+            </span>
+            <label v-if="entriesOf(link).length > 1 && entriesOf(link).some(wasRemoved)" class="check">
+              <input v-model="link.readd" type="checkbox" />{{ t('addTracks.readd') }}
+            </label>
+            <button class="btn-primary" :disabled="!toAdd(link).length" @click="add(link)">
+              {{ t('addTracks.addSelected', toAdd(link).length) }}
+            </button>
+          </template>
+          <button class="btn-icon" :aria-label="t('common.close')" @click="dismiss(link)">
+            <Icon name="close" />
+          </button>
+        </div>
+        <ul v-if="entriesOf(link).length > 1">
+          <li v-for="entry in entriesOf(link)" :key="entry.entry_key">
+            <label class="check">
+              <input
+                v-model="link.selected"
+                type="checkbox"
+                :value="entry.entry_key"
+                :disabled="!canAdd(link, entry)"
+              />
+              <span class="cut">{{ trackName(entry) || entry.url }}</span>
+              <span v-if="!entry.available" class="dim">{{ t('addTracks.notAvailable') }}</span>
+              <span v-else-if="entry.repeated" class="dim">{{ t('addTracks.repeated') }}</span>
+              <span v-else-if="wasRemoved(entry)" class="dim">{{ t('addTracks.removed') }}</span>
+              <span v-else-if="entry.existing_status" class="dim">{{ t('addTracks.present') }}</span>
+            </label>
+          </li>
+        </ul>
+      </template>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.add {
+  padding: 0 20px 10px;
+}
+form {
+  display: flex;
+  gap: 8px;
+}
+form input {
+  flex: 1;
+}
+.link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding-top: 6px;
+}
+.link > :first-child {
+  flex: 1;
+}
+ul {
+  max-height: 216px;
+  margin: 4px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  list-style: none;
+  overflow-y: auto;
+}
+li .cut {
+  flex: 1;
+}
+</style>

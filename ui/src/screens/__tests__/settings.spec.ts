@@ -1,191 +1,173 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { afterEach, expect, test, vi } from 'vitest'
 
-import { i18n } from '../../i18n'
-import { router } from '../../router'
+import { type Shown, button, press, refuse, show, stubEngine } from '../../__tests__/engine'
+import { useSettingsStore } from '../../stores/settings'
 import { useStatusStore } from '../../stores/status'
 import SettingsScreen from '../SettingsScreen.vue'
 
-vi.mock('../../shell', async () => {
-  const actual = await vi.importActual<typeof import('../../shell')>('../../shell')
-  return { ...actual, confirmDialog: vi.fn().mockResolvedValue(true) }
-})
-
-let pinia: ReturnType<typeof createPinia>
-beforeEach(() => {
-  pinia = createPinia()
-  setActivePinia(pinia)
-  i18n.global.locale.value = 'fr'
-})
 afterEach(() => vi.unstubAllGlobals())
 
 const STORED = {
   spotify_client_id: '',
   rekordbox_db_path: '~/Library/Pioneer/rekordbox/master.db',
   storage_root: '/gone/away',
-  backup_retention: 15,
-  language: 'fr',
-  match_confidence_threshold: 82,
-  match_ambiguity_margin: 6,
-  match_weights: { title: 0.52, artist: 0.36, duration: 0.12 },
-  isrc_collision_policy: 'guarded',
+  backup_retention: 20,
+  language: '',
   deezer_acquisition_enabled: false,
+  web_audio_enabled: false,
 }
-
-function stubApi() {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-      const path = new URL(url).pathname
-      if (path === '/api/settings' && init?.method === 'PUT') {
-        const body = JSON.parse(init.body as string)
-        // the SERVER decides validity: storage_root '/gone/away' is not found
-        if (body.storage_root === '/gone/away')
-          return Promise.resolve({
-            ok: false,
-            status: 400,
-            json: () =>
-              Promise.resolve({
-                error: 'invalid_request',
-                message: 'storage_root: not found',
-              }),
-          })
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () => Promise.resolve({ ...STORED, ...body }),
-        })
-      }
-      if (path === '/api/settings')
-        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(STORED) })
-      if (path === '/api/acquisition/deezer')
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () =>
-            Promise.resolve({
-              enabled: false,
-              has_arl: false,
-              component: { installed: false },
-            }),
-        })
-      if (path === '/api/status')
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () => Promise.resolve({ rb_open: false, spotify_connected: false }),
-        })
-      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) })
-    }),
-  )
-}
-
-function mountSettings() {
-  return mount(SettingsScreen, { global: { plugins: [i18n, pinia, router] } })
-}
-
-test('B3: stored paths are re-validated on mount — ✕ + server message, never an optimistic ✓', async () => {
-  stubApi()
-  const wrapper = mountSettings()
-  await flushPromises()
-
-  const ticks = wrapper.findAll('.tick')
-  // db path: server accepted the PUT -> real ✓
-  expect(ticks[0].attributes('data-state')).toBe('valid')
-  // storage root: pre-filled but NOT FOUND server-side -> ✕ + inline message
-  expect(ticks[1].attributes('data-state')).toBe('invalid')
-  expect(wrapper.text()).toContain('storage_root: not found')
-  expect(wrapper.text()).toContain('Bibliothèque permanente (ton audio)')
-  expect(wrapper.text()).toContain('/gone/away/rekordbox/')
-  expect(wrapper.text()).toContain('Acquisition Deezer optionnelle')
-  expect(wrapper.text()).not.toContain('Zone protégée')
+const services = (over = {}) => ({
+  enabled: false,
+  has_arl: false,
+  component: { installed: false, size: 61_000_000 },
+  web_audio: { enabled: false, component: { installed: false, size: 140_000_000 } },
+  ...over,
 })
 
-test('R1: the connect CTA is gated while spotify_client_id is empty, with an actionable note', async () => {
-  stubApi()
-  const wrapper = mountSettings()
-  await flushPromises()
-
-  const connect = wrapper.get('.spotify-row .btn-primary')
-  expect(connect.attributes('disabled')).toBeDefined()
-  expect(wrapper.text()).toContain('Renseigne ton Client ID Spotify')
-  // the inline help walks through creating the app, redirect URI verbatim
-  expect(wrapper.text()).toContain('Créer mon app Spotify, pas à pas')
-  expect(wrapper.text()).toContain('http://127.0.0.1:8765/callback')
-  expect(wrapper.text()).toContain('abonnement Spotify Premium actif')
-  expect(wrapper.text()).toContain('Données Spotify et confidentialité')
-})
-
-test('Spotify disconnect is explicit and refreshes the connected state', async () => {
-  stubApi()
-  const status = useStatusStore()
-  status.spotifyConnected = true
-  const wrapper = mountSettings()
-  await flushPromises()
-
-  await wrapper.get('.spotify-disconnect').trigger('click')
-  await flushPromises()
-
-  const fetchMock = vi.mocked(fetch)
-  expect(fetchMock).toHaveBeenCalledWith(
-    'http://127.0.0.1:8766/api/spotify/session',
-    expect.objectContaining({ method: 'DELETE' }),
-  )
-  expect(status.spotifyConnected).toBe(false)
-  expect(wrapper.text()).toContain('Spotify déconnecté')
-})
-
-test('G4: the weights sum is validated client-side before any PUT', async () => {
-  stubApi()
-  const wrapper = mountSettings()
-  await flushPromises()
-
-  const weightInputs = wrapper.findAll('.weight input')
-  await weightInputs[0].setValue('0.9') // 0.9 + 0.36 + 0.12 = 1.38
-  await flushPromises()
-
-  expect(wrapper.text()).toContain('doivent sommer exactement à 1.00')
-  const save = wrapper
-    .findAll('.advanced-actions .btn-primary')
-    .find((button) => button.text() === 'Enregistrer')
-  expect(save!.attributes('disabled')).toBeDefined()
-})
-
-test('web-audio cannot install while readiness is unknown or the manifest is invalid', async () => {
-  stubApi()
-  const base = vi.mocked(fetch).getMockImplementation()!
-  let complete!: (value: Response) => void
-  vi.mocked(fetch).mockImplementation((...args) => String(args[0]).endsWith('/api/acquisition/deezer')
-    ? new Promise<Response>(resolve => { complete = resolve })
-    : base(...args))
-  const wrapper = mountSettings()
-  await flushPromises()
-  const card = wrapper.findAll('section').find(section => section.text().includes('YouTube / SoundCloud'))!
-  expect(card.get('button').attributes('disabled')).toBeDefined()
-  complete({ ok: true, status: 200, json: async () => ({ enabled: false, has_arl: false, component: { installed: false }, web_audio: { enabled: true, component: { installed: false, reason: 'web_audio_manifest_invalid' } } }) } as Response)
-  await flushPromises()
-  expect(card.get('button').attributes('disabled')).toBeDefined()
-  expect(card.text()).not.toContain('web_audio_manifest_invalid')
-  wrapper.unmount()
-})
-
-test('a failed web-audio enablement restores the stored switch state', async () => {
-  stubApi()
-  const base = vi.mocked(fetch).getMockImplementation()!
-  vi.mocked(fetch).mockImplementation((...args) => {
-    const init = args[1] as RequestInit | undefined
-    if (init?.method === 'PUT' && String(init.body).includes('web_audio_enabled')) {
-      return Promise.resolve({ok:false,status:400,json:async()=>({error:'invalid_request',message:'Fixture save failed'})}) as ReturnType<typeof fetch>
-    }
-    return base(...args)
+async function open(section: string, routes: Parameters<typeof stubEngine>[0] = {}) {
+  const calls = stubEngine({
+    'GET /api/settings': STORED,
+    'PUT /api/settings': (body) => ({ ...STORED, ...body }),
+    'GET /api/acquisition/deezer': services(),
+    'GET /api/status': { rb_open: false, spotify_connected: false },
+    ...routes,
   })
-  const wrapper = mountSettings()
+  const wrapper = await show(SettingsScreen, { section })
+  await useSettingsStore().load()
   await flushPromises()
-  const card = wrapper.findAll('section').find(section => section.text().includes('YouTube / SoundCloud'))!
-  await card.get('input[type="checkbox"]').setValue(true)
+  return { wrapper, calls }
+}
+const asked = (calls: ReturnType<typeof stubEngine>, method: string, path: string) =>
+  calls.filter((call) => call.method === method && call.path === path)
+const boxes = (wrapper: Shown) => wrapper.findAll<HTMLInputElement>('input[type="checkbox"]')
+
+test('a folder is only "found" once the engine has opened it', async () => {
+  const { wrapper } = await open('folders', {
+    'PUT /api/settings': (body) =>
+      body.storage_root ? refuse(400, 'invalid_request', { message: 'not found' }) : { ...STORED, ...body },
+  })
+  const database = wrapper.get('#rekordbox_db_path-help')
+  const music = wrapper.get('#storage_root-help')
+  expect(database.text()).toContain('Found.')
+  // stored, and gone since: a tick would be a lie
+  expect(music.text()).toContain('not found')
+  expect(music.text()).not.toContain('Found.')
+  expect(wrapper.get('#storage_root').attributes('aria-invalid')).toBe('true')
+})
+
+test('Spotify connects once its client id is there; the steps are spelled out', async () => {
+  const { wrapper } = await open('accounts')
+  expect(button(wrapper, 'Connect')!.attributes('disabled')).toBeDefined()
+  expect(wrapper.get('details').attributes('open')).toBeDefined()
+  // to the character: Spotify refuses anything else
+  expect(wrapper.get('ol .path').text()).toBe('http://127.0.0.1:8765/callback')
+  await wrapper.get('#client-id').setValue('abc')
+  expect(button(wrapper, 'Connect')!.attributes('disabled')).toBeUndefined()
+})
+
+test('leaving Spotify says what goes with it, and asks', async () => {
+  const { wrapper, calls } = await open('accounts')
+  useStatusStore().spotifyConnected = true
   await flushPromises()
-  expect((card.get('input').element as HTMLInputElement).checked).toBe(false)
-  expect(wrapper.text()).toContain('Fixture save failed')
-  wrapper.unmount()
+  await press(wrapper, 'Disconnect…')
+  expect(wrapper.get('.modal').text()).toContain('are deleted from Syncbox, as Spotify requires')
+  expect(asked(calls, 'DELETE', '/api/spotify/session')).toHaveLength(0)
+  await press(wrapper, 'Disconnect and delete')
+  expect(asked(calls, 'DELETE', '/api/spotify/session')).toHaveLength(1)
+  expect(useStatusStore().spotifyConnected).toBe(false)
+})
+
+test('a download service: turned on, then its add-on, then its session', async () => {
+  let state = services()
+  const { wrapper, calls } = await open('accounts', {
+    'GET /api/acquisition/deezer': () => state,
+    'PUT /api/settings': (body) => {
+      state = services({ enabled: true })
+      return { ...STORED, ...body }
+    },
+    'POST /api/acquisition/component/install': () =>
+      (state = services({ enabled: true, component: { installed: true } })),
+    'PUT /api/acquisition/deezer/arl': () =>
+      (state = services({ enabled: true, has_arl: true, component: { installed: true } })),
+  })
+  // off: nothing to install, nothing to fill in
+  expect(button(wrapper, 'Install it')).toBeUndefined()
+  await boxes(wrapper)[0].setValue(true)
+  await flushPromises()
+  expect(asked(calls, 'PUT', '/api/settings').at(-1)!.body).toEqual({ deezer_acquisition_enabled: true })
+  expect(wrapper.text()).toContain('This needs an add-on (61 MB).')
+
+  await press(wrapper, 'Install it')
+  expect(wrapper.text()).not.toContain('This needs an add-on')
+  await wrapper.get('#deezer-session').setValue(' secret ')
+  await wrapper.get('#deezer-session').trigger('submit')
+  await flushPromises()
+  expect(asked(calls, 'PUT', '/api/acquisition/deezer/arl')[0].body).toEqual({ arl: 'secret' })
+  expect(wrapper.find('#deezer-session').exists()).toBe(false) // it never comes back on screen
+  expect(wrapper.text()).toContain('Session saved.')
+})
+
+test('a service that cannot be turned on goes back to off, and says why', async () => {
+  const { wrapper } = await open('accounts', {
+    'PUT /api/settings': () => refuse(400, 'invalid_request', { message: 'disk full' }),
+  })
+  await boxes(wrapper)[1].setValue(true)
+  await flushPromises()
+  expect(boxes(wrapper).map(({ element }) => element.checked)).toEqual([false, false])
+  expect(wrapper.get('[role="alert"]').text()).toBe('disk full')
+})
+
+test('an add-on that cannot be had on this Mac offers no button', async () => {
+  const { wrapper } = await open('accounts', {
+    'GET /api/acquisition/deezer': services({
+      web_audio: { enabled: true, component: { installed: false, reason: 'unsupported_platform' } },
+    }),
+  })
+  expect(button(wrapper, 'Install it')).toBeUndefined()
+  expect(wrapper.text()).toContain('need a Mac with an Apple chip')
+})
+
+test('backups: what each one came before, how much they take, and the way back', async () => {
+  const backups = [
+    { name: 'rekordbox-db-20261018-213000', size_bytes: 61e6, reason: 'event_apply', coherent: true },
+    { name: 'rekordbox-db-20260701-090000', size_bytes: 61e6, reason: null, coherent: false },
+  ]
+  const { wrapper, calls } = await open('backups', {
+    'GET /api/doctor/backups': { backups },
+    [`POST /api/doctor/backups/${backups[0].name}/restore`]: {},
+  })
+  expect(wrapper.text()).toContain('2 backups, 122 MB')
+  const [recent, old] = wrapper.findAll('.form li')
+  expect(recent.text()).toContain('Sunday, October 18')
+  expect(recent.text()).toContain('Before applying an event')
+  expect(old.text()).toContain('From an old version')
+  expect(old.find('button').exists()).toBe(false)
+
+  await press(wrapper, 'Go back…')
+  useStatusStore().rbOpen = true
+  await flushPromises()
+  expect(wrapper.get('.modal .btn-play').attributes('disabled')).toBeDefined()
+  useStatusStore().rbOpen = false
+  await flushPromises()
+  await wrapper.get('.modal .btn-play').trigger('click')
+  await flushPromises()
+  expect(calls.some((call) => call.path.endsWith('/restore'))).toBe(true)
+  expect(wrapper.get('.notice').text()).toContain('Rekordbox and Syncbox are back to Sunday, October 18')
+
+  const kept = wrapper.get('#retention')
+  await kept.setValue('0')
+  await kept.trigger('change')
+  expect(asked(calls, 'PUT', '/api/settings').at(-1)!.body).toEqual({ backup_retention: 0 })
+})
+
+test('the log opens on its last lines', async () => {
+  const { wrapper } = await open('general', {
+    'GET /api/doctor/logs': { path: '/logs/syncbox.log', lines: ['first', 'last'] },
+  })
+  const details = wrapper.get('details')
+  ;(details.element as HTMLDetailsElement).open = true
+  await details.trigger('toggle')
+  await flushPromises()
+  expect(wrapper.get('pre').text()).toBe('last\nfirst')
 })

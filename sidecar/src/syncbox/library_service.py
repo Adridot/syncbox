@@ -2,15 +2,17 @@
 Rekordbox import (SPEC-UNIFIED 5.6, statuses per section 4).
 
 sync_one_source() drives the pure sync diff/reconcile/match pipeline with real
-I/O around it: paginated playlist fetch through the 5.9-retrying SpotifyClient,
-snapshot_id playlist-diff optimization (a run is recorded either way), and
-persistence through repos. An unchanged Spotify snapshot still reconciles
-persisted links against the independently changing Rekordbox snapshot.
+I/O around it: paginated playlist fetch through the 5.9-retrying SpotifyClient
+(spared when the snapshot_id did not change; a run is recorded either way), and
+persistence through repos. The rows are compared with Rekordbox on every run,
+since it changes independently from Spotify.
 
 apply_to_rekordbox() is the ONLY bridge from library rows into master.db:
 - rows must be 'matched'/'ready' (5.6) - anything else is a ConflictError
   (the HTTP layer maps it to 409);
-- the library MyTags (source.tags) must PRE-EXIST in master.db (5.6):
+- a track is tagged with ITS OWN tags: they start as source.tags and carry
+  the user's edits since;
+- the library MyTags must PRE-EXIST in master.db (5.6):
   Syncbox never auto-creates library tags - a missing one is a
   ConflictError naming it;
 - all tagging happens inside ONE safety.mutate() unit-of-work, as D16 add
@@ -19,26 +21,34 @@ apply_to_rekordbox() is the ONLY bridge from library rows into master.db:
   a mid-flight failure is safe: tag_content is idempotent).
 """
 
+from contextlib import nullcontext
 from datetime import datetime
 
 from syncbox import repos
 from syncbox.rb import open_readonly
 from syncbox.rb_write import (
-    add_content,
     apply_tag_delta,
-    find_active_content_by_path,
+    import_recording,
     open_rekordbox,
 )
 from syncbox.safety.mutate import mutate
-from syncbox.safety.paths import stored_form
 from syncbox.staging import reclassify_stale_ready
-from syncbox.sync import apply_matching, diff_tracks, reconcile_links
+from syncbox.sync import sync_source
 
-IMPORTABLE_STATUSES = frozenset({"matched", "ready"})
+# 'imported' too: a tag added since then has to reach Rekordbox as well
+IMPORTABLE_STATUSES = frozenset({"matched", "ready", "imported"})
 
 
 class ConflictError(RuntimeError):
     """Precondition failed (wrong row status, missing MyTag) - HTTP 409."""
+
+
+class MissingTagsError(ConflictError):
+    """Tags that no longer exist in Rekordbox; ``tags`` names them."""
+
+    def __init__(self, tags):
+        self.tags = ", ".join(sorted(tags))
+        super().__init__(f"these MyTags are not in Rekordbox: {self.tags}")
 
 
 def _now() -> str:
@@ -89,6 +99,11 @@ def _collect_tracks(spotify_client, first_payload: dict) -> list[dict]:
         page = spotify_client.get(next_url)
 
 
+def fetch_playlist(spotify_client, playlist_id: str) -> list[dict]:
+    """Every playable track of a playlist. Network only: call it unlocked."""
+    return _collect_tracks(spotify_client, spotify_client.get(f"/playlists/{playlist_id}"))
+
+
 def _to_db_row(row: dict) -> dict:
     """One sync.sync_source output row -> library_tracks column dict.
 
@@ -112,70 +127,62 @@ def _to_db_row(row: dict) -> dict:
     return out
 
 
-def _sync_stats(rows: list[dict], reconciled: int = 0) -> dict:
+def _sync_stats(rows: list[dict]) -> dict:
     stats = {"total": len(rows)}
     for row in rows:
         stats[row["status"]] = stats.get(row["status"], 0) + 1
-    if reconciled:
-        stats["reconciled"] = reconciled
     return stats
 
 
-def sync_one_source(conn, spotify_client, cache, storage_root, source, **thresholds):
+def sync_one_source(conn, spotify_client, cache, storage_root, source, *, lock=None):
     """Sync one followed playlist; returns {skipped, snapshot_id, stats}.
 
-    Spotify's snapshot_id skips only playlist pagination and diffing. Persisted
-    Rekordbox links are reconciled on every run, and a sync_run row is recorded
-    even when neither source changed (5.6 history contract).
+    All the Spotify requests happen first; ``lock`` is entered once, after
+    them, for the app-DB part. Spotify's snapshot_id spares the pagination of
+    a playlist that did not change; a sync_run row is recorded either way (5.6
+    history contract).
     """
     started = _now()
     payload = spotify_client.get(f"/playlists/{source['spotify_playlist_id']}")
     snapshot_id = payload.get("snapshot_id")
+    unchanged = bool(snapshot_id) and snapshot_id == source.get("snapshot_id")
+    spotify_tracks = None if unchanged else _collect_tracks(spotify_client, payload)
+    with lock or nullcontext():
+        source = repos.get_source(conn, source["id"])  # as it is NOW
+        if source is None:
+            raise KeyError("this playlist is no longer followed")
+        return _store_sync(
+            conn, cache, storage_root, source, payload, spotify_tracks, started
+        )
+
+
+def _store_sync(conn, cache, storage_root, source, payload, spotify_tracks, started):
+    """``spotify_tracks`` is None for an unchanged playlist: its stored tracks
+    then go through the same pass, because Rekordbox changes on its own - a
+    linked track can be gone, a missing one can be there by now."""
+    snapshot_id = payload.get("snapshot_id")
     previous = repos.list_source_tracks(conn, source["id"])
     # staged-file-integrity: a prior 'ready' whose staged file vanished must
-    # come back actionable. Persisted + patched BEFORE the diff so both the
-    # snapshot fast path and the full carry see the corrected state.
+    # come back actionable, so the diff sees the corrected state.
     stale = reclassify_stale_ready(conn, "library_tracks", previous)
-    # Spotify references in master.db are metadata, never eligible local files.
-    candidates = [
-        row for row in cache.get(storage_root) if not row.get("spotify_track_id")
-    ]
+    stored = {row["spotify_track_id"]: _to_db_row(row) for row in previous}
+    unchanged = spotify_tracks is None
+    if unchanged:
+        spotify_tracks = [t for t in previous if t["status"] != "removed_from_source"]
 
-    if snapshot_id and snapshot_id == source.get("snapshot_id"):
-        rows, reconciled = reconcile_links(previous, candidates, **thresholds)
-        if reconciled:
-            repos.replace_source_tracks(
-                conn, source["id"], [_to_db_row(row) for row in rows]
-            )
-        # cover backfill: sources followed before covers existed (0003) would
-        # otherwise never get one — this fast path never reaches update_source
-        images = payload.get("images") or []
-        if images and not source.get("cover_url"):
-            repos.update_source(conn, source["id"], cover_url=images[0].get("url"))
-        if reconciled or stale:
-            stats = _sync_stats(rows, reconciled)
-            skipped = False
-        else:
-            stats = {"skipped": True}
-            skipped = True
-        repos.record_sync_run(conn, source["id"], started, _now(), snapshot_id, stats)
-        return {"skipped": skipped, "snapshot_id": snapshot_id, "stats": stats}
-
-    spotify_tracks = _collect_tracks(spotify_client, payload)
-    rows = diff_tracks(previous, spotify_tracks, source["tags"])
-    rows, reconciled = reconcile_links(rows, candidates, **thresholds)
-    rows = apply_matching(rows, candidates, **thresholds)
+    rows = sync_source(
+        previous, spotify_tracks, cache.get(storage_root), source["tags"]
+    )
     # One DB row per (source, spotify_track_id) - section 4. diff_tracks
     # emits a trailing 'ignored' marker for a duplicate playlist OCCURRENCE
     # (5.6: the occurrence is ignored, never the track itself), so the FIRST
     # row - the track's real state - wins at persistence.
-    db_rows, seen = [], set()
+    db_rows: dict[str, dict] = {}
     for row in rows:
-        if row["spotify_track_id"] in seen:
-            continue
-        seen.add(row["spotify_track_id"])
-        db_rows.append(_to_db_row(row))
-    repos.replace_source_tracks(conn, source["id"], db_rows)
+        db_rows.setdefault(row["spotify_track_id"], _to_db_row(row))
+    changed = [row for key, row in db_rows.items() if row != stored.get(key)]
+    if changed:
+        repos.replace_source_tracks(conn, source["id"], changed)
     images = payload.get("images") or []
     repos.update_source(
         conn,
@@ -185,20 +192,21 @@ def sync_one_source(conn, spotify_client, cache, storage_root, source, **thresho
         status="synced",
         cover_url=(images[0].get("url") if images else None) or source.get("cover_url"),
     )
-    stats = _sync_stats(rows, reconciled)
+    skipped = unchanged and not changed and not stale
+    stats = {"skipped": True} if skipped else _sync_stats(rows)
     repos.record_sync_run(conn, source["id"], started, _now(), snapshot_id, stats)
-    return {"skipped": False, "snapshot_id": snapshot_id, "stats": stats}
+    return {"skipped": skipped, "snapshot_id": snapshot_id, "stats": stats}
 
 
-def _library_tag_ids(db_path, tag_names: list[str]) -> list[str]:
-    """Resolve source.tags to ACTIVE MyTag ids; missing -> ConflictError.
+def library_tag_ids(db_path, tag_names) -> dict[str, str]:
+    """{name: ACTIVE MyTag id} for every name; a missing one -> ConflictError.
 
     5.6: the library MyTags must pre-exist - Syncbox creates MyTags for
     events only, never silently for library sources. Read-only lookup;
     categories (ParentID='root') are not tags and never match.
     """
     if not tag_names:
-        return []
+        return {}
     conn = open_readonly(db_path)
     try:
         found: dict[str, str] = {}
@@ -211,11 +219,8 @@ def _library_tag_ids(db_path, tag_names: list[str]) -> list[str]:
         conn.close()
     missing = [name for name in tag_names if name not in found]
     if missing:
-        raise ConflictError(
-            "library MyTags must pre-exist in Rekordbox before applying; "
-            f"missing: {missing}"
-        )
-    return [found[name] for name in tag_names]
+        raise MissingTagsError(missing)
+    return {name: found[name] for name in tag_names}
 
 
 def apply_to_rekordbox(
@@ -224,29 +229,25 @@ def apply_to_rekordbox(
     backups_root,
     cache,
     storage_root,
-    source_id: int,
     track_ids: list[int],
     *,
     retention: int = 20,
     app_db_path=None,
 ) -> dict:
-    """Import selected library rows: tag their Rekordbox content with the
-    source's MyTags inside ONE mutate(), then mark them 'imported'."""
-    source = repos.get_source(conn, source_id)
-    if source is None:
-        raise KeyError(f"source {source_id} not found")
-
+    """Import selected library rows, whatever their source: tag their
+    Rekordbox content inside ONE mutate() - one backup for the whole
+    selection - then mark them 'imported'."""
     tracks = []
     for track_id in track_ids:
         track = repos.get_track(conn, track_id)
-        if track is None or track["source_id"] != source_id:
-            raise KeyError(f"track {track_id} not found in source {source_id}")
+        if track is None:
+            raise KeyError(f"library track {track_id} not found")
         tracks.append(track)
 
     wrong_status = [t for t in tracks if t["status"] not in IMPORTABLE_STATUSES]
     if wrong_status:
         raise ConflictError(
-            "only matched/ready rows can be imported (5.6); refused: "
+            "only matched, ready or imported rows can be applied (5.6); refused: "
             + ", ".join(f"{t['id']}={t['status']}" for t in wrong_status)
         )
     # staged-file-integrity: verify staged files BEFORE mutate() so no
@@ -261,13 +262,13 @@ def apply_to_rekordbox(
             + ", ".join(str(t["id"]) for t in unlinked)
         )
     if not tracks:
-        return {"imported": 0, "tags_per_track": 0, "reclassified_missing": reclassified}
+        return {"imported": 0, "reclassified_missing": reclassified}
 
-    tag_ids = _library_tag_ids(db_path, source["tags"])
+    tag_ids = library_tag_ids(db_path, {name for t in tracks for name in t["tags"]})
 
     # Refresh the snapshot so mutate's freshness guard covers exactly what
     # this apply is based on (the cache invalidates itself on commit).
-    cache.get(storage_root)
+    collection = list(cache.get(storage_root))
     imported: list[tuple[int, str]] = []
     with mutate(
         db_path,
@@ -280,27 +281,13 @@ def apply_to_rekordbox(
         backup_reason="library_apply",
     ) as db:
         for track in tracks:
-            content_id = track["content_id"]
-            if not content_id:
-                stored = stored_form(track["staging_file_path"], storage_root)
-                existing = find_active_content_by_path(db, stored)
-                if existing is not None:
-                    content_id = str(existing.ID)
-                else:
-                    content = add_content(
-                        db,
-                        track["staging_file_path"],
-                        {
-                            "title": track["title"],
-                            "artist": track["artist"],
-                            "duration_ms": track["duration_ms"],
-                            "isrc": track["isrc"],
-                        },
-                        storage_root=storage_root,
-                    )
-                    content_id = str(content.ID)
+            content_id = track["content_id"] or import_recording(
+                db, track, collection, storage_root
+            )
             # D16: tag edits are add/remove deltas, never a union overwrite.
-            apply_tag_delta(db, content_id, add_tag_ids=tag_ids)
+            apply_tag_delta(
+                db, content_id, add_tag_ids=[tag_ids[name] for name in track["tags"]]
+            )
             imported.append((track["id"], str(content_id)))
 
     # Only after the durable master.db commit; a retry reuses the content row.
@@ -316,8 +303,4 @@ def apply_to_rekordbox(
     except BaseException:
         conn.execute("ROLLBACK")
         raise
-    return {
-        "imported": len(tracks),
-        "tags_per_track": len(tag_ids),
-        "reclassified_missing": reclassified,
-    }
+    return {"imported": len(tracks), "reclassified_missing": reclassified}

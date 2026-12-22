@@ -255,8 +255,8 @@ def _cluster(plays: list[dict]) -> list[dict]:
 
 def rebuild(conn) -> None:
     """Recompute performances from plays; name/hidden survive through the
-    anchor (first play UUID). ponytail: full recluster every time - 6.5k plays
-    take ~50 ms; make it incremental only if the archive grows 100x."""
+    anchor (first play UUID). Full recluster every time: 6.5k plays take
+    ~50 ms; make it incremental only if the archive grows 100x."""
     plays = [
         dict(row)
         for row in conn.execute(
@@ -300,8 +300,8 @@ def rebuild(conn) -> None:
                 "UPDATE plays SET performance_id = ? WHERE uuid = ?",
                 [(performance_id, p["uuid"]) for p in rows],
             )
-        # ponytail: a late-merging session can steal a cluster's anchor; the
-        # orphaned row (and its custom name) is dropped rather than re-matched
+        # A late-merging session can steal a cluster's anchor; the orphaned
+        # row (and its custom name) is dropped rather than re-matched.
         placeholders = ",".join("?" for _ in anchors) or "''"
         conn.execute(
             f"DELETE FROM performances WHERE anchor_uuid NOT IN ({placeholders})",
@@ -331,9 +331,9 @@ def list_performances(conn, include_hidden=False) -> list[dict]:
     rows = [
         dict(row)
         for row in conn.execute(
-            "SELECT id, anchor_uuid, name, hidden, started_at, ended_at,"
+            "SELECT id, anchor_uuid, name, hidden, played_on, started_at, ended_at,"
             " track_count, session_count, cuts, bulk_import FROM performances"
-            " ORDER BY started_at DESC"
+            " ORDER BY COALESCE(played_on, started_at) DESC"
         )
     ]
     for row in rows:
@@ -354,7 +354,7 @@ def list_performances(conn, include_hidden=False) -> list[dict]:
 
 def get_performance(conn, performance_id: int) -> dict:
     row = conn.execute(
-        "SELECT id, anchor_uuid, name, hidden, started_at, ended_at,"
+        "SELECT id, anchor_uuid, name, hidden, played_on, started_at, ended_at,"
         " track_count, session_count, cuts, bulk_import FROM performances WHERE id = ?",
         (performance_id,),
     ).fetchone()
@@ -363,7 +363,40 @@ def get_performance(conn, performance_id: int) -> dict:
     performance = dict(row)
     performance["cuts"] = json.loads(performance.pop("cuts"))
     performance["tracks"] = performance_tracks(conn, performance_id)
+    performance["event"] = played_event(conn, performance_id)
     return performance
+
+
+# Measured on the owner's 12 named gigs (Dec 2026): this rule finds the right
+# event for 7 of the 8 gigs that had one and proposes none for the others
+# without a match; "the last event applied before the gig" is right 5 times
+# out of 10, and is meaningless for USB imports.
+EVENT_MIN_PLAYED = 10
+EVENT_MIN_SHARE = 0.25
+
+
+def played_event(conn, performance_id: int) -> dict | None:
+    """The event this performance was: the one most of whose tracks were
+    played. {id, name, played, total}, or None when nothing is convincing."""
+    row = conn.execute(
+        "SELECT e.id, e.name, COUNT(DISTINCT p.content_id) AS played,"
+        " (SELECT COUNT(DISTINCT content_id) FROM event_tracks"
+        "  WHERE event_id = e.id AND status IN ('applied', 'matched')) AS total"
+        " FROM plays p"
+        " JOIN event_tracks t ON t.content_id = p.content_id"
+        "  AND t.status IN ('applied', 'matched')"
+        " JOIN events e ON e.id = t.event_id"
+        " WHERE p.performance_id = ?"
+        " GROUP BY e.id ORDER BY played DESC, total LIMIT 1",
+        (performance_id,),
+    ).fetchone()
+    if (
+        row is None
+        or row["played"] < EVENT_MIN_PLAYED
+        or row["played"] < row["total"] * EVENT_MIN_SHARE
+    ):
+        return None
+    return dict(row)
 
 
 def performance_tracks(conn, performance_id: int) -> list[dict]:
@@ -432,7 +465,7 @@ def live_status(conn, now=None) -> dict:
     This is the crash-proof 'already played tonight' view."""
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     row = conn.execute(
-        "SELECT id, name, hidden, started_at, ended_at, track_count,"
+        "SELECT id, name, hidden, played_on, started_at, ended_at, track_count,"
         " session_count, cuts, bulk_import FROM performances ORDER BY ended_at DESC LIMIT 1"
     ).fetchone()
     if row is None:

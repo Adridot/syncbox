@@ -124,7 +124,6 @@ def keeper_track(content_id, **kw):
         "ownership": "external",
         "file_missing": False,
         "bit_rate": 320,
-        "quality_verdict": "ok",
         "date_created_order": 100,
     }
     base.update(kw)
@@ -171,38 +170,19 @@ def test_quality_bucket_decides():
     assert reason == "quality"
 
 
-def test_a3_verdict_primes_over_declared_bitrate():
-    # fake-FLAC: declared 1411 but flagged lossy -> loses to a genuine 320
-    keeper, reason = choose_keeper(
-        [
-            keeper_track("fake", bit_rate=1411, quality_verdict="lossy_source_probable"),
-            keeper_track("real", bit_rate=320),
-        ]
-    )
-    assert keeper["content_id"] == "real"
-    assert reason == "quality"
-
-
-def test_incertain_is_neutral_never_a_penalty():
-    # 'incertain' ties with 'ok' at the quality criterion -> falls to date
-    keeper, reason = choose_keeper(
-        [
-            keeper_track("a", quality_verdict="incertain", date_created_order=50),
-            keeper_track("b", quality_verdict="ok", date_created_order=100),
-        ]
-    )
-    assert keeper["content_id"] == "a"  # older wins; verdict did not demote
-    assert reason == "date"
-
-
-def test_flagged_vs_flagged_falls_back_to_bucket():
-    keeper, _ = choose_keeper(
-        [
-            keeper_track("a", bit_rate=320, quality_verdict="lossy_source_probable"),
-            keeper_track("b", bit_rate=192, quality_verdict="lossy_source_probable"),
-        ]
-    )
-    assert keeper["content_id"] == "a"
+def test_the_copy_with_the_cue_points_then_the_one_played_is_kept():
+    """Neither follows to the other copy: this work would be lost."""
+    copies = [
+        keeper_track("old", date_created_order=1),
+        keeper_track("played", play_count=3),
+        keeper_track("cues", cue_count=8),
+    ]
+    assert [t["content_id"] for t in (choose_keeper(copies)[0], choose_keeper(copies[:2])[0])] == [
+        "cues",
+        "played",
+    ]
+    assert choose_keeper(copies)[1] == "cues"
+    assert choose_keeper(copies[:2])[1] == "plays"
 
 
 def test_deterministic_on_full_tie():

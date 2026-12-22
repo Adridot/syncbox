@@ -5,7 +5,8 @@ The app DB is cleartext SQLite (never master.db - no SQLCipher, no Rekordbox
 guard in this layer). Migrations are forward-only ordered SQL scripts under
 syncbox/migrations/; the seed is migration 0001, played exactly once (kills
 the re-seed-at-boot bug class B4). The timestamped Rekordbox backup system is
-unrelated; the safety net for this DB is the export/import VACUUM INTO path.
+unrelated; the safety net for this DB is VACUUM INTO: the export/import path,
+and the copy an update makes before it migrates.
 """
 
 import os
@@ -110,8 +111,18 @@ def migrate(conn: sqlite3.Connection) -> int:
 
 
 def open_app_db(db_path) -> sqlite3.Connection:
-    """Connect and migrate - the single entry point the service uses."""
+    """Connect and migrate - the single entry point the service uses.
+
+    An update first leaves a copy of the database as it was (syncbox.db.v12):
+    the older application refuses the new schema, this copy is the way back.
+    """
     conn = connect(db_path)
+    current = conn.execute("PRAGMA user_version").fetchone()[0]
+    copy = Path(f"{db_path}.v{current}")
+    if 0 < current < _scripts()[-1][0] and not copy.exists():
+        partial = Path(f"{copy}.partial")
+        partial.unlink(missing_ok=True)
+        export_data(conn, partial).replace(copy)
     migrate(conn)
     return conn
 

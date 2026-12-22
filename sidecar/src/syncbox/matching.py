@@ -11,29 +11,15 @@ from dataclasses import dataclass
 
 from rapidfuzz import fuzz
 
-# SPEC-01 2.1 constants - the exact values are the contract (and the G4
-# settings defaults; SPEC-DESIGN 4 exposes thresholds/weights/policy, the
-# ALGORITHM - ISRC-first, D19 pipeline, duration buckets - stays locked).
+# SPEC-01 2.1 constants - the exact values are the contract. They are not
+# settings: a wrong or unsure match is settled track by track, in the UI.
 WEIGHT_TITLE = 0.52
 WEIGHT_ARTIST = 0.36
 WEIGHT_DURATION = 0.12
-DEFAULT_WEIGHTS = {
-    "title": WEIGHT_TITLE,
-    "artist": WEIGHT_ARTIST,
-    "duration": WEIGHT_DURATION,
-}
 MIN_CONFIDENCE = 82
 AMBIGUITY_MARGIN = 6
 ISRC_DURATION_GUARD_MS = 15000
 ISRC_TITLE_GUARD = 82
-
-# G4 isrc_collision_policy values (owner arbitration 2026-07-03):
-# - guarded (spec default): reject an ISRC match only when duration AND
-#   title BOTH disagree; missing duration -> blind trust in the ISRC;
-# - trust_isrc: never reject an exact ISRC match;
-# - strict: reject when duration OR title disagrees (missing duration ->
-#   title alone decides).
-ISRC_COLLISION_POLICIES = ("guarded", "trust_isrc", "strict")
 
 _PARENS = re.compile(r"[(\[][^)\]]*[)\]]")
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
@@ -79,103 +65,94 @@ def _isrc(value: str | None) -> str:
     return (value or "").strip().upper()
 
 
-def _isrc_collision(spotify_track, candidate, policy: str = "guarded") -> bool:
-    """Should an exact-ISRC match be rejected, per the G4 policy?
-
-    Default 'guarded' is the SPEC-01 2.1 guard: rejected ONLY when BOTH
-    duration and title disagree; missing duration (0/None) -> blind trust.
-    """
-    if policy == "trust_isrc":
-        return False
+def _isrc_collision(spotify_track, candidate) -> bool:
+    """SPEC-01 2.1 guard: an equal ISRC is refused ONLY when BOTH duration and
+    title disagree; missing duration (0/None) -> blind trust in the ISRC."""
     sp_ms = spotify_track.get("duration_ms") or 0
     rb_ms = candidate.get("duration_ms") or 0
-    duration_off = bool(sp_ms and rb_ms and abs(sp_ms - rb_ms) > ISRC_DURATION_GUARD_MS)
-    if policy == "strict":
-        if duration_off:
-            return True
-        return (
-            similarity(spotify_track.get("title"), candidate.get("title"))
-            < ISRC_TITLE_GUARD
-        )
-    if not duration_off:
-        return False
-    return similarity(spotify_track.get("title"), candidate.get("title")) < ISRC_TITLE_GUARD
+    return bool(
+        sp_ms and rb_ms and abs(sp_ms - rb_ms) > ISRC_DURATION_GUARD_MS
+    ) and (
+        similarity(spotify_track.get("title"), candidate.get("title"))
+        < ISRC_TITLE_GUARD
+    )
 
 
-def fuzzy_confidence(spotify_track, candidate, weights: dict | None = None) -> int:
-    weights = DEFAULT_WEIGHTS if weights is None else weights
+def fuzzy_confidence(spotify_track, candidate) -> int:
     title = similarity(spotify_track.get("title"), candidate.get("title"))
     artist = similarity(spotify_track.get("artist"), candidate.get("artist"))
     sp_ms = spotify_track.get("duration_ms") or 0
     rb_ms = candidate.get("duration_ms") or 0
     duration = duration_score(sp_ms - rb_ms) if sp_ms and rb_ms else 0
     return round(
-        title * weights["title"]
-        + artist * weights["artist"]
-        + duration * weights["duration"]
+        title * WEIGHT_TITLE + artist * WEIGHT_ARTIST + duration * WEIGHT_DURATION
     )
 
 
-def match(
-    spotify_track: dict,
-    candidates: list[dict],
-    *,
-    min_confidence: int = MIN_CONFIDENCE,
-    ambiguity_margin: int = AMBIGUITY_MARGIN,
-    weights: dict | None = None,
-    isrc_collision_policy: str = "guarded",
-) -> MatchResult:
+def match(spotify_track: dict, candidates: list[dict]) -> MatchResult:
     """Match one Spotify track against Rekordbox snapshot candidates.
 
     Candidate dicts carry: content_id, title, artist, duration_ms, isrc.
-    Thresholds/weights/policy are parameters because SPEC-DESIGN 4 exposes
-    them in Settings > Advanced (G4); the ALGORITHM (ISRC-first, D19
-    pipeline, buckets) is locked and not configurable.
     """
     # --- ISRC exact first (uppercase compare) --------------------------------
     wanted = _isrc(spotify_track.get("isrc"))
     if wanted:
         for candidate in candidates:
             if _isrc(candidate.get("isrc")) == wanted and not _isrc_collision(
-                spotify_track, candidate, isrc_collision_policy
+                spotify_track, candidate
             ):
                 return MatchResult("matched", candidate["content_id"], "isrc", 100)
 
     # --- fuzzy ---------------------------------------------------------------
     scored = sorted(
-        ((fuzzy_confidence(spotify_track, c, weights), c) for c in candidates),
+        ((fuzzy_confidence(spotify_track, c), c) for c in candidates),
         key=lambda pair: pair[0],
         reverse=True,
     )
-    if not scored or scored[0][0] < min_confidence:
+    if not scored or scored[0][0] < MIN_CONFIDENCE:
         return MatchResult("missing", None, None, 0)
     best_score, best = scored[0]
-    if len(scored) > 1 and (best_score - scored[1][0]) < ambiguity_margin:
+    if len(scored) > 1 and (best_score - scored[1][0]) < AMBIGUITY_MARGIN:
         # Ambiguous still returns the best content_id (SPEC-01 2.1).
         return MatchResult("ambiguous", best["content_id"], "fuzzy", best_score)
     return MatchResult("matched", best["content_id"], "fuzzy", best_score)
 
 
+def find_recording(track: dict, rows: list[dict]) -> str | None:
+    """The collection entry that IS this recording: equal ISRC under the
+    matcher's guard, with its audio file present. A lookalike by title is
+    never enough here: the caller is about to do without a file."""
+    wanted = _isrc(track.get("isrc"))
+    return next(
+        (
+            row["content_id"]
+            for row in rows
+            if wanted
+            and _isrc(row.get("isrc")) == wanted
+            and not row.get("spotify_track_id")
+            and not row.get("file_missing")
+            and not _isrc_collision(track, row)
+        ),
+        None,
+    )
+
+
 def score_candidates(
-    spotify_track: dict,
-    candidates: list[dict],
-    *,
-    weights: dict | None = None,
-    isrc_collision_policy: str = "guarded",
+    spotify_track: dict, candidates: list[dict]
 ) -> list[tuple[int, dict]]:
     """The matcher's scored view of the snapshot for ONE track (G2).
 
     Every candidate is fuzzy-scored; an exact-ISRC non-colliding candidate is
     pinned to 100 (the matcher would take it first). Sorted best-first; the
-    caller truncates. Feeds ReMatchModal's candidate list."""
+    caller truncates. This is the list the user chooses a version from."""
     wanted = _isrc(spotify_track.get("isrc"))
     scored = []
     for candidate in candidates:
-        confidence = fuzzy_confidence(spotify_track, candidate, weights)
+        confidence = fuzzy_confidence(spotify_track, candidate)
         pinned = (
             wanted
             and _isrc(candidate.get("isrc")) == wanted
-            and not _isrc_collision(spotify_track, candidate, isrc_collision_policy)
+            and not _isrc_collision(spotify_track, candidate)
         )
         if pinned:
             confidence = 100

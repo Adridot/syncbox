@@ -7,7 +7,7 @@ Keep Syncbox responsive as the library grows (2 000–10 000 tracks): screen swi
 ## Requirements
 
 ### Requirement: Screen switches complete without perceptible freeze
-Navigating between screens via the sidebar SHALL NOT block the main thread for a duration proportional to the library size. Any work proportional to the full dataset (fetching, diffing, re-rendering) SHALL happen off the critical navigation path so the target screen becomes interactive immediately.
+Navigating between screens SHALL NOT block the main thread for a duration proportional to the library size. Any work proportional to the full dataset (fetching, diffing, re-rendering) SHALL happen off the critical navigation path so the target screen becomes interactive immediately.
 
 #### Scenario: Switching to the Library with a large dataset
 - **WHEN** the user opens the Library screen while 10 000 tracks are followed
@@ -26,14 +26,14 @@ Re-entering a screen SHALL show the last known state instantly and refresh silen
 
 #### Scenario: Re-entering the Library after a change
 - **WHEN** the user returns to the Library after tracks changed on the backend
-- **THEN** the updated rows appear without a full-screen skeleton and without a freeze proportional to library size
+- **THEN** the updated rows appear without a blank screen and without a freeze proportional to library size
 
 ### Requirement: Large track tables are virtualized
-Track tables that can exceed a few hundred rows (Library review table, Events tracklist) SHALL render only the rows near the viewport. Scrolling SHALL remain smooth at 10 000 tracks. Row height, hover actions, selection affordances, and keyboard/scrollbar behavior SHALL remain visually and functionally identical to the current design.
+Track tables that can exceed a few hundred rows (Library review table, Events tracklist) SHALL render only the rows near the viewport. Scrolling SHALL remain smooth at 10 000 tracks. A row taller than one line (a note under a track) SHALL be measured, so that the scrollbar stays true.
 
 #### Scenario: Scrolling a 10 000-track Library
 - **WHEN** the user scrolls the Library table containing 10 000 visible tracks
-- **THEN** scrolling is smooth, the DOM holds only the rows near the viewport, and each row renders identically to the non-virtualized design
+- **THEN** scrolling is smooth, and the DOM holds only the rows near the viewport
 
 #### Scenario: Select-all over a filtered, virtualized table
 - **WHEN** the user activates select-all while a filter chip narrows the table
@@ -55,12 +55,12 @@ Screens that are not displayed SHALL NOT retain an unbounded DOM or data footpri
 - **THEN** the screen restores its scroll position, filters, and selection, refreshing silently per the existing contract
 
 ### Requirement: Existing UX contracts are preserved
-The performance work SHALL NOT regress the established behaviors: skeleton on first load only, silent refresh with no full-screen flash, selection preserved across silent refreshes, floating selection bar with zero layout shift.
+A silent refresh SHALL NOT flash the screen nor lose the selection, and the selection bar SHALL take its place under the list without moving the rows.
 
 #### Scenario: First load of a screen
 - **WHEN** a screen loads for the first time in a session
-- **THEN** a skeleton is shown once, and never again on subsequent re-entries
+- **THEN** a short text says what it waits for, and never again on subsequent re-entries
 
 #### Scenario: Silent refresh during an active selection
 - **WHEN** a silent refresh completes while the user has rows selected
-- **THEN** the selection and the floating selection bar remain intact with no layout shift
+- **THEN** the selection and the selection bar remain intact with no layout shift

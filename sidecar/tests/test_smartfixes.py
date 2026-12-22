@@ -6,6 +6,7 @@ from syncbox import smartfixes_run
 from syncbox.safety import process_guard
 from syncbox.safety.mutate import fingerprint
 from syncbox.smartfixes import (
+    _unique_known_artists,
     collapse_whitespace,
     compose,
     decode_entities,
@@ -119,20 +120,42 @@ def test_featured_artist_counterexamples_are_noops():
 
 
 def test_remixer_is_fill_only_known_and_never_changes_the_title():
-    known = ["Purple Disco Machine", "Culture Club"]
+    known = _unique_known_artists(["Purple Disco Machine", "Culture Club"])
     title = "At Night (purple disco machine Remix)"
     assert extract_remixer(title, None, known) == "Purple Disco Machine"
     assert extract_remixer(title, "Existing Remixer", known) == "Existing Remixer"
 
 
-def test_remixer_counterexamples_are_noops():
-    assert extract_remixer("Song (Unknown Remix)", None, ["Known"]) is None
-    assert extract_remixer("Song (Original Remix)", None, ["Original"]) is None
-    assert extract_remixer("Song (Club Mix)", None, ["Club"]) is None
-    assert extract_remixer("Song - Known Remix", None, ["Known"]) is None
-    assert extract_remixer("Song [Known (Live) Remix]", None, ["Known"]) is None
-    assert extract_remixer("Song (Known Remix) (Other Remix)", None, ["Known", "Other"]) is None
-    assert extract_remixer("Song (KNOWN Remix)", None, ["Known", "KNOWN"]) is None
+@pytest.mark.parametrize(
+    "title, known",
+    [
+        ("Song (Unknown Remix)", ["Known"]),
+        ("Song (Original Remix)", ["Original"]),
+        ("Song (Club Mix)", ["Club"]),
+        ("Song - Known Remix", ["Known"]),
+        ("Song [Known (Live) Remix]", ["Known"]),
+        ("Song (Known Remix) (Other Remix)", ["Known", "Other"]),
+        ("Song (KNOWN Remix)", ["Known", "KNOWN"]),
+    ],
+)
+def test_remixer_counterexamples_are_noops(title, known):
+    assert extract_remixer(title, None, _unique_known_artists(known)) is None
+
+
+def test_a_guest_already_credited_is_not_credited_twice():
+    """16 of the 87 artist fixes proposed on a real collection did it."""
+    def credit(title, artist):
+        return extract_featured_artist(title, artist)
+
+    artist = "Calvin Harris, John Newman"
+    assert credit("Blame (feat. John Newman)", artist) == ("Blame", artist)
+    trio = "A, Mr. Eazi & Major Lazer"
+    assert credit("Tied Up (feat. Mr. Eazi & Major Lazer)", trio) == ("Tied Up", trio)
+    # one of two is credited: ambiguous, left as it is
+    half = ("Song (feat. B & C)", "A, B")
+    assert credit(*half) == half
+    # a part of a longer word is not a credit
+    assert credit("Song (feat. Ye)", "Yello") == ("Song", "Yello feat. Ye")
 
 
 def test_no_generic_casing_or_compatibility_normalization():

@@ -16,7 +16,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from importlib import import_module
 from pathlib import Path
 
@@ -27,7 +27,16 @@ _SYNCBOX_DIR = "syncbox"
 _MANIFEST = "manifest.json"
 _PENDING_EVENT_DELETE = ".pending-event-delete"
 _RESTORE_JOURNAL = "restore-journal.json"
-_TIER_LIMITS = (("hour", 48), ("day", 30), ("week", 12), ("month", 12))
+# On top of the N most recent: one backup per hour over two days, per day over
+# a month, per week over twelve weeks, per month over a year. The reach is
+# ELAPSED TIME: counting "the last 48 hours that have a backup" kept every
+# backup an occasional user ever made (47 kept, 2.9 GB, with N = 20).
+_TIERS = (
+    ("hour", timedelta(hours=48)),
+    ("day", timedelta(days=30)),
+    ("week", timedelta(weeks=12)),
+    ("month", timedelta(days=365)),
+)
 
 log = logging.getLogger(__name__)
 
@@ -296,9 +305,11 @@ def list_backups(backups_root) -> list[dict]:
     return out
 
 
-def _bucket_key(path: Path, tier: str):
-    match = _NAME.match(path.name)
-    stamp = datetime.strptime(match.group(1), "%Y%m%d-%H%M%S")
+def _stamp(path: Path) -> datetime:
+    return datetime.strptime(_NAME.match(path.name).group(1), "%Y%m%d-%H%M%S")
+
+
+def _bucket_key(stamp: datetime, tier: str):
     if tier == "hour":
         return stamp.strftime("%Y%m%d-%H")
     if tier == "day":
@@ -315,17 +326,17 @@ def _rotate(backups_root: Path, retention: int, just_created: Path) -> None:
     candidates = _backup_dirs_oldest_first(backups_root)
     keep = set(candidates[-retention:])
     keep.add(just_created)
-    newest_first = list(reversed(candidates))
-    for tier, limit in _TIER_LIMITS:
+    newest = _stamp(candidates[-1])
+    for tier, reach in _TIERS:
         seen = set()
-        for candidate in newest_first:
-            key = _bucket_key(candidate, tier)
-            if key in seen:
-                continue
-            seen.add(key)
-            keep.add(candidate)
-            if len(seen) >= limit:
+        for candidate in reversed(candidates):
+            stamp = _stamp(candidate)
+            if newest - stamp > reach:
                 break
+            key = _bucket_key(stamp, tier)
+            if key not in seen:
+                seen.add(key)
+                keep.add(candidate)
     for stale in candidates:
         if stale in keep:
             continue

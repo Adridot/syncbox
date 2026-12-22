@@ -2,7 +2,6 @@
 
 import json
 import time
-from urllib.parse import urlsplit
 
 from syncbox import library_service, provider_http, spotify
 from syncbox.link_imports import MAX_ITEMS, normalized_manifest

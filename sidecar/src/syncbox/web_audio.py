@@ -39,13 +39,14 @@ def component_status(data_dir):
         return {"installed": False, "reason": "unsupported_platform"}
     try:
         expected = manifest()
+    except ValueError:
+        return {"installed": False, "reason": "web_audio_release_unavailable"}
+    try:
         marker = json.loads((component_root(data_dir) / "syncbox-component.json").read_text())
-        installed = marker.get("sha256") == expected["sha256"] and marker.get("protocol_version") == 1 and (component_root(data_dir) / NAME).is_file()
-        return {"installed": installed, "component_version": VERSION, "protocol_version": marker.get("protocol_version")}
-    except ValueError as error:
-        return {"installed": False, "reason": str(error) if str(error).startswith("web_audio_") else "web_audio_component_missing", "component_version": VERSION}
-    except OSError:
-        return {"installed": False, "reason": "web_audio_component_missing", "component_version": VERSION}
+    except OSError, ValueError:
+        marker = {}
+    installed = marker.get("sha256") == expected["sha256"] and marker.get("protocol_version") == 1 and (component_root(data_dir) / NAME).is_file()
+    return {"installed": installed, "size": expected["size"]}
 
 
 def install_component(data_dir):
@@ -75,7 +76,10 @@ def install_component(data_dir):
             if backup.exists() and not root.exists():
                 backup.rename(root)
             raise
-        shutil.rmtree(backup, ignore_errors=True)
+        # nothing starts the earlier versions any more, and each takes 140 MB
+        for earlier in root.parent.iterdir():
+            if earlier not in (root, temporary):
+                shutil.rmtree(earlier, ignore_errors=True)
     return component_status(data_dir)
 
 

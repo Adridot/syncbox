@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from syncbox import appdb, event_delete, events_service, missing_service
+from syncbox import appdb, event_delete, events_service, library_service, missing_service, rb_write
 from syncbox.events_service import (
     add_track,
     adopt_staged_files,
@@ -502,6 +502,10 @@ class FakePlaylist:
         return self.payload
 
 
+def _fetched(client):
+    return library_service.fetch_playlist(client, "PL123")
+
+
 def _playlist_event(conn, tmp_path, *track_ids, name="Refresh Night"):
     event = create_event(
         conn, tmp_path / "storage", name, spotify_playlist_id="PL123"
@@ -526,7 +530,7 @@ def test_refresh_buckets_updated_added_and_departed(conn, tmp_path):
         _spotify_item("fresh"),
     )
 
-    result = events_service.refresh_from_playlist(conn, event, client)
+    result = events_service.refresh_from_playlist(conn, event, _fetched(client))
 
     assert client.calls == ["/playlists/PL123"]
     assert result == {"added": 1, "updated": 1, "removed": 1}
@@ -535,7 +539,7 @@ def test_refresh_buckets_updated_added_and_departed(conn, tmp_path):
     assert rows["gone"]["status"] == "removed_upstream"
     assert rows["fresh"]["origin"] == "playlist"
     # an unchanged playlist reports nothing changed (idempotent second run)
-    assert events_service.refresh_from_playlist(conn, event, client) == {
+    assert events_service.refresh_from_playlist(conn, event, _fetched(client)) == {
         "added": 0,
         "updated": 0,
         "removed": 0,
@@ -556,7 +560,7 @@ def test_refresh_updates_metadata_only(conn, tmp_path):
         _spotify_item("t1", name="New Title", artist="New Artist", isrc="USAAA0000001")
     )
 
-    assert events_service.refresh_from_playlist(conn, event, client)["updated"] == 1
+    assert events_service.refresh_from_playlist(conn, event, _fetched(client))["updated"] == 1
 
     row = list_event_tracks(conn, event["id"])[0]
     assert (row["title"], row["artist"], row["isrc"]) == (
@@ -574,7 +578,7 @@ def test_refresh_import_carries_the_11_2_delta_flag(conn, tmp_path):
     event = _playlist_event(conn, tmp_path)
     conn.execute("UPDATE events SET status = 'applied' WHERE id = ?", (event["id"],))
 
-    events_service.refresh_from_playlist(conn, event, FakePlaylist(_spotify_item("new")))
+    events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist(_spotify_item("new"))))
 
     row = list_event_tracks(conn, event["id"])[0]
     assert row["added_after_apply"] == 1 and row["origin"] == "playlist"
@@ -589,7 +593,7 @@ def test_refresh_departure_saves_prior_status(conn, tmp_path):
     )
     conn.execute("UPDATE events SET status = 'applied' WHERE id = ?", (event["id"],))
 
-    assert events_service.refresh_from_playlist(conn, event, FakePlaylist())["removed"] == 1
+    assert events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist()))["removed"] == 1
 
     row = list_event_tracks(conn, event["id"])[0]
     assert row["status"] == "removed_upstream"
@@ -610,10 +614,10 @@ def test_refresh_clears_the_signal_when_a_track_comes_back(conn, tmp_path):
         " WHERE spotify_track_id = 'gone'"
     )
 
-    assert events_service.refresh_from_playlist(conn, event, FakePlaylist())["removed"] == 1
+    assert events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist()))["removed"] == 1
 
     back = FakePlaylist(_spotify_item("gone", name="Song gone"))
-    assert events_service.refresh_from_playlist(conn, event, back) == {
+    assert events_service.refresh_from_playlist(conn, event, _fetched(back)) == {
         "added": 0,
         "updated": 1,
         "removed": 0,
@@ -623,7 +627,7 @@ def test_refresh_clears_the_signal_when_a_track_comes_back(conn, tmp_path):
     assert row["content_id"] == "7"
     assert row["origin"] == "playlist"  # still tracked, no 'keep' needed
     # and the return is reported once, not again on the next refresh
-    assert events_service.refresh_from_playlist(conn, event, back) == {
+    assert events_service.refresh_from_playlist(conn, event, _fetched(back)) == {
         "added": 0,
         "updated": 0,
         "removed": 0,
@@ -634,7 +638,7 @@ def test_removed_upstream_is_inert_everywhere(conn, tmp_path):
     """3.1/3.3: never re-matched, never claims a file, never pending."""
     event = _playlist_event(conn, tmp_path, "gone")
     (Path(event["staging_dir"]) / "Song gone.mp3").write_bytes(b"fake")
-    events_service.refresh_from_playlist(conn, event, FakePlaylist())
+    events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist()))
 
     for statuses in (
         events_service.PENDING_STATUSES,
@@ -665,7 +669,7 @@ def test_refresh_ignores_manual_and_adopted_rows(conn, tmp_path):
     adopted = adopt_staged_files(conn, event)[0]
     assert adopted["origin"] == "adopted"
 
-    assert events_service.refresh_from_playlist(conn, event, FakePlaylist()) == {
+    assert events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist())) == {
         "added": 0,
         "updated": 0,
         "removed": 0,
@@ -680,22 +684,9 @@ def test_refresh_ignores_manual_and_adopted_rows(conn, tmp_path):
     assert rows[linked["id"]]["title"] == "Pasted Link"
     # a link-added track already in the event is not imported a second time
     events_service.refresh_from_playlist(
-        conn, event, FakePlaylist(_spotify_item("linked", name="From Playlist"))
+        conn, event, _fetched(FakePlaylist(_spotify_item("linked", name="From Playlist")))
     )
     assert len(list_event_tracks(conn, event["id"])) == 3
-
-
-def test_refresh_leaves_everything_untouched_when_spotify_fails(conn, tmp_path):
-    """5.3 at the service level: the fetch precedes every write."""
-    event = _playlist_event(conn, tmp_path, "t1", "t2")
-    before = list_event_tracks(conn, event["id"])
-
-    with pytest.raises(RuntimeError):
-        events_service.refresh_from_playlist(
-            conn, event, FakePlaylist(fail=RuntimeError("spotify down"))
-        )
-
-    assert list_event_tracks(conn, event["id"]) == before
 
 
 # --- status recompute + strict no-op (11.2) ----------------------------------------
@@ -857,6 +848,40 @@ def _fake_apply_helpers(monkeypatch, fake_mutate):
     monkeypatch.setattr(events_service, "tag_content", lambda db, c, t: None)
 
 
+def test_apply_reuses_the_recording_unless_its_version_was_refused(
+    conn, tmp_path, monkeypatch
+):
+    """The same song in two events was imported twice."""
+    storage = tmp_path / "storage"
+    event = create_event(conn, storage, "Second Party")
+    for index, chosen in enumerate((None, "")):  # "": none of the versions fits
+        track = add_track(conn, event, title="Song")
+        staged = Path(event["staging_dir"]) / f"{index}.mp3"
+        staged.write_bytes(b"x")
+        conn.execute(
+            "UPDATE event_tracks SET status = 'ready', isrc = 'FRXXX2600001', "
+            "staging_file_path = ?, chosen_content_id = ? WHERE id = ?",
+            (str(staged), chosen, track["id"]),
+        )
+
+    @contextmanager
+    def fake_mutate(*args, **kwargs):
+        yield "db"
+
+    _fake_apply_helpers(monkeypatch, fake_mutate)
+    monkeypatch.setattr(rb_write, "find_active_content_by_path", lambda *args: None)
+    monkeypatch.setattr(
+        rb_write, "add_content", lambda *args, **kwargs: SimpleNamespace(ID="NEW")
+    )
+    first = {"content_id": "C1", "title": "Song", "isrc": "FRXXX2600001"}
+    apply_event(
+        conn, tmp_path / "master.db", tmp_path / "b", FakeCache([first]), storage, event
+    )
+
+    rows = list_event_tracks(conn, event["id"])
+    assert [row["content_id"] for row in rows] == ["C1", "NEW"]
+
+
 def test_apply_retry_after_post_commit_crash_reuses_content_row(
     conn, tmp_path, monkeypatch
 ):
@@ -900,9 +925,9 @@ def test_apply_retry_after_post_commit_crash_reuses_content_row(
         return row
 
     _fake_apply_helpers(monkeypatch, fake_mutate)
-    monkeypatch.setattr(events_service, "add_content", fake_add_content)
+    monkeypatch.setattr(rb_write, "add_content", fake_add_content)
     monkeypatch.setattr(
-        events_service,
+        rb_write,
         "find_active_content_by_path",
         lambda db, stored: master.get(stored),
     )
@@ -1021,14 +1046,14 @@ def test_apply_reclassifies_ready_track_with_vanished_staged_file(
 
     _fake_apply_helpers(monkeypatch, fake_mutate)
     monkeypatch.setattr(
-        events_service,
+        rb_write,
         "add_content",
         lambda *args, **kwargs: pytest.fail(
             "a vanished staged file must never reach add_content"
         ),
     )
     monkeypatch.setattr(
-        events_service, "find_active_content_by_path", lambda *args: None
+        rb_write, "find_active_content_by_path", lambda *args: None
     )
 
     result = apply_event(
@@ -1164,7 +1189,7 @@ def test_delete_preview_ownership_and_retained_track_rules(tmp_path):
             return [("9", "Gala Night"), ("10", "Gala Night - Smart")]
         raise AssertionError(f"unexpected sql: {sql}")
 
-    preview = events_service._delete_preview(
+    preview = event_delete.build_plan(
         query, event, storage, tmp_path / "master.db", [["1", "2"]]
     )
 
@@ -1208,7 +1233,7 @@ def test_delete_preview_without_tag_is_empty(tmp_path):
             return []
         raise AssertionError("content queries must not run without a tag")
 
-    preview = events_service._delete_preview(
+    preview = event_delete.build_plan(
         query, event, tmp_path, tmp_path / "master.db", [["1", "2"]]
     )
     assert preview["tag_id"] is None
@@ -1419,9 +1444,9 @@ def test_event_lifecycle_on_real_db(tmp_path, monkeypatch):
     row_a = next(
         r
         for r in rows
-        if r["title"] and r["artist"] and r["tag_count"] == 0 and isrc_unique(r)
+        if r["title"] and r["artist"] and not r["tags"] and isrc_unique(r)
     )
-    row_x = next(r for r in rows if r["tag_count"] > 0)
+    row_x = next(r for r in rows if r["tags"])
 
     track_a = add_track(
         conn,

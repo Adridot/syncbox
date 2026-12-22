@@ -14,8 +14,7 @@ Hard rules implemented here:
   204 yields {}; >= 400 raises with status_code preserved; 404 carries the
   actionable "connect your account" message.
 
-Transport: stdlib urllib over a certifi CA context (3.5) - injectable for
-tests; the only outbound network calls in the whole sidecar are here.
+Transport: provider_http.request (bounded, certifi roots), injectable for tests.
 """
 
 import base64
@@ -24,14 +23,10 @@ import http.client
 import json
 import logging
 import secrets as pysecrets
-import ssl
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
-import certifi
 from syncbox import provider_http
 
 log = logging.getLogger(__name__)

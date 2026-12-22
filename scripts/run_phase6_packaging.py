@@ -192,10 +192,6 @@ NATIVE_ARTIFACT_LICENSE_OWNERS = {
         "Contents/Resources/sidecar/_internal/libpython3.14.dylib": (
             "python-build-standalone-cpython",
         ),
-        "Contents/Resources/sidecar/_internal/_miniaudio.abi3.so": ("miniaudio",),
-        "Contents/Resources/sidecar/_internal/_cffi_backend.cpython-314-darwin.so": (
-            "cffi",
-        ),
         "Contents/Resources/sidecar/_internal/sqlcipher3/_sqlite3.cpython-314-darwin.so": (
             "sqlcipher3-wheels",
             "SQLCipher Community Edition",

@@ -1,6 +1,5 @@
 """Tests for the thin app-DB repositories (SPEC-UNIFIED 4/5.6, D22)."""
 
-import re
 
 import pytest
 
@@ -161,19 +160,3 @@ def test_dismissed_groups_add_is_idempotent(conn):
     dismissed = repos.list_dismissed_groups(conn)
     assert dismissed == {"1|2|3", "4|5"}
     assert isinstance(dismissed, set)  # dedup.find_duplicate_groups shape
-
-
-# --- untagged patterns ------------------------------------------------------------
-
-
-def test_untagged_patterns_crud_rejects_invalid_regex(conn):
-    pattern_id = repos.add_untagged_pattern(conn, r"^promo\b")
-    assert repos.list_untagged_patterns(conn) == [
-        {"id": pattern_id, "pattern": r"^promo\b"}
-    ]
-    with pytest.raises(re.error):
-        repos.add_untagged_pattern(conn, "[unclosed")
-    with pytest.raises(ValueError):
-        repos.add_untagged_pattern(conn, "   ")
-    repos.remove_untagged_pattern(conn, pattern_id)
-    assert repos.list_untagged_patterns(conn) == []

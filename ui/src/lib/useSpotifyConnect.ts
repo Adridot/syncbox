@@ -1,11 +1,11 @@
-/* Spotify connect flow: authorize URL -> system browser -> poll /api/status
-   until the callback lands. The poll is BOUNDED and CANCELS ON UNMOUNT
-   (REMARKS: register the cancel in setup, never inside the async handler). */
+/* Connecting Spotify: the consent page opens in the browser, then the status
+   is read until the answer lands, for two minutes at most. */
 
 import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { api, ApiError } from '../api/client'
+import { describeError } from './errors'
 import { openExternal } from '../shell'
 import { useStatusStore } from '../stores/status'
 
@@ -37,17 +37,14 @@ export function useSpotifyConnect() {
       if (!cancelled && status.spotifyAuthorizationResult !== 'ok')
         error.value = t(
           status.spotifyAuthorizationResult === 'error'
-            ? 'settings.spotify.authorizationFailed'
-            : 'settings.spotify.timeout',
+            ? 'spotifyAccount.refused'
+            : 'spotifyAccount.timeout',
         )
     } catch (cause) {
-      // B1: a click must never be a silent no-op
       error.value =
         cause instanceof ApiError && cause.code === 'oauth_callback_port_in_use'
-          ? t('settings.spotify.callbackPortInUse')
-          : cause instanceof Error
-            ? cause.message
-            : String(cause)
+          ? t('spotifyAccount.portInUse')
+          : describeError(cause)
     } finally {
       connecting.value = false
     }
