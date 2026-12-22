@@ -138,6 +138,10 @@ The backup list reads metadata. An unchecked backup still needs its contents
 verified. Restoration compares the stored checksums when a manifest is
 available. Legacy copies without checksums cannot provide that assurance.
 Close Rekordbox and its agent and let active downloads finish before restoring.
+If Syncbox stopped during a merge, library import or event apply, reconnect
+the original drive and restart Syncbox first. It can repair local links when
+Rekordbox confirms the outcome. An uncertain result pauses writes and leaves
+your collection, playlist files and audio in place.
 If recovery stops, keep the backup folder and the Syncbox data directory intact.
 See [Recovering an interrupted operation](BACKEND-RECOVERY.md).
 
