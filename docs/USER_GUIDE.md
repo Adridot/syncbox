@@ -71,7 +71,8 @@ Everything can be prepared while Rekordbox is open; only writing needs it closed
 
 ### Events
 
-One event per gig. Create it from a Spotify playlist, or empty, then paste links
+Give each event a distinct name. Rekordbox uses it for the event tag and
+smart playlist. Create it from a Spotify playlist, or empty, then paste links
 to tracks, albums or playlists. The strip shows the whole set, one cell per
 track. Each missing track carries its own actions: buy it on Beatport or
 Bandcamp, use a file you have, or download it with the optional add-on. Store
@@ -103,21 +104,42 @@ tag their tracks get. Syncbox reads them again once a day, or when you ask, and
 each playlist says what is left to find and to apply. **Set aside** hides a track
 you do not want. Stopping to follow a playlist changes nothing in Rekordbox.
 
+Syncbox reports results for each playlist. A partial sync keeps successful
+updates. Retry the failed or skipped playlists when the service is available.
+When tags cannot be verified, check the collection and reconnect the drive
+before applying changes. A disconnected drive can make a track appear missing.
+If you chose a file and its contents have changed, select it again to confirm
+the new recording.
+
 ### Collection
 
-Four checks, each with its count: duplicates, missing files, tracks without a
-tag, titles to clean up. The suggested copy of a duplicate is the one whose file
-is there, then the best quality, then the one with cue points, then the one you
-play. Nothing is written before you confirm.
+The collection checks cover duplicates, missing files, tracks without a tag
+and titles to clean up. Review each duplicate group before merging. Syncbox
+suggests an available copy, prioritizing cue points, then bitrate and plays.
+
+A merge moves tags and playlist references to the chosen entry, preserving
+every position and repetition. It deactivates the other database entries and
+keeps **every audio file in place**, including files outside your library.
+The merge does not reclaim disk space. If several copies have cue points,
+the chosen file is unavailable, or the metadata conflicts, the merge stops.
 
 ### Settings
 
 - **Music services**: the Spotify connection, and the optional download add-ons.
 - **Folders**: the Rekordbox database and your music folder.
-- **Backups**: how many recent backups to keep (20 by default), and the way back
-  to any of them. Older ones thin out by themselves: one per day for a month,
-  then one per week, then one per month for a year. 0 keeps them all.
+- **Backups** lets you restore a database and choose how many recent backups
+  to keep (20 by default, 0 keeps everything). After a successful write,
+  Syncbox also keeps one copy from each of the latest 48 hours, 30 days,
+  12 weeks and 12 months with backups. These are periods with activity.
+  An older copy can survive a long gap between sessions.
 - **General**: language, moving to another computer, and the log.
+
+The backup list reads metadata. An unchecked backup still needs its contents
+verified. Restoration compares the stored checksums when a manifest is
+available. Legacy copies without checksums cannot provide that assurance.
+Close Rekordbox and its agent and let active downloads finish before restoring.
+If recovery stops, keep the backup folder and the Syncbox data directory intact.
+See [Recovering an interrupted operation](BACKEND-RECOVERY.md).
 
 The settings file contains no secret. The complete export is one coherent copy
 of the Syncbox database. Neither contains the Spotify or Deezer session.

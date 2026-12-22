@@ -116,10 +116,10 @@ alongside the application with pinned dependency notices. See
 file links, tracks that escaped your tagging habit, and titles still wearing
 junk from wherever they came from.
 
-- **Duplicates** — groups the copies of a recording and suggests the one worth
-  keeping: the one whose file is there, then the best quality, then the one you
-  gave cue points, then the one you play. It gets the playlists and the tags of
-  the others, whose files go to the macOS Trash.
+- **Duplicates** — review one group at a time. Syncbox checks that the chosen
+  copy is available and protects cue points. It transfers tags and every
+  playlist position, including repeated entries, and keeps all audio files.
+  Groups with conflicting evidence stay available for review.
 - **Missing files** — finds tracks whose audio file is gone. Replace it with a
   file you own, or remove the track with a reversible soft delete.
 - **No tag** — shows the tracks no tag-based playlist will ever bring up, and
@@ -165,9 +165,9 @@ change Syncbox makes to it goes through the same guarded path:
 - You approve an **exact preview**, and that preview is re-validated at the
   moment of writing. If the database changed in between, the write is aborted
   rather than applied to stale data.
-- **Deletions are reversible by design**: entries are soft-deleted in the
-  database, audio files go to the macOS Trash. Where a volume has no working
-  Trash, Syncbox asks for explicit consent *before* anything irreversible.
+- **Duplicate merges keep the audio.** Removed database entries are soft-deleted.
+  Event cleanup has a separate preview and asks for explicit consent if the
+  Trash is unavailable. Back up your audio independently.
 - Your **ordinary library files are never moved or renamed**.
 
 The full pipeline is documented in
@@ -234,9 +234,9 @@ in [docs/PRIVACY.md](docs/PRIVACY.md).
 <details>
 <summary><b>Can I undo something?</b></summary>
 
-Yes. A backup is taken before every change and can be restored from
-**Settings → Backups**. Database deletions are soft deletes, and deleted audio
-files go to the macOS Trash.
+Restore database changes from **Settings → Backups**. Syncbox creates a
+recovery copy before writing. Restoring a database cannot recover deleted
+audio. Duplicate merges leave all files in place.
 </details>
 
 <details>
