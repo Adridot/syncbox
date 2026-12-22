@@ -14,6 +14,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime
 from importlib import resources
 from pathlib import Path
@@ -117,14 +118,71 @@ def open_app_db(db_path) -> sqlite3.Connection:
     the older application refuses the new schema, this copy is the way back.
     """
     conn = connect(db_path)
-    current = conn.execute("PRAGMA user_version").fetchone()[0]
-    copy = Path(f"{db_path}.v{current}")
-    if 0 < current < _scripts()[-1][0] and not copy.exists():
-        partial = Path(f"{copy}.partial")
+    try:
+        current = conn.execute("PRAGMA user_version").fetchone()[0]
+        if 0 < current < _scripts()[-1][0]:
+            _save_before_upgrade(conn, Path(f"{db_path}.v{current}"), current)
+        migrate(conn)
+        return conn
+    except BaseException:
+        conn.close()
+        raise
+
+
+def _save_before_upgrade(conn: sqlite3.Connection, copy: Path, version: int) -> None:
+    """Keep the latest rollback point at .vN, preserving earlier upgrades."""
+    fd, filename = tempfile.mkstemp(
+        dir=copy.parent, prefix=f".{copy.name}-", suffix=".partial"
+    )
+    os.close(fd)
+    partial = Path(filename)
+    try:
+        export_data(conn, partial)
+        probe = sqlite3.connect(f"{partial.as_uri()}?mode=ro", uri=True)
+        try:
+            _check_integrity(probe)
+            if probe.execute("PRAGMA user_version").fetchone()[0] != version:
+                raise ValueError("Unexpected schema version in the pre-upgrade backup")
+        finally:
+            probe.close()
+        _fsync_file(partial)
+        if copy.exists():
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            copy.rename(copy.with_name(f"{copy.name}.{stamp}"))
+        partial.replace(copy)
+        _fsync_directory(copy.parent)
+    finally:
         partial.unlink(missing_ok=True)
-        export_data(conn, partial).replace(copy)
-    migrate(conn)
-    return conn
+
+
+@contextmanager
+def staged_export(destination: Path, *, overwrite: bool):
+    """Replace a previous export only after its complete successor is durable."""
+    if destination.exists() and not overwrite:
+        raise ValueError(f"file already exists: {destination}")
+    fd, filename = tempfile.mkstemp(
+        dir=destination.parent, prefix=f".{destination.name}-", suffix=".partial"
+    )
+    os.close(fd)
+    partial = Path(filename)
+    try:
+        yield partial
+        _fsync_file(partial)
+        if not overwrite:
+            # Reserve the name exclusively even on volumes without hard links.
+            try:
+                destination.touch(mode=0o600, exist_ok=False)
+            except FileExistsError as exc:
+                raise ValueError(f"file already exists: {destination}") from exc
+        try:
+            partial.replace(destination)
+        except OSError:
+            if not overwrite:
+                destination.unlink(missing_ok=True)
+            raise
+        _fsync_directory(destination.parent)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def export_data(conn: sqlite3.Connection, dest) -> Path:
@@ -151,7 +209,7 @@ def import_data(db_path, source) -> Path | None:
     if db_path.exists() and source.samefile(db_path):
         raise ValueError("import source is the live Syncbox database")
 
-    _validate_import_source(source)
+    validate_import_source(source)
     fd, staged_name = tempfile.mkstemp(
         prefix=f".{db_path.name}.import-", suffix=".tmp", dir=db_path.parent
     )
@@ -179,7 +237,8 @@ def import_data(db_path, source) -> Path | None:
         staged.unlink(missing_ok=True)
 
 
-def _validate_import_source(path: Path) -> None:
+def validate_import_source(path: Path) -> None:
+    """Reject incompatible Syncbox snapshots before importing or restoring."""
     try:
         probe = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         try:
@@ -199,6 +258,18 @@ def _validate_import_source(path: Path) -> None:
             probe.close()
     except sqlite3.DatabaseError as exc:
         raise ValueError("not a valid SQLite data export") from exc
+
+
+def validate_restore_source(path: Path) -> None:
+    """Rehearse the upgrade and schema check without altering the recovery point."""
+    validate_import_source(path)
+    with tempfile.TemporaryDirectory(prefix="syncbox-restore-") as directory:
+        probe = Path(directory) / "syncbox.db"
+        shutil.copyfile(path, probe)
+        try:
+            _prepare_import(probe)
+        except sqlite3.DatabaseError as exc:
+            raise ValueError("the backup cannot be migrated to this version") from exc
 
 
 def _prepare_import(path: Path) -> None:

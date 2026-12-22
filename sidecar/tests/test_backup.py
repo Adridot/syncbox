@@ -3,15 +3,14 @@
 All tests run on dummy files in tmp dirs; none requires the real fixture.
 """
 
-import sys
 import sqlite3
+import sys
 import types
 from pathlib import Path
 
 import pytest
 
 from syncbox.safety import backup
-
 
 # --- helpers ---------------------------------------------------------------
 
@@ -273,27 +272,16 @@ class TestRotation:
             "rekordbox-db-20260702-120000",
         ]
 
-    def test_tiers_reach_back_in_elapsed_time_not_in_backup_count(
+    def test_sparse_history_counts_occupied_hours(
         self, db, backups_root, monkeypatch
     ):
-        """An occasional user kept every backup ever made: 47 of them, 2.9 GB,
-        for a setting of 20, because "48 hours" meant 48 hours WITH a backup."""
+        """A long gap between events must not shorten the historical tiers."""
         days = ("20260701", "20260702", "20260801", "20260915", "20260916", "20261001")
         stamps = [f"{day}-{hour}0000" for day in days for hour in (10, 11)]
         freeze_timestamp(monkeypatch, *stamps)
         for _ in stamps:
             backup.create_backup(db, backups_root, retention=1)
-        assert backup_names(backups_root) == [
-            f"rekordbox-db-{stamp}"
-            for stamp in (
-                "20260702-110000",  # last of July
-                "20260801-110000",  # last of August
-                "20260915-110000",  # within 30 days: last of each day
-                "20260916-110000",
-                "20261001-100000",  # within 48 hours: last of each hour
-                "20261001-110000",
-            )
-        ]
+        assert backup_names(backups_root) == [f"rekordbox-db-{stamp}" for stamp in stamps]
 
 
 # --- restore_backup --------------------------------------------------------

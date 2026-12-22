@@ -7,11 +7,14 @@ backup -> open -> yield -> commit + snapshot-cache invalidation; on
 exception rollback and re-raise; always close.
 """
 
+import logging
 from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 
-from syncbox.safety.backup import create_backup
+from syncbox.safety.backup import create_backup, rotate_backups
+
+log = logging.getLogger(__name__)
 
 
 class StaleSnapshotError(RuntimeError):
@@ -62,6 +65,26 @@ def fingerprint(db_path) -> tuple:
     return parts
 
 
+class BackupRotation:
+    """Hold cleanup until the caller has also committed its application state."""
+
+    def __init__(self):
+        self._pending = None
+
+    def schedule(self, root, retention, backup):
+        self._pending = (Path(root), retention, backup)
+
+    def finish(self):
+        if self._pending is None:
+            return
+        args, self._pending = self._pending, None
+        try:
+            rotate_backups(*args)
+        except Exception:
+            # The write is durable. A cleanup error must not trigger a retry.
+            log.warning("Backup rotation failed after commit", exc_info=True)
+
+
 @contextmanager
 def mutate(
     db_path,
@@ -73,6 +96,7 @@ def mutate(
     invalidate_cache=None,
     backup_files=(),
     backup_observer=None,
+    rotation: BackupRotation | None = None,
     app_db_path=None,
     backup_reason: str = "rekordbox_mutation",
 ):
@@ -81,11 +105,12 @@ def mutate(
     (a) assert Rekordbox closed and, when ``expected_fingerprint`` is given,
         that the database still matches the dry-run snapshot - both BEFORE
         any backup;
-    (b) timestamped backup (rotation per ``retention``), including any
+    (b) timestamped backup, including any
         explicitly supplied Rekordbox support files;
     (c) ``handle = open_db(db_path)``;
     (d) yield the handle to the mutation body;
     (e) commit, then ``invalidate_cache()`` when provided;
+    (f) apply retention only after successful completion;
     on exception BEFORE the commit: rollback and re-raise; after a durable
     commit nothing is ever rolled back; finally: close (a close failure
     never masks the primary error nor a successful commit).
@@ -109,23 +134,15 @@ def mutate(
     # SPEC-UNIFIED 5.11 and POC 09 specify; re-checking after open risks
     # spurious aborts from SQLite's own wal recovery at open. The backup
     # taken below still covers whatever state gets mutated.
-    if backup_files:
-        backup_path = create_backup(
-            db_path,
-            backups_root,
-            retention=retention,
-            extra_files=backup_files,
-            app_db_path=app_db_path,
-            reason=backup_reason,
-        )
-    else:
-        backup_path = create_backup(
-            db_path,
-            backups_root,
-            retention=retention,
-            app_db_path=app_db_path,
-            reason=backup_reason,
-        )
+    backup_path = create_backup(
+        db_path,
+        backups_root,
+        retention=retention,
+        extra_files=backup_files or (),
+        app_db_path=app_db_path,
+        reason=backup_reason,
+        defer_rotation=True,
+    )
     if backup_observer is not None:
         backup_observer(backup_path)
     handle = open_db(db_path)
@@ -148,9 +165,8 @@ def mutate(
                 handle.rollback()
             except Exception:
                 # Secondary failure (e.g. dead connection) while the original
-                # error is propagating; nothing was committed, the original
-                # error is the one the caller needs.
-                pass
+                # error is propagating. Preserve the initial failure.
+                log.warning("Rollback failed before commit", exc_info=True)
         raise
     finally:
         try:
@@ -159,7 +175,13 @@ def mutate(
             if failing or committed:
                 # Never let a close failure mask the real error, or make a
                 # durable commit look like a failed mutation.
-                # Close is secondary to the durable outcome and must not mask it.
-                pass
+                log.warning("Database close failed. Skipping backup rotation.", exc_info=True)
+                backup_path = None
             else:
                 raise
+
+    if backup_path and retention > 0:
+        cleanup = rotation or BackupRotation()
+        cleanup.schedule(backups_root, retention, backup_path)
+        if rotation is None:
+            cleanup.finish()

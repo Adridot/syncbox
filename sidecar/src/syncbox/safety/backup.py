@@ -16,7 +16,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime
 from importlib import import_module
 from pathlib import Path
 
@@ -27,16 +27,8 @@ _SYNCBOX_DIR = "syncbox"
 _MANIFEST = "manifest.json"
 _PENDING_EVENT_DELETE = ".pending-event-delete"
 _RESTORE_JOURNAL = "restore-journal.json"
-# On top of the N most recent: one backup per hour over two days, per day over
-# a month, per week over twelve weeks, per month over a year. The reach is
-# ELAPSED TIME: counting "the last 48 hours that have a backup" kept every
-# backup an occasional user ever made (47 kept, 2.9 GB, with N = 20).
-_TIERS = (
-    ("hour", timedelta(hours=48)),
-    ("day", timedelta(days=30)),
-    ("week", timedelta(weeks=12)),
-    ("month", timedelta(days=365)),
-)
+# Keep the 0.10.0 tiers. Only periods with a backup count toward each limit.
+_TIER_LIMITS = (("hour", 48), ("day", 30), ("week", 12), ("month", 12))
 
 log = logging.getLogger(__name__)
 
@@ -126,7 +118,7 @@ def _write_manifest(staging: Path, *, reason: str) -> None:
     )
 
 
-def _validate_manifest(backup_dir: Path) -> dict:
+def _validate_manifest(backup_dir: Path, *, verify_hashes: bool = True) -> dict:
     manifest_path = backup_dir / _MANIFEST
     if not manifest_path.is_file() or manifest_path.is_symlink():
         raise ValueError(f"backup manifest is missing or unsafe: {manifest_path}")
@@ -134,7 +126,12 @@ def _validate_manifest(backup_dir: Path) -> dict:
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"backup manifest is invalid: {manifest_path}") from exc
-    if payload.get("schema") != 1 or not isinstance(payload.get("files"), dict):
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schema") != 1
+        or not isinstance(payload.get("files"), dict)
+        or not payload["files"]
+    ):
         raise ValueError(f"backup manifest is unsupported: {manifest_path}")
     # The manifest must describe the EXACT file set. A file present on disk
     # but absent from the manifest would otherwise ride along unverified —
@@ -154,6 +151,12 @@ def _validate_manifest(backup_dir: Path) -> dict:
             + ", ".join(undeclared)
         )
     for relative, expected in payload["files"].items():
+        if (
+            not isinstance(expected, dict)
+            or not isinstance(expected.get("sha256"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", expected["sha256"])
+        ):
+            raise ValueError(f"backup manifest entry is invalid: {relative}")
         raw_path = backup_dir / relative
         if raw_path.is_symlink():
             raise ValueError(f"backup manifest file is unsafe: {relative}")
@@ -166,8 +169,8 @@ def _validate_manifest(backup_dir: Path) -> dict:
             ) from exc
         if not path.is_file():
             raise ValueError(f"backup manifest file is missing or unsafe: {relative}")
-        if path.stat().st_size != expected.get("size") or _sha256(path) != expected.get(
-            "sha256"
+        if path.stat().st_size != expected.get("size") or (
+            verify_hashes and _sha256(path) != expected["sha256"]
         ):
             raise ValueError(f"backup file failed verification: {relative}")
     return payload
@@ -181,13 +184,14 @@ def create_backup(
     extra_files=(),
     app_db_path=None,
     reason: str = "rekordbox_mutation",
+    defer_rotation: bool = False,
 ) -> Path:
     """Copy master.db, SQLite sidecars, and selected Rekordbox support files.
 
     Same-second collisions get a ``-<n>`` suffix starting at 2 (POC 09
     measured that this really happens). Keeps the ``retention`` most
     recent backups (0 = unlimited); the backup just created is never
-    rotated away.
+    rotated away. Mutations defer rotation until the operation succeeds.
     """
     db_path = Path(db_path)
     backups_root = Path(backups_root)
@@ -248,7 +252,8 @@ def create_backup(
             suffix += 1
             dest = backups_root / f"{_PREFIX}{stamp}-{suffix}"
 
-    _rotate(backups_root, retention, just_created=dest)
+    if not defer_rotation:
+        rotate_backups(backups_root, retention, just_created=dest)
     return dest
 
 
@@ -259,18 +264,17 @@ def _backup_dirs_oldest_first(backups_root: Path) -> list[Path]:
     keyed = []
     for child in backups_root.iterdir():
         match = _NAME.match(child.name)
-        if match and child.is_dir():
+        if match and not child.is_symlink() and child.is_dir():
             keyed.append((match.group(1), int(match.group(2) or 1), child))
     keyed.sort(key=lambda item: item[:2])
     return [child for _, _, child in keyed]
 
 
-def list_backups(backups_root) -> list[dict]:
-    """Doctor inventory (SPEC-UNIFIED 5.10/F9): newest-first backup folders.
+def list_backups(backups_root, *, verify_hashes: bool = True) -> list[dict]:
+    """List backup folders, optionally limiting validation to metadata.
 
-    Only folders matching the timestamped naming scheme count - the same
-    filter rotation and restore use, so the doctor can never show a backup
-    that restore would refuse.
+    The HTTP inventory must not read gigabytes of audio analysis and database
+    files under the application lock. Restoration always verifies every hash.
     """
     root = Path(backups_root)
     if not root.is_dir():
@@ -278,11 +282,11 @@ def list_backups(backups_root) -> list[dict]:
     out = []
     for child in reversed(_backup_dirs_oldest_first(root)):
         try:
-            manifest = json.loads((child / _MANIFEST).read_text(encoding="utf-8"))
-            if manifest.get("schema") != 1:
-                manifest = {}
-        except OSError, json.JSONDecodeError:
+            manifest = _validate_manifest(child, verify_hashes=verify_hashes)
+            verification = "verified" if verify_hashes else "unchecked"
+        except (OSError, ValueError):
             manifest = {}
+            verification = "invalid" if (child / _MANIFEST).exists() else "unavailable"
         files = sorted(
             f
             for f in child.rglob("*")
@@ -294,7 +298,8 @@ def list_backups(backups_root) -> list[dict]:
                 "files": [str(f.relative_to(child)) for f in files],
                 "size_bytes": sum(f.stat().st_size for f in files),
                 "reason": manifest.get("reason"),
-                "verified": bool(manifest),
+                "verification": verification,
+                "verified": verification == "verified",
                 "coherent": any(
                     str(relative).startswith(f"{_SYNCBOX_DIR}/")
                     for relative in manifest.get("files", {})
@@ -305,11 +310,9 @@ def list_backups(backups_root) -> list[dict]:
     return out
 
 
-def _stamp(path: Path) -> datetime:
-    return datetime.strptime(_NAME.match(path.name).group(1), "%Y%m%d-%H%M%S")
-
-
-def _bucket_key(stamp: datetime, tier: str):
+def _bucket_key(path: Path, tier: str):
+    match = _NAME.match(path.name)
+    stamp = datetime.strptime(match.group(1), "%Y%m%d-%H%M%S")
     if tier == "hour":
         return stamp.strftime("%Y%m%d-%H")
     if tier == "day":
@@ -320,23 +323,24 @@ def _bucket_key(stamp: datetime, tier: str):
     return stamp.strftime("%Y-%m")
 
 
-def _rotate(backups_root: Path, retention: int, just_created: Path) -> None:
-    if retention <= 0:
+def rotate_backups(backups_root: Path, retention: int, just_created: Path) -> None:
+    # Event deletion still needs to finish its file work after the DB commit.
+    # Defer cleanup to a subsequent successful write while recovery is pending.
+    if retention <= 0 or (just_created / _PENDING_EVENT_DELETE).is_file():
         return
     candidates = _backup_dirs_oldest_first(backups_root)
     keep = set(candidates[-retention:])
     keep.add(just_created)
-    newest = _stamp(candidates[-1])
-    for tier, reach in _TIERS:
+    for tier, limit in _TIER_LIMITS:
         seen = set()
         for candidate in reversed(candidates):
-            stamp = _stamp(candidate)
-            if newest - stamp > reach:
+            key = _bucket_key(candidate, tier)
+            if key in seen:
+                continue
+            seen.add(key)
+            keep.add(candidate)
+            if len(seen) >= limit:
                 break
-            key = _bucket_key(stamp, tier)
-            if key not in seen:
-                seen.add(key)
-                keep.add(candidate)
     for stale in candidates:
         if stale in keep:
             continue
@@ -603,7 +607,11 @@ def _publish_restore(replacements: list[dict], removals: list[str]) -> None:
 def _can_complete(replacements: list[dict]) -> bool:
     for entry in replacements:
         staged = Path(entry["staged"])
-        if staged.is_file() and _sha256(staged) == entry["sha256"]:
+        # Publication always prefers a staged file. Never approve a corrupt
+        # one just because the current target happens to match.
+        if staged.exists():
+            if not staged.is_file() or _sha256(staged) != entry["sha256"]:
+                return False
             continue
         target = Path(entry["target"])
         if target.is_file() and _sha256(target) == entry["sha256"]:
@@ -629,6 +637,17 @@ def _clear_restore_journal(journal_dir: Path) -> None:
     _fsync_dir(Path(journal_dir))
 
 
+def _check_restore_target(db_path: Path) -> bool:
+    """Require Rekordbox closed and report whether there is a DB to save."""
+    try:
+        _assert_mutation_ready(db_path)
+    except FileNotFoundError:
+        # The guard checks both processes before the file. A missing live
+        # database is a supported recovery case.
+        return False
+    return True
+
+
 def _execute_journaled_restore(
     source: Path, db_path: Path, app_db_path, journal_dir: Path, *, snapshot
 ) -> None:
@@ -641,6 +660,14 @@ def _execute_journaled_restore(
     by restoring it through this same journaled path.
     """
     replacements, removals = _stage_restore(source, db_path, app_db_path)
+    try:
+        # A long copy can outlive the original process check. Abort before
+        # writing a journal that would automatically replay this operation.
+        _check_restore_target(db_path)
+    except BaseException:
+        for entry in replacements:
+            Path(entry["staged"]).unlink(missing_ok=True)
+        raise
     _write_restore_journal(
         Path(journal_dir),
         {
@@ -681,15 +708,21 @@ def recover_restore(journal_dir) -> str | None:
     if not journal.is_file():
         return None
     payload = json.loads(journal.read_text(encoding="utf-8"))
+    # A crash can span a reboot. The process check made by the original
+    # restore is no longer valid for either replay or rollback.
+    db_path = Path(payload["db_path"])
+    _check_restore_target(db_path)
     replacements = payload.get("replacements") or []
     removals = payload.get("removals") or []
     if _can_complete(replacements):
+        _check_restore_target(db_path)
         _publish_restore(replacements, removals)
         _clear_restore_journal(journal_dir)
         log.warning("completed an interrupted backup restore at recovery")
         return "completed"
     snapshot = payload.get("snapshot")
     if snapshot and Path(snapshot).is_dir():
+        _validate_manifest(Path(snapshot))
         for entry in replacements:
             Path(entry["staged"]).unlink(missing_ok=True)
         app_db_path = (
@@ -697,7 +730,7 @@ def recover_restore(journal_dir) -> str | None:
         )
         _execute_journaled_restore(
             Path(snapshot),
-            Path(payload["db_path"]),
+            db_path,
             app_db_path,
             journal_dir,
             snapshot=None,
@@ -711,7 +744,7 @@ def recover_restore(journal_dir) -> str | None:
 
 
 def restore_backup(
-    name, backups_root, db_path, *, app_db_path=None, journal_dir=None
+    name, backups_root, db_path, *, app_db_path=None, journal_dir=None, validate_app=None
 ) -> Path | None:
     """Restore the named backup over the live database.
 
@@ -739,7 +772,9 @@ def restore_backup(
     recover_restore(journal_dir)
 
     source = _resolve_backup_dir(name, backups_root)
-    if (source / _MANIFEST).exists():
+    # Legacy Rekordbox-only snapshots can lack a manifest. Restoring both
+    # databases requires a verified pair.
+    if (source / _MANIFEST).exists() or app_db_path is not None:
         _validate_manifest(source)
     backed_up_db = source / db_path.name
     if not backed_up_db.is_file():
@@ -751,16 +786,11 @@ def restore_backup(
         raise ValueError(
             f"backup {name!r} does not contain a coherent Syncbox database"
         )
+    if backed_up_app is not None and validate_app is not None:
+        validate_app(backed_up_app)
 
     snapshot = None
-    try:
-        _assert_mutation_ready(db_path)
-    except FileNotFoundError:
-        # Live DB gone (deleted/lost): restoring is the whole point, and the
-        # guard checks Rekordbox-running BEFORE existence, so RB is closed.
-        # The snapshot-first rule is vacuous with nothing to snapshot.
-        pass
-    else:
+    if _check_restore_target(db_path):
         # retention=0 here: rotating during a restore could delete the very
         # backup being restored.
         current_extras = [
