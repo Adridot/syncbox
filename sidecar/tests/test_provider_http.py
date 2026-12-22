@@ -1,4 +1,5 @@
 """Controlled DNS/socket fixtures; no requests to third-party targets."""
+import errno
 import socket
 import threading
 import time
@@ -54,6 +55,30 @@ def test_dead_ipv6_falls_back_to_ipv4_within_the_deadline(monkeypatch):
     assert sock.family == socket.AF_INET
     assert attempts == ['2a04:4e42:0::810', '151.101.0.42']
     assert clock[0] == provider_http.CONNECT_ATTEMPT_TIMEOUT
+
+
+def test_unavailable_socket_family_falls_back_to_the_next_address(monkeypatch):
+    candidates = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("2a04:4e42::810", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("151.101.0.42", 443)),
+    ]
+    monkeypatch.setattr(provider_http, "_addresses", lambda *args: candidates)
+
+    class Socket:
+        def __init__(self, family, *args):
+            if family == socket.AF_INET6:
+                raise OSError(errno.EAFNOSUPPORT, "IPv6 unavailable")
+            self.family = family
+
+        def settimeout(self, timeout):
+            self.timeout = timeout
+
+        def connect(self, address):
+            assert address == candidates[1][-1]
+
+    monkeypatch.setattr(provider_http.socket, "socket", Socket)
+    connected = provider_http.public_connection(("example.org", 443))
+    assert connected.family == socket.AF_INET
 
 
 def test_dns_wait_is_bounded_and_private_addresses_never_connect(monkeypatch):

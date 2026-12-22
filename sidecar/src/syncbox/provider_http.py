@@ -1,5 +1,6 @@
 """Small bounded HTTPS transport for catalogue metadata and provider share links."""
 
+import errno
 import http.client
 import ipaddress
 import socket
@@ -75,7 +76,16 @@ def public_connection(address, timeout=15, source_address=None):
         ip = ipaddress.ip_address(sockaddr[0])
         if not ip.is_global or (ip.version == 6 and ip.ipv4_mapped and not ip.ipv4_mapped.is_global):
             raise ValueError("private_network_destination")
-        sock = socket.socket(family, kind, proto)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("provider_timeout")
+        try:
+            sock = socket.socket(family, kind, proto)
+        except OSError as error:
+            # DNS can return a family that this machine cannot open.
+            if error.errno not in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT):
+                raise
+            last_error = error
+            continue
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:

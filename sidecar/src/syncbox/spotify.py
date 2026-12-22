@@ -20,6 +20,7 @@ tests; the only outbound network calls in the whole sidecar are here.
 
 import base64
 import hashlib
+import http.client
 import json
 import logging
 import secrets as pysecrets
@@ -76,6 +77,10 @@ class SpotifyApiError(RuntimeError):
         self.status_code = status_code
         self.error_code = error_code
         super().__init__(message)
+
+
+class _TokenTransportError(RuntimeError):
+    """The authorization request failed while calling the transport."""
 
 
 class NotConnectedError(RuntimeError):
@@ -168,14 +173,15 @@ class SpotifyAuth:
         except SpotifyApiError as exc:
             self._authorization_result = "error"
             return {"ok": False, "error": f"token_exchange_failed_{exc.status_code}"}
-        except Exception as exc:
-            # Network/transport failure: the state is already consumed, so the
-            # attempt must end as a visible error, not a silent null result
-            # (the UI would report a timeout and a browser retry would hit
-            # state_mismatch).
-            log.warning("spotify token exchange failed: %r", exc)
+        except _TokenTransportError:
             self._authorization_result = "error"
             return {"ok": False, "error": "token_exchange_unreachable"}
+        except Exception as exc:
+            # The attempt was consumed. End polling even on a local failure,
+            # without exposing provider payloads or exception text.
+            self._authorization_result = "error"
+            log.warning("Spotify authorization failed (%s)", type(exc).__name__)
+            return {"ok": False, "error": "token_exchange_failed"}
         self._authorization_result = "ok"
         return {"ok": True}
 
@@ -238,12 +244,18 @@ class SpotifyAuth:
 
     def _token_request(self, **fields) -> None:
         fields["client_id"] = self._client_id()
-        status, _headers, body = self._transport(
-            TOKEN_URL,
-            data=urllib.parse.urlencode(fields).encode(),
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            method="POST",
-        )
+        try:
+            status, _headers, body = self._transport(
+                TOKEN_URL,
+                data=urllib.parse.urlencode(fields).encode(),
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                method="POST",
+            )
+        except (OSError, http.client.HTTPException) as exc:
+            # Preserve the existing refresh error contract for API callers.
+            if fields["grant_type"] != "authorization_code":
+                raise
+            raise _TokenTransportError() from exc
         if status >= 400:
             try:
                 error_code = json.loads(body).get("error")

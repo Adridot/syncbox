@@ -146,6 +146,25 @@ def test_callback_transport_failure_ends_attempt_as_error():
     assert auth.authorization_status() == {"pending": False, "result": "error"}
 
 
+@pytest.mark.parametrize("cause", ["invalid-response", "local-storage"])
+def test_callback_non_transport_failure_ends_without_network_diagnosis(cause, caplog):
+    response = (200, {}, b"{") if cause == "invalid-response" else token_response()
+    auth, _, store = make_auth(response)
+    if cause == "local-storage":
+        def unavailable(*args):
+            raise OSError("fixture disk full")
+
+        store.set = unavailable
+
+    auth.begin_authorization()
+    assert auth.handle_callback({"code": "c", "state": auth._state}) == {
+        "ok": False,
+        "error": "token_exchange_failed",
+    }
+    assert auth.authorization_status() == {"pending": False, "result": "error"}
+    assert "fixture disk full" not in caplog.text
+
+
 def test_authorization_state_expires_with_the_ui_poll_window():
     now = [100.0]
     auth, _, _ = make_auth(clock=lambda: now[0])
