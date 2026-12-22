@@ -36,6 +36,7 @@ import logging
 import re
 import threading
 import time
+import traceback
 import urllib.error
 import uuid as uuidlib
 from collections import deque
@@ -429,7 +430,7 @@ class LinkImportWorker:
                     link_imports._json(manifest)
                     error = None
                 except Exception as exc:  # noqa: BLE001 - resolve every claimed job to a terminal state
-                    manifest = None
+                    manifest, where = None, ""
                     if isinstance(exc, SpotifyApiError):
                         error = "provider_rate_limited" if exc.status_code == 429 else "spotify_collection_inaccessible"
                     elif isinstance(exc, NotConnectedError):
@@ -439,7 +440,16 @@ class LinkImportWorker:
                         error = "provider_unreachable"
                     else:
                         text = str(exc)
-                        error = text if isinstance(exc, ValueError) and re.fullmatch(r"[a-z_]{1,100}", text) else "provider_metadata_unavailable"
+                        coded = isinstance(exc, ValueError) and re.fullmatch(r"[a-z_]{1,100}", text)
+                        error = text if coded else "provider_metadata_unavailable"
+                        if not coded:
+                            where = "\n" + "".join(traceback.format_tb(exc.__traceback__))
+                    # neither the address nor a title: the log can be shared, and
+                    # the message of an exception can quote them
+                    log.warning(
+                        "Link import refused provider=%s type=%s error=%s (%s)%s",
+                        row["source_provider"], row["resource_type"], error, type(exc).__name__, where,
+                    )
                 with self.deps.lock:
                     if generation == self.deps.db_generation and not link_recovery.pending(self.deps.conn):
                         if row["source_provider"] == "spotify" and session != _spotify_session(self.deps):
@@ -787,6 +797,8 @@ def _event_track(track: dict, matches: dict) -> dict:
     entry = matches.get(str(track.get("content_id"))) if _show_version(track) else None
     return {
         **track,
+        # checked again on the way out: a database can come from an import
+        "cover_url": provider_http.artwork_url(track.get("cover_url")),
         "adopted": adopted,
         "duplicates_collection": duplicates,
         "duplicate_title": entry.get("title") if duplicates and entry else None,
@@ -1564,15 +1576,17 @@ def events_track_candidates(deps, request, body):
 
 def events_track_facts(deps, request, body):
     """What can be checked right now about one track, each fact on its own:
-    is its file there, did Rekordbox analyse it, does its entry still carry the
-    tag of the event. None = could not be checked, and is shown as such.
+    is its file there, is it still in Rekordbox, analysed there, and does its
+    entry carry the tag of the event. None = could not be checked, and is shown
+    as such.
 
     Asked for one track at a time, when its panel opens: the list itself must
     not need the whole collection."""
     event = _get_event(deps, request.path_params["event_id"])
     track = _get_event_track(deps, event, request.path_params["track_id"])
-    facts = {"file": None, "analysed": None, "tagged": None, "version": None}
-    if not track["content_id"] or track["status"] not in ("matched", "applied"):
+    facts = {"file": None, "entry": None, "analysed": None, "tagged": None, "version": None}
+    linked = track["content_id"] and events_service.settled_status(track) in ("matched", "applied")
+    if not linked:
         if track["staging_file_path"]:
             facts["file"] = staged_file_ok(track["staging_file_path"])
         return facts
@@ -1583,8 +1597,9 @@ def events_track_facts(deps, request, body):
         return facts
     entry = next((r for r in rows if str(r["content_id"]) == str(track["content_id"])), None)
     if entry is None:
-        return {**facts, "tagged": False}  # deleted in Rekordbox since
+        return {**facts, "entry": False}  # deleted in Rekordbox since
     return {
+        "entry": True,
         "file": _duplicate_file_available(entry, deps.storage_root),
         "analysed": _analysed(entry),
         "tagged": event["default_tag"] in entry["tags"],
@@ -1737,15 +1752,22 @@ def events_claim(deps, request, body):
         for track in events_service.list_event_tracks(deps.conn, event["id"])
         if track["id"] in ids
     ]
+    return {"claimed": _event_tracks(deps, claimed)}
+
+
+def events_unlisted(deps, request, body):
+    """The files of the event folder no track uses. A read, apart from claim:
+    it is asked after each action, and must neither match nor adopt."""
+    event = _get_event(deps, request.path_params["event_id"])
     try:
         collection = deps.cache().get(deps.storage_root)
-    except Exception:  # noqa: BLE001 - the matcher above already logged why
+    except Exception as exc:  # noqa: BLE001 - the answer is then the cautious one
+        log.warning("Collection unavailable for the event folder (%s)", type(exc).__name__)
         collection = None
     return {
-        "claimed": _event_tracks(deps, claimed),
         "unlisted": events_service.unlisted_files(
             deps.conn, event, deps.storage_root, collection
-        ),
+        )
     }
 
 
@@ -3545,6 +3567,7 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/events/{event_id:int}/refresh", events_refresh, ["POST"], owns_lock=True),
         r("/api/events/{event_id:int}/match", events_match, ["POST"]),
         r("/api/events/{event_id:int}/claim", events_claim, ["POST"]),
+        r("/api/events/{event_id:int}/unlisted", events_unlisted, ["GET"]),
         r("/api/events/{event_id:int}/apply", events_apply, ["POST"]),
         r("/api/events/{event_id:int}/reapply", events_reapply, ["POST"]),
         r(

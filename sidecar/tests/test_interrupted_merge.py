@@ -22,6 +22,33 @@ class _Interruption(BaseException):
     """Simulate a stop outside the normal application exception handlers."""
 
 
+@pytest.mark.parametrize("kind", ["library", "event", "duplicate"])
+def test_each_detail_of_a_link_counts_and_the_look_of_a_night_does_not(tmp_path, kind):
+    with closing(appdb.open_app_db(tmp_path / "app.db")) as conn:
+        conn.execute("INSERT INTO sources (id, spotify_playlist_id, name) VALUES (1, 'p', 'P')")
+        conn.execute("INSERT INTO library_tracks (id, source_id, spotify_track_id, content_id, status)"
+                     " VALUES (1, 1, 's', '7', 'matched')")
+        conn.execute("INSERT INTO events (id, name, slug, default_tag) VALUES (1, 'N', 'n', 'N')")
+        conn.execute("INSERT INTO event_tracks (id, event_id, title, content_id, status)"
+                     " VALUES (1, 1, 'T', '7', 'matched')")
+        plan = {"kind": kind, "links": [[1, "7"]], "event": 1, "losers": ["7"]}
+        state = lambda: link_recovery._local_state(conn, plan)  # noqa: E731
+        before = state()
+        assert any(before)
+        tables = {"library": ["library_tracks"], "event": ["event_tracks"],
+                  "duplicate": ["library_tracks", "event_tracks"]}[kind]
+        for table in tables:
+            for column in ("status", "content_id", "staging_file_path", "selected_local_path", "title",
+                           *(["chosen_content_id"] if table == "event_tracks" else ["tags"])):
+                conn.execute("SAVEPOINT one")
+                conn.execute(f"UPDATE {table} SET {column} = 'ready'")
+                assert state() != before, (table, column)
+                conn.execute("ROLLBACK TO one")
+        conn.execute("UPDATE event_tracks SET cover_url = 'https://i.scdn.co/a'")
+        conn.execute("UPDATE events SET pinned = 1, held_on = '2026-12-31'")
+        assert state() == before
+
+
 class _MergeSession(_CollectionSession):
     """Run pyrekordbox's real update sequence logic on a disposable SQLite file."""
 

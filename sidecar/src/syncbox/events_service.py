@@ -447,11 +447,34 @@ def match_event_tracks(conn, event, cache, storage_root) -> list[dict]:
     return out
 
 
+def settled_status(track) -> str:
+    """Leaving the playlist is a signal on top of a state, not a state: where
+    the track stood is still where it stands."""
+    if track["status"] == "removed_upstream":
+        return track["prior_status"] or "missing"
+    return track["status"]
+
+
+def _real_path(path, folders: dict) -> Path:
+    """``path`` with its links followed. ``folders`` remembers the parents: a
+    set sits in one or two folders, and each part of a path is one more read
+    on a slow drive."""
+    path = Path(path)
+    if path.parent not in folders:
+        folders[path.parent] = path.parent.resolve()
+    real = folders[path.parent] / path.name
+    return real.resolve() if real.is_symlink() else real
+
+
 def choose_match(conn, track, content_id: str | None) -> None:
     """The user settles which collection entry a track is, or that none of
     them is (None). Kept in chosen_content_id so the next automatic match,
-    which re-scores every unapplied row, does not undo the answer."""
-    if track["status"] not in REMATCHED_STATUSES:
+    which re-scores every unapplied row, does not undo the answer.
+
+    'None of them' can be taken back from 'ready' too: a track that has a file
+    of its own is claimed right after, and the answer must stay reversible."""
+    undone = track["status"] == "ready" and track["chosen_content_id"] == ""
+    if track["status"] not in REMATCHED_STATUSES and not undone:
         raise ValueError(f"track {track['id']} is {track['status']!r}: nothing to choose")
     conn.execute(
         "UPDATE event_tracks SET status = ?, content_id = ?, confidence = ?,"
@@ -490,10 +513,11 @@ def claim_staged_files(conn, event) -> list[dict]:
     # real path -> ISRC of the claiming track ('' = unshareable claim). Real: a
     # download is recorded with its links followed, a scan is not, and one file
     # under two names would be taken twice.
-    claims: dict[str, str] = {}
+    folders: dict = {}
+    claims: dict[Path, str] = {}
     for track in tracks:
         if track["staging_file_path"]:
-            claims.setdefault(str(Path(track["staging_file_path"]).resolve()), _isrc(track["isrc"]))
+            claims.setdefault(_real_path(track["staging_file_path"], folders), _isrc(track["isrc"]))
     files = sorted(relink.iter_audio_files([staging]))
     now = _now()
     claimed = []
@@ -529,7 +553,7 @@ def claim_staged_files(conn, event) -> list[dict]:
         for score, path in scored:
             if score <= 0:
                 break  # sorted desc: nothing scorable remains
-            real = str(Path(path).resolve())
+            real = _real_path(path, folders)
             holder = claims.get(real)
             if holder is not None and not (isrc and holder == isrc):
                 continue  # held by a different/empty-ISRC track: not shareable
@@ -574,15 +598,16 @@ def adopt_staged_files(conn, event) -> list[dict]:
         return []
     # An 'ignored' row keeps its staged path for exactly this reason: a file
     # the user rejected stays referenced, so it is never re-adopted.
+    folders: dict = {}
     referenced = {
-        Path(track["staging_file_path"]).resolve()
+        _real_path(track["staging_file_path"], folders)
         for track in list_event_tracks(conn, event["id"])
         if track["staging_file_path"]
     }
     now = _now()
     adopted = []
     for path in sorted(relink.iter_audio_files([staging])):
-        if path.resolve() in referenced:
+        if _real_path(path, folders) in referenced:
             continue
         meta = audio_metadata(path)  # {} on an unreadable file: name fallback
         title = meta.get("title")
@@ -610,33 +635,68 @@ def adopt_staged_files(conn, event) -> list[dict]:
     return adopted
 
 
-def unlisted_files(conn, event, storage_root, collection) -> list[str]:
-    """Audio files of the event folder that no track of the list uses: the
-    download of a track taken out, or replaced by another version. They stay
-    until the user cleans up, so they are named instead of forgotten.
+def _same_name(path) -> str:
+    """Macs write accents in two ways, and mostly ignore the case."""
+    return unicodedata.normalize("NFC", Path(path).name).casefold()
 
-    ``collection`` is the snapshot, or None when it cannot be read: a matched
-    track then keeps its own file, since nobody can tell which one it uses."""
+
+def _file_id(path):
+    """What tells one file from another, whatever the path to it, or None."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def unlisted_files(conn, event, storage_root, collection) -> list[str]:
+    """Audio files of the event folder that nothing uses: the download of a
+    track taken out, or replaced by another version. They stay until the user
+    cleans up, so they are named instead of forgotten.
+
+    The user may delete what is named here, so any doubt keeps a file out of
+    the answer. ``collection`` is the snapshot, or None when it cannot be read:
+    nothing is named then, since Rekordbox may play any of them."""
     staging = Path(event["staging_dir"]) if event["staging_dir"] else None
-    if staging is None or not staging.is_dir():
+    if collection is None or staging is None or not staging.is_dir():
         return []
+    files = {str(path): _file_id(path) for path in relink.iter_audio_files([staging])}
+    if not files:
+        return []
+    names = {_same_name(path) for path in files}
     tracks = [t for t in list_event_tracks(conn, event["id"]) if t["status"] != "removed"]
     linked = {str(t["content_id"]) for t in tracks if t["content_id"]}
-    entries = {
-        str(row["content_id"]): row["file_path"]
-        for row in collection or ()
-        if str(row["content_id"]) in linked and row.get("file_path")
-    }
-    used = set()
+    used, playable = set(), set()
+    # any entry, not only those of the list: a track can be out of the event
+    # while Rekordbox still plays its file
+    for row in collection:
+        content_id, path = str(row["content_id"]), row.get("file_path")
+        if path and (content_id in linked or _same_name(path) in names):
+            entry_file = _file_id(resolve_stored_path(path, storage_root))
+            if entry_file:
+                used.add(entry_file)
+                playable.add(content_id)
+    # an exact recording is shared in place between events and the library
+    others = conn.execute(
+        "SELECT staging_file_path, selected_local_path FROM event_tracks "
+        "WHERE event_id != ? AND status != 'removed' "
+        "UNION ALL SELECT staging_file_path, selected_local_path FROM library_tracks",
+        (event["id"],),
+    )
+    own = [path for row in others for path in row if path and _same_name(path) in names]
     for track in tracks:
-        entry = entries.get(str(track["content_id"]))
-        if entry:
-            used.add(resolve_stored_path(entry, storage_root))
-        # an adopted duplicate says itself, under its row, what becomes of it
-        if not entry or track["status"] != "matched" or track["origin"] == "adopted":
-            used.update(track[key] for key in ("staging_file_path", "selected_local_path") if track[key])
-    used = {Path(path).resolve() for path in used}
-    return sorted(str(p) for p in relink.iter_audio_files([staging]) if p.resolve() not in used)
+        status = settled_status(track)
+        # once linked, the track plays the file of its entry, applied or not,
+        # as long as that file is there. An adopted duplicate says itself, under
+        # its row, what becomes of its own, but only until it is applied.
+        plays_entry = str(track["content_id"]) in playable and (
+            status == "applied" or (status == "matched" and track["origin"] != "adopted")
+        )
+        if not plays_entry:
+            own += [track[key] for key in ("staging_file_path", "selected_local_path") if track[key]]
+    used.update(_file_id(path) for path in own)
+    # None: a file that went away meanwhile, or that cannot be told apart
+    return sorted(path for path, file in files.items() if file and file not in used)
 
 
 # --- apply (5.7 + 11.2 delta reapply) ----------------------------------------------

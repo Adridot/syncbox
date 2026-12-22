@@ -16,12 +16,14 @@ import NoticeBar, { type Notice } from '../components/NoticeBar.vue'
 import { describeError } from '../lib/errors'
 import { orderEvents } from '../lib/eventList'
 import { useRefreshOnReturn } from '../lib/refresh'
+import { useDownloadsStore } from '../stores/downloads'
 import { usePlaceStore } from '../stores/place'
 import { useStatusStore } from '../stores/status'
 
 const { t } = useI18n()
 const place = usePlaceStore()
 const status = useStatusStore()
+const downloads = useDownloadsStore()
 
 const events = ref<EventSummary[] | null>(null)
 const selectedId = ref<number | null>(null)
@@ -84,6 +86,7 @@ function onDeleted(n: number) {
   for (const { id } of deleting.value ?? []) place.forget(id)
   deleting.value = null
   picked.value = null
+  void downloads.resume() // theirs went with them
   notice.value = { tone: 'success', text: t('deleteEvents.done', n) }
   void load()
 }

@@ -79,7 +79,16 @@ const complain = (cause: unknown) => (notice.value = { tone: 'error', text: desc
 let settled = false
 async function load() {
   try {
+    const before = tracks.value ?? []
     tracks.value = (await api.get<{ tracks: EventTrack[] }>(root)).tracks
+    // the engine can give the number of a track that is gone to the next one:
+    // it must not inherit a failed download or a ticked version
+    const here = new Set(tracks.value.map((track) => track.id))
+    for (const { id: trackId } of before)
+      if (!here.has(trackId)) {
+        ticked.delete(trackId)
+        downloads.forget(downloadKey('event', trackId))
+      }
     loadError.value = ''
     // The leads can take seconds: the list must not move under the user once
     // they are there. Only a filter that sorts by them has to wait.
@@ -110,7 +119,7 @@ async function act(request: () => Promise<unknown>) {
   notice.value = null
   await request().catch(complain)
   await refresh()
-  await pickUpFiles() // the file it leaves behind is named
+  await lookUnlisted() // the file it leaves behind is named
 }
 
 /** Matching needs no button. It reads the collection with Rekordbox closed, so
@@ -126,6 +135,7 @@ async function rematch() {
   }
 }
 useRefreshOnReturn(async () => {
+  void downloads.resume()
   await load()
   await pickUpFiles()
   await rematch()
@@ -244,11 +254,13 @@ onBeforeUnmount(() => {
 })
 
 // --- the panel beside the list ----------------------------------------------
-const panel = ref<'track' | 'version' | 'events' | 'queue' | null>(null)
+const panel = ref<'track' | 'version' | 'events' | 'queue' | 'files' | null>(null)
 /** the panels that are not about one track */
-const apart = computed(() => panel.value === 'events' || panel.value === 'queue')
-/** the comparison left to look at the queue: closing it goes back there */
+const apart = computed(() => ['events', 'queue', 'files'].includes(panel.value ?? ''))
+/** the comparison left to look at the queue */
 const back = ref<number | null>(null)
+/** closing the queue goes back there, unless one moved to another track */
+const returning = computed(() => back.value !== null && back.value === activeId.value)
 /** versions ticked and not linked yet, by track. Gone with the event: a choice
     is never carried further than where it was made. */
 const ticked = new Map<number, string>()
@@ -289,7 +301,7 @@ function open(row: EventRow, keyboard = true) {
 }
 function closePanel() {
   const inside = document.activeElement?.closest('.side-panel')
-  if (panel.value === 'queue' && back.value !== null && back.value === activeId.value) {
+  if (panel.value === 'queue' && returning.value) {
     panel.value = 'version'
     return void focusPanel()
   }
@@ -387,8 +399,8 @@ const hiddenReady = computed(() => hiddenOf(ready.value))
 const inPanel = computed(() => {
   const action = next.value
   if (panel.value === 'queue')
-    return action?.kind === 'failed' || (back.value !== null && action?.rows[0].id === back.value)
-  if (!action || !panel.value || panel.value === 'events') return false
+    return action?.kind === 'failed' || (returning.value && action?.rows[0].id === back.value)
+  if (!action || !panel.value || apart.value) return false
   if (panel.value === 'track' && action.kind !== 'ready' && action.rows.length > 1) return false
   return action.rows.some((row) => row.id === activeId.value)
 })
@@ -414,24 +426,52 @@ function onApplied(n: number, skipped: number) {
   const text = n ? t('events.applied', { n, name: props.event.name }, n) : t('apply.noChanges')
   if (skipped) notice.value = { tone: 'info', text: `${text} ${t('apply.skipped', skipped)}` }
   else say(text)
-  void refresh()
+  void refresh().then(lookUnlisted)
 }
-/** Links were pasted: they are what one wants to see now. */
-async function onAdded(n: number) {
-  const known = new Set(tracks.value?.map((track) => track.id))
-  await refresh(t('events.linksAdded', n))
-  const added = rows.value.find((row) => !known.has(row.id))
-  if (!added || panel.value) return
-  showAll()
-  go(added)
+/** Links were pasted: the first of them is what one wants to see now. It came
+    in as the last of the list: those after it, or a playlist that asks which
+    tracks to take, would push it out of sight. It is brought back, unless the
+    user scrolled, searched or opened something since. */
+let arrived: { id: number; top: number } | null = null
+async function keepInSight() {
+  const scroller = body.value?.closest('.table-body')
+  if (!arrived || !scroller || panel.value) return
+  if (activeId.value !== arrived.id || scroller.scrollTop !== arrived.top) return void (arrived = null)
   await nextTick()
-  list.goTo(added.id)
+  if (!arrived) return
+  list.goTo(arrived.id)
+  arrived.top = scroller.scrollTop
+}
+watch(list.height, keepInSight)
+async function onAdded(n: number, first: boolean) {
+  const known = new Set(tracks.value?.map((track) => track.id))
+  if (first) arrived = null
+  // at once, not after the leads: they can take seconds, and the user goes on
+  const stop = watch(tracks, () => {
+    const added = rows.value.find((row) => !known.has(row.id))
+    if (!added) return
+    stop()
+    if (!first || panel.value) return
+    showAll()
+    go(added)
+    void nextTick(() => {
+      list.goTo(added.id)
+      arrived = { id: added.id, top: body.value?.closest('.table-body')?.scrollTop ?? 0 }
+    })
+  })
+  await refresh(t('events.linksAdded', n))
+  stop()
+  await keepInSight()
 }
 function onChosen(trackId: number) {
   ticked.delete(trackId)
   if (!stage.value) return
   if (panel.value === 'version' && activeId.value === trackId) closePanel()
-  void refresh().then(pickUpFiles)
+  void refresh().then(() => {
+    const track = tracks.value?.find((one) => one.id === trackId)
+    // none of the versions: a file of its own in the folder can serve instead
+    return track?.status === 'missing' ? pickUpFiles() : lookUnlisted()
+  })
 }
 function remove({ track }: EventRow) {
   // once written to Rekordbox, taking it out is planned and confirmed first
@@ -440,7 +480,7 @@ function remove({ track }: EventRow) {
 }
 function onRemoved(n: number) {
   removing.value = null
-  void refresh(t('events.removed', n))
+  void refresh(t('events.removed', n)).then(lookUnlisted)
 }
 function decide(row: EventRow, verb: 'keep' | 'restore') {
   closePanel()
@@ -457,7 +497,11 @@ async function refreshPlaylist() {
     )
   })
 }
-const pin = () => act(() => api.patch(root, { pinned: !props.event.pinned }))
+async function pin() {
+  notice.value = null
+  await api.patch(root, { pinned: !props.event.pinned }).catch(complain)
+  emit('changed')
+}
 
 // Files bought elsewhere are dropped in the folder of the event. They are
 // picked up when the event opens and when the window comes back, however the
@@ -467,18 +511,27 @@ async function openFolder() {
 }
 /** files of the folder that no track uses any more: kept, and never hidden */
 const unlisted = ref<string[]>([])
-async function pickUpFiles() {
-  if (!props.event.staging_dir || status.recoveryPending) return
+/** Reads only, unlike `pickUpFiles`: cheap enough to follow each action. */
+async function lookUnlisted() {
+  if (!props.event.staging_dir) return
   try {
-    const { claimed, unlisted: files = [] } = await api.post<{
-      claimed: EventTrack[]
-      unlisted?: string[]
-    }>(`${root}/claim`)
+    const { unlisted: files = [] } = await api.get<{ unlisted?: string[] }>(`${root}/unlisted`)
     unlisted.value = files
-    if (claimed.length) await refresh(t('events.filesAdded', claimed.length))
-  } catch (cause) {
-    complain(cause)
+    if (!files.length && panel.value === 'files') closePanel()
+  } catch {
+    /* what is known stays on screen, and is asked again on return */
   }
+}
+async function pickUpFiles() {
+  if (props.event.staging_dir && !status.recoveryPending) {
+    try {
+      const { claimed } = await api.post<{ claimed: EventTrack[] }>(`${root}/claim`)
+      if (claimed.length) await refresh(t('events.filesAdded', claimed.length))
+    } catch (cause) {
+      complain(cause)
+    }
+  }
+  await lookUnlisted()
 }
 function listen() {
   window.addEventListener('focus', pickUpFiles)
@@ -572,7 +625,12 @@ onBeforeUnmount(unlisten)
         <button v-if="filter !== 'all'" class="filter" @click="filter = 'all'">
           <Icon name="close" />{{ t('work.all') }}
         </button>
-        <button v-if="unlisted.length" class="filter dim" :title="unlisted.map(fileName).join('\n')" @click="openFolder">
+        <button
+          v-if="unlisted.length"
+          class="filter dim"
+          :aria-expanded="panel === 'files'"
+          @click="((panel = 'files'), focusPanel())"
+        >
           <Icon name="alert" />{{ t('events.unlisted', unlisted.length) }}
         </button>
         <template v-if="filter === 'left'">
@@ -721,11 +779,20 @@ onBeforeUnmount(unlisten)
     <SidePanel v-if="panel === 'events'" :title="t('events.mine')" @close="closePanel">
       <EventList :events="events" :selected-id="event.id" @select="chooseEvent" />
     </SidePanel>
+    <SidePanel v-else-if="panel === 'files'" :title="t('events.unlistedTitle')" @close="closePanel">
+      <p class="dim">{{ t('events.unlistedBody') }}</p>
+      <ul class="files">
+        <li v-for="path in unlisted" :key="path">{{ fileName(path) }}</li>
+      </ul>
+      <template #foot>
+        <button class="btn-secondary" @click="openFolder">{{ t('events.openFolder') }}</button>
+      </template>
+    </SidePanel>
     <QueuePanel
       v-else-if="panel === 'queue'"
       :event-id="event.id"
       :rows="queued"
-      :back="back !== null && back === activeId"
+      :back="returning"
       @close="closePanel"
       @open="open"
       @retry="download"
@@ -908,6 +975,15 @@ h1 {
 }
 .artist-under {
   display: none;
+}
+.files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.files li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
 }
 .row-note {
   grid-column: 2 / -1;

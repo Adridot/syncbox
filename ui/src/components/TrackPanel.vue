@@ -57,21 +57,32 @@ watch(
   { immediate: true },
 )
 const said = (fact?: boolean | null) => fact ?? 'unknown'
-const waiting = computed(() => ['get', 'failed', 'find', 'busy', 'choose'].includes(props.row.work))
+/** a file has to be found or downloaded for it */
+const toFind = computed(() => ['get', 'failed', 'find', 'busy'].includes(props.row.work))
+const noFile = computed(() => toFind.value || props.row.work === 'choose')
+/** '' = marked as missing: the way back, until it is written to Rekordbox */
+const canChoose = computed(
+  () =>
+    props.row.track.status === 'matched' ||
+    (props.row.track.chosen_content_id === '' && (noFile.value || props.row.work === 'ready')),
+)
 const source = computed(() => {
-  const { source_provider, spotify_track_id, adopted } = props.row.track
+  const { source_provider, spotify_track_id, adopted, origin } = props.row.track
   if (source_provider && source_provider !== 'spotify')
     return t('trackPanel.exact', {
       site: { deezer: 'Deezer', youtube: 'YouTube', soundcloud: 'SoundCloud' }[source_provider],
     })
-  return spotify_track_id ? 'Spotify' : t(adopted ? 'trackPanel.dropped' : 'trackPanel.byHand')
+  if (spotify_track_id) return 'Spotify'
+  if (adopted) return t('trackPanel.dropped')
+  // disconnecting Spotify leaves the track without its address
+  return t(origin === 'playlist' ? 'trackPanel.playlist' : 'trackPanel.unknown')
 })
 const version = computed(() => props.row.track.matched_version ?? facts.value?.version)
 /** Something the settings solve, not the track. */
 const setup = computed(() => {
   const { available, reason } = props.lead.acquisition ?? {}
   if (available || !reason || reason === 'missing_isrc') return ''
-  return explain(reason) ?? t('trackPanel.deezerOff')
+  return reason === 'disabled' ? t('trackPanel.deezerOff') : (explain(reason) ?? reason)
 })
 </script>
 
@@ -97,8 +108,12 @@ const setup = computed(() => {
       <dd>{{ source }}</dd>
       <!-- each on its own: one never stands for another -->
       <dt>{{ t('trackPanel.file') }}</dt>
-      <dd>{{ t(waiting ? 'trackPanel.notHere' : `trackPanel.files.${said(facts?.file)}`) }}</dd>
-      <template v-if="row.track.content_id && !waiting">
+      <dd>{{ t(noFile ? 'trackPanel.notHere' : `trackPanel.files.${said(facts?.file)}`) }}</dd>
+      <template v-if="facts?.entry === false">
+        <dt>Rekordbox</dt>
+        <dd class="cue">{{ t('trackPanel.gone') }}</dd>
+      </template>
+      <template v-else-if="row.track.content_id && !noFile">
         <dt>{{ t('version.associated') }}</dt>
         <dd v-if="version">
           {{ version.title || t('track.untitled') }}
@@ -108,7 +123,7 @@ const setup = computed(() => {
         <dt>{{ t('trackPanel.analysis') }}</dt>
         <dd>{{ t(`analysis.${said(facts?.analysed)}`) }}</dd>
       </template>
-      <template v-if="row.work === 'applied'">
+      <template v-if="row.work === 'applied' && facts?.entry !== false">
         <dt>Rekordbox</dt>
         <dd>{{ t(`trackPanel.applied.${said(facts?.tagged)}`) }}</dd>
       </template>
@@ -125,14 +140,13 @@ const setup = computed(() => {
       </dd>
     </dl>
     <p v-if="note" class="note">{{ note }}</p>
-    <p v-if="setup && waiting && row.work !== 'choose'" class="note">
+    <p v-if="setup && toFind" class="note">
       {{ setup }} <router-link class="link" to="/settings/accounts">{{ t('addTracks.settings') }}</router-link>
     </p>
-    <div v-if="['get', 'failed', 'find', 'busy'].includes(row.work)" class="find">
+    <div v-if="toFind" class="find">
       <FindActions :entry="lead" accent @changed="emit('changed')" />
     </div>
-    <!-- '' = marked as missing: the way back -->
-    <button v-if="row.track.status === 'matched' || (waiting && row.track.chosen_content_id === '')" class="btn-secondary" @click="emit('version')">
+    <button v-if="canChoose" class="btn-secondary" @click="emit('version')">
       {{ t('events.otherVersion') }}
     </button>
     <div v-if="row.work !== 'ignored'" class="rest">

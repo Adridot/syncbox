@@ -12,6 +12,8 @@ test('a paste is cut into its links, in order, and none of them is lost', () => 
   expect(linksIn(`${a} https:/deezer.com/track deezer/track/3`)).toEqual([
     a, 'https:/deezer.com/track', 'deezer/track/3',
   ])
+  // the words of a set list are not links
+  expect(linksIn(`[22/12/2026 AC/DC ${a}`)).toEqual([a])
   expect(linksIn(' Riviera Lumen ')).toEqual(['Riviera Lumen'])
   expect(linksIn('  ')).toEqual([])
 })

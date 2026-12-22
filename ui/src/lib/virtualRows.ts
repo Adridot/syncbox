@@ -9,7 +9,7 @@ import {
   observeElementRect,
   useVirtualizer,
 } from '@tanstack/vue-virtual'
-import { type ComponentPublicInstance, type Ref, computed, inject, onActivated, onDeactivated } from 'vue'
+import { type ComponentPublicInstance, type Ref, computed, inject, onActivated, onDeactivated, ref } from 'vue'
 import { matchedRouteKey, onBeforeRouteLeave } from 'vue-router'
 
 /** The height of a one-line row, `--row` in tokens.css. */
@@ -51,6 +51,8 @@ export function useVirtualRows<T extends { id: number | string }>(
       return row < shown[0] ? [row, ...shown] : [...shown, row]
     }
   })
+  /** how much of the list shows: what is around it can grow and take room */
+  const height = ref(0)
   const virtualizer = useVirtualizer(
     computed(() => ({
       count: rows().length,
@@ -69,6 +71,7 @@ export function useVirtualRows<T extends { id: number | string }>(
       observeElementRect: (instance: Virtualizer<HTMLElement, Element>, cb: (rect: Rect) => void) =>
         observeElementRect(instance, (rect) => {
           if (rect.height > 0) cb(rect)
+          height.value = rect.height
         }),
     })),
   )
@@ -107,5 +110,5 @@ export function useVirtualRows<T extends { id: number | string }>(
 
   const rowStyle = (item: { start: number }) => ({ transform: `translateY(${item.start}px)` })
 
-  return { rowItems, totalSize, measure, rowStyle, place, goTo }
+  return { rowItems, totalSize, measure, rowStyle, place, goTo, height }
 }

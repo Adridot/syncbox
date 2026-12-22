@@ -83,8 +83,10 @@ to open a track and Escape to close the panel. In a narrow window the arrow
 beside the event name opens the event list.
 
 Paste one or several links to tracks, albums or playlists in the link field.
-Tracks enter the event in the order of their links. A link Syncbox cannot use
-stays under the field, even after you leave the event: correct it and try again.
+Single tracks enter the event at once, in the order of their links. An album or
+a playlist first shows its tracks: choose them, then press **Add … tracks**. A
+link Syncbox cannot use stays under the field, even after you leave the event:
+correct it and try again. What you confirm or correct later goes to the end.
 
 **Downloads**, beside the event name, shows what waits, runs, worked or failed
 for this event, then the downloads of your other lists. Trying again takes the
@@ -94,7 +96,8 @@ versions meanwhile: a version you ticked is still ticked when you come back.
 The panel of a track tells its source, its file, its audio analysis and its tag
 in Rekordbox apart. **Unknown** or **Not checked** means Syncbox could not
 verify it. If a file in the event folder is not used by any track, the event
-says so. Syncbox leaves it there until you clean up.
+says so: open that notice to see the names and the folder, and take out what you
+do not want. Otherwise the files stay there until you delete the event.
 
 Open a missing
 track to buy it on Beatport or Bandcamp, use a file you have or download it

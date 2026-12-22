@@ -3,6 +3,7 @@
 import errno
 import http.client
 import ipaddress
+import re
 import socket
 import ssl
 import time
@@ -61,7 +62,10 @@ def artwork_url(value):
             and parsed.scheme == "https"
             and parsed.port in (None, 443)
             and not parsed.username
-            and (parsed.hostname or "").endswith(ARTWORK_HOSTS)
+            # nothing but a plain name: a browser reads "evil.example\\.scdn.co"
+            # as the host evil.example
+            and re.fullmatch(r"[a-z0-9.-]+", parsed.hostname or "")
+            and parsed.hostname.endswith(ARTWORK_HOSTS)
         ):
             return value
     except (AttributeError, TypeError, ValueError):

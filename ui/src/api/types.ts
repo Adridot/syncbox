@@ -260,6 +260,8 @@ export interface MatchCandidate {
 /** What was checked just now about one track; null = could not be. */
 export interface TrackFacts {
   file: boolean | null
+  /** false = it was linked to an entry that Rekordbox no longer has */
+  entry: boolean | null
   analysed: boolean | null
   /** its entry carries the tag of the event */
   tagged: boolean | null

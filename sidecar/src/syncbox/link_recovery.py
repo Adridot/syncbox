@@ -54,14 +54,33 @@ def _rows(execute, query, ids):
     return result
 
 
+# Named one by one: with "*", a column added by an update would change the
+# digest of an operation interrupted before it, and block its recovery for good.
+_TRACK = (
+    "t.id, t.spotify_track_id, t.title, t.artist, t.duration_ms, t.isrc, t.status, "
+    "t.content_id, t.confidence, t.staging_file_path, t.prior_status, t.updated_at, "
+    "t.selected_local_path, t.selected_local_sha256"
+)
+_LIBRARY_TRACK = f"{_TRACK}, t.source_id, t.match_method, t.tags"
+_EVENT_TRACK = (
+    f"{_TRACK}, t.event_id, t.added_after_apply, t.origin, t.source_provider, "
+    "t.source_item_id, t.source_url, t.source_import_id, t.source_position, "
+    "t.chosen_content_id"
+)
+_EVENT = (
+    "id, name, slug, default_tag, spotify_playlist_id, staging_dir, status, "
+    "applied_at, created_at, delete_phase"
+)
+
+
 def _local_state(conn, plan):
     """Bind the plan to the original owners and row values, including choices."""
     library = (
-        "SELECT t.*, s.spotify_playlist_id, s.created_at FROM library_tracks t "
+        f"SELECT {_LIBRARY_TRACK}, s.spotify_playlist_id, s.created_at FROM library_tracks t "
         "JOIN sources s ON s.id=t.source_id "
     )
     events = (
-        "SELECT t.*, e.slug, e.created_at FROM event_tracks t "
+        f"SELECT {_EVENT_TRACK}, e.slug, e.created_at FROM event_tracks t "
         "JOIN events e ON e.id=t.event_id "
     )
     if plan["kind"] == "duplicate":
@@ -84,11 +103,14 @@ def _local_state(conn, plan):
         raise ValueError("unknown link operation")
     return [
         _rows(
-            conn.execute, "SELECT * FROM events WHERE id IN ({ids})", [plan["event"]]
+            conn.execute,
+            f"SELECT {_EVENT} FROM events WHERE id IN ({{ids}})",
+            [plan["event"]],
         ),
         _rows(
             conn.execute,
-            "SELECT * FROM event_tracks WHERE event_id IN ({ids}) ORDER BY id",
+            f"SELECT {_EVENT_TRACK} FROM event_tracks t "
+            "WHERE t.event_id IN ({ids}) ORDER BY t.id",
             [plan["event"]],
         ),
     ]

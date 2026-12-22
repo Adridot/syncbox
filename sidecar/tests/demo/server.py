@@ -7,8 +7,8 @@ temporary folder of their own, the collection is the short list of nights.json
 and the "Rekordbox database" is a text file: nothing here can reach a real
 Rekordbox, Spotify or the settings of an installed Syncbox.
 
-Links and downloads are played by this file, without any network: paste the
-addresses of LINKS. A download takes a few seconds and writes a silent file;
+Links, downloads and the Deezer search are played by this file, without any
+network: paste the addresses of LINKS. A download takes a few seconds and writes a silent file;
 Ondes fails the first time. --no-downloads leaves the add-on out.
 """
 
@@ -55,6 +55,17 @@ def resolve_link(url, **_):
             for item, title, artist, seconds in LINKS[source["url"]]
         ],
     }
+
+
+def search(query, limit=15):
+    """The Deezer catalogue, as far as LINKS goes."""
+    words = query.casefold().split()
+    return [
+        {"id": int(item), "title": title, "artist": artist, "album": "Demo", "duration": seconds,
+         "preview_url": None, "cover_url": None}
+        for item, title, artist, seconds in LINKS["https://www.deezer.com/album/100"]
+        if any(word in f"{title} {artist}".casefold() for word in words)
+    ][:limit]
 
 
 class Downloads:
@@ -140,6 +151,7 @@ if __name__ == "__main__":
             shutil.rmtree(HOME, ignore_errors=True)
         print(f"Demo nights in {HOME}, on http://{server.HOST}:{server.PORT}")
         downloads = "--no-downloads" not in sys.argv
+        acquisition.deezer_search = search
         if downloads:
             acquisition.component_status = lambda data_dir: {
                 "installed": True, "capabilities": ["exact_deezer_item"],

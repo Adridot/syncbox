@@ -425,6 +425,17 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
   - The manual version shortlist keeps the linked recording and local files
     with the same normalized title and artist in view, even for long edits.
     This display ranking has no effect on automatic matching.
+  - A track shows its source, file, collection entry, analysis and event tag
+    apart (`GET …/tracks/{id}/facts`). `null` means not checked, never "no".
+  - The downloads panel starts nothing by itself. Trying again takes only the
+    failed tracks. Links not added yet are local to the Mac: an identifier for
+    those the engine has, the address for the others.
+  - The files of the event folder that nothing uses are named
+    (`GET …/unlisted`, a read) and never deleted before the event is. A file
+    that a collection entry, another event or the library plays is not named,
+    and none is while the collection cannot be read.
+  - Covers come only from the image hosts of Spotify and Deezer. Disconnecting
+    Spotify clears its cover addresses and its links kept by the interface.
   - The event review covers every matched or ready row, including those
     hidden by search or filters. The UI sends the event name, tag, creation
     time and the ordered row IDs, states, content IDs and staging paths in

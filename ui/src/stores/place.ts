@@ -5,14 +5,11 @@ import { defineStore } from 'pinia'
 
 import type { EventSummary, EventTrack } from '../api/types'
 import type { WorkFilter } from '../lib/eventWork'
+import { fromSpotify } from '../lib/links'
 
-/** A pasted link, until its tracks are in the event. `import` = the number the
-    engine gave it; without one, only this copy exists. */
-export interface PendingLink {
-  url: string
-  token: string
-  import?: string
-}
+/** A pasted link, until its tracks are in the event: the identifier the engine
+    gave it, or, as long as it has none, the only copy of its address. */
+export type PendingLink = { importId: string } | { url: string; token: string }
 interface Remembered {
   /** the engine may give the number of a deleted event to a new one */
   created_at: string
@@ -44,7 +41,12 @@ function read(): Saved {
 }
 
 export const usePlaceStore = defineStore('place', {
-  state: () => ({ ...read(), views: {} as Record<number, View> }),
+  state: () => ({
+    ...read(),
+    views: {} as Record<number, View>,
+    /** ticks when Spotify is disconnected: what is on screen forgets it too */
+    spotifyLeft: 0,
+  }),
   actions: {
     save() {
       try {
@@ -83,6 +85,16 @@ export const usePlaceStore = defineStore('place', {
       const event = this.events[eventId]
       if (!event) return
       event.links = links
+      this.save()
+    },
+    /** Disconnecting Spotify removes its addresses from here as well. */
+    forgetSpotify() {
+      for (const event of Object.values(this.events)) {
+        event.links = event.links?.filter((link) => !('url' in link && fromSpotify(link.url)))
+        // found again by its title, as the engine does not know it either
+        if (event.track?.source && fromSpotify(event.track.source)) event.track.source = null
+      }
+      this.spotifyLeft += 1
       this.save()
     },
     stay(eventId: number, track: EventTrack | null) {

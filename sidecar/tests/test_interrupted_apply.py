@@ -166,6 +166,10 @@ def test_recover_interrupted_apply(tmp_path, monkeypatch, kind, stop, encrypted)
         plan = json.loads(payload)["record"]["plan"]
         assert plan["kind"] == kind and plan["links"] == [[1, "1"]]
         _check_local(conn, kind, published=False)
+        # Syncbox is updated before it is opened again: a new column says
+        # nothing about the interrupted operation.
+        for table in ("events", "event_tracks", "library_tracks"):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN added_later TEXT")
     expected = "repaired" if committed else "uncommitted"
     for outcome in (expected, "clean"):
         # A fresh connection must observe the previous recovery's durable result.

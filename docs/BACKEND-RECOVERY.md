@@ -55,8 +55,8 @@ both databases and can undo later edits. Leave the journal intact.
 
 Run the offline sidecar suite, UI tests, type check and locked shell build
 check. Use the [private fixture guide](../sidecar/tests/testdata/README.md)
-for full lifecycle tests. Check migration from schemas 12, 14 and 15 to 16 and
-a second upgrade after restoring and editing the old copy. Compare ordered
+for full lifecycle tests. Check migration from schemas 12 and 14 to 17 to the
+latest one, and a second upgrade after restoring and editing the old copy. Compare ordered
 playlist positions, cues, tags, selected recordings and retained audio after
 both success and interruption. Keep private fixtures outside public CI.
 

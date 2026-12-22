@@ -28,7 +28,8 @@ function onEscape(event: KeyboardEvent) {
         <Icon name="close" />
       </button>
     </header>
-    <div class="content"><slot /></div>
+    <!-- table-body: a long list inside only draws the rows in view -->
+    <div class="content table-body"><slot /></div>
     <footer v-if="$slots.foot"><slot name="foot" /></footer>
   </aside>
 </template>

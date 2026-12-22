@@ -57,6 +57,109 @@ test('opening the app shows the last results and follows what still runs', async
   expect(downloads.finished).toBe(1) // what tells the open list to reload
 })
 
+test('what the engine no longer tells goes, and what it tells late changes nothing', async () => {
+  let recent = [job(2, 'failed', { error: 'boom' }), job(1, 'downloaded')]
+  stubEngine({ 'GET /api/acquisition/jobs': () => ({ active: [], recent }) })
+  const downloads = useDownloadsStore()
+  await downloads.resume()
+  downloads.states['event:7'] = { phase: 'failed', error: 'never sent' }
+
+  // its event was deleted, and its number went to a new track
+  recent = [job(1, 'running')]
+  await downloads.resume()
+  expect(Object.keys(downloads.states)).toEqual(['event:1', 'event:7'])
+  expect(downloads.states['event:1'].phase).toBe('downloaded') // an answer from before its end
+  expect(Object.keys(downloads.jobs)).toEqual(['event:1'])
+})
+
+test('a new attempt hides the old one, whatever the order they are told in', async () => {
+  const again = job(5, 'downloaded', { event_track_id: 2 })
+  stubEngine({ 'GET /api/acquisition/jobs': { active: [], recent: [again, job(2, 'failed')] } })
+  const downloads = useDownloadsStore()
+  await downloads.resume()
+  expect(downloads.jobs['event:2'].id).toBe(5)
+  expect(downloads.states['event:2'].phase).toBe('downloaded')
+})
+
+test('a download found on return is followed to its end, and once', async () => {
+  vi.useFakeTimers()
+  let done = false
+  stubEngine({
+    'GET /api/acquisition/jobs': () => ({
+      active: done ? [] : [job(3, 'running')],
+      recent: done ? [job(3, 'downloaded')] : [],
+    }),
+  })
+  const downloads = useDownloadsStore()
+  const both = Promise.all([downloads.resume().then(() => {}), vi.advanceTimersByTimeAsync(0).then(downloads.resume)])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(downloads.total).toBe(1)
+  done = true
+  await vi.advanceTimersByTimeAsync(POLL_MS)
+  await both
+  expect(downloads.states['event:3'].phase).toBe('downloaded')
+  expect(downloads.finished).toBe(1)
+  expect(downloads.running).toBe(false)
+})
+
+test('the same job started again is not a late answer', async () => {
+  vi.useFakeTimers()
+  let told = job(4, 'relink_blocked', { updated_at: '2026-12-22 10:00:00' })
+  stubEngine({
+    'GET /api/acquisition/jobs': () =>
+      told.status === 'running' ? { active: [told], recent: [] } : { active: [], recent: [told] },
+  })
+  const downloads = useDownloadsStore()
+  await downloads.resume()
+  told = job(4, 'running', { updated_at: '2026-12-22 10:05:00' })
+  const again = downloads.resume()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(downloads.states['event:4'].phase).toBe('running')
+  expect(downloads.jobs['event:4'].status).toBe('running')
+  told = job(4, 'downloaded', { updated_at: '2026-12-22 10:06:00' })
+  await vi.advanceTimersByTimeAsync(POLL_MS)
+  await again
+  expect(downloads.states['event:4'].phase).toBe('downloaded')
+})
+
+test('a job seen in the queue before the answer to its request counts once', async () => {
+  vi.useFakeTimers()
+  let answer = () => {}
+  let done = false
+  stubEngine({
+    [BATCH]: async () => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return { jobs: [job(1, 'queued')] }
+    },
+    'GET /api/acquisition/jobs': () =>
+      done ? { active: [], recent: [job(1, 'downloaded')] } : { active: [job(1, 'running')], recent: [] },
+  })
+  const downloads = useDownloadsStore()
+  const run = downloads.run([{ scope: 'event', row_id: 1 }])
+  await vi.advanceTimersByTimeAsync(0)
+  const resumed = downloads.resume()
+  await vi.advanceTimersByTimeAsync(0)
+  answer()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(downloads.total).toBe(1)
+  done = true
+  await vi.advanceTimersByTimeAsync(POLL_MS * 2)
+  await resumed
+  expect(await run).toEqual({ ok: 1, failed: 0 })
+  expect([downloads.finished, downloads.done, downloads.total]).toEqual([1, 0, 0])
+})
+
+test('a job too old to be told is not running for ever', async () => {
+  const recent = Array.from({ length: 200 }, (_, i) => job(500 - i, 'downloaded'))
+  stubEngine({ 'GET /api/acquisition/jobs': { active: [], recent } })
+  const downloads = useDownloadsStore()
+  downloads.record(job(3, 'running') as Parameters<typeof downloads.record>[0])
+  downloads.record(job(2, 'failed') as Parameters<typeof downloads.record>[0])
+  await downloads.look()
+  expect(downloads.states['event:3']).toBeUndefined()
+  expect(downloads.states['event:2'].phase).toBe('failed') // that one is over: still true
+})
+
 test('forty downloads are followed with one request at a time, not forty', async () => {
   vi.useFakeTimers()
   const ids = Array.from({ length: 40 }, (_, i) => i + 1)

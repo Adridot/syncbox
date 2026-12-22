@@ -439,6 +439,7 @@ def test_resolve_track_meta_uses_bounded_individual_requests():
             assert path.startswith("/tracks/") and "?" not in path
             i = path.rsplit("/", 1)[1]
             return {"id": i, "name": f"T {i}", "artists": [{"name": "A"}, {"name": "B"}],
+                    "album": {"images": [{"url": "https://i.scdn.co/image/small"}]},
                     "duration_ms": 111_000, "external_ids": {"barcode": "0000", "isrc": f"ISRC{i}"}}
 
     ids = [f"id{n}" for n in range(120)]
@@ -450,7 +451,7 @@ def test_resolve_track_meta_uses_bounded_individual_requests():
         "artist": "A, B",
         "duration_ms": 111_000,
         "isrc": "ISRCid0",
-        "cover_url": None,
+        "cover_url": "https://i.scdn.co/image/small",
     }
 
 

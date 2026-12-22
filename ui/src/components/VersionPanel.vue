@@ -33,6 +33,8 @@ const { candidates, otherRequests, selected, busy, error, choose, load } = useVe
   () => props.onLinked(track.id),
 )
 watch(selected, (contentId) => emit('tick', contentId))
+/** the one to find again on return: its group must not come back folded */
+const kept = props.ticked
 const locked = computed(() => busy.value || status.recoveryPending)
 // Always show the namesakes and the linked file. A low, nonzero score alone
 // used to expand a full page of unrelated tracks on large collections.
@@ -71,7 +73,12 @@ const picked = computed(() => candidates.value?.find((one) => one.content_id ===
     <p v-else-if="candidates && !candidates.length">{{ t('version.none') }}</p>
     <div v-else-if="candidates" class="choices" role="radiogroup" :aria-label="t('version.panel')">
       <template v-for="(list, index) in [near, far]" :key="index">
-        <component :is="index && near.length ? 'details' : 'div'" v-if="list.length" class="choices">
+        <component
+          :is="index && near.length ? 'details' : 'div'"
+          v-if="list.length"
+          class="choices"
+          :open="list.some((one) => one.content_id === kept) || undefined"
+        >
           <summary v-if="index && near.length">{{ t('version.others', list.length) }}</summary>
           <label v-for="one in list" :key="one.content_id" class="choice">
             <input v-model="selected" type="radio" name="version" :value="one.content_id" :disabled="busy" />

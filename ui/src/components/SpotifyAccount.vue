@@ -8,6 +8,7 @@ import { api } from '../api/client'
 import { describeError } from '../lib/errors'
 import { useSpotifyConnect } from '../lib/useSpotifyConnect'
 import { openExternal } from '../shell'
+import { usePlaceStore } from '../stores/place'
 import { useSettingsStore } from '../stores/settings'
 import { useStatusStore } from '../stores/status'
 import ModalShell from './ModalShell.vue'
@@ -43,6 +44,7 @@ async function disconnect() {
   error.value = null
   try {
     await api.delete('/api/spotify/session')
+    usePlaceStore().forgetSpotify()
     await status.refresh()
   } catch (cause) {
     error.value = describeError(cause)

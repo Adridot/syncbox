@@ -39,9 +39,15 @@ recovery and integrity. Explicit local-file selection records a path and hash.
 Disabling a component leaves these local operational records intact. Deleting
 an event removes its preview snapshots; normal event file-ownership rules apply.
 
+A link that the engine did not accept, including one to a private playlist, is
+kept as you pasted it in the interface's own storage on this Mac, so that you can
+correct it later. It stays there until you add it, remove it or delete the event.
+Disconnecting Spotify removes its links. Exports do not contain them. Pasted text
+without any link is not written down.
+
 ## Artwork
 
-For event tracks that come from Spotify or Deezer, Syncbox stores the address of the cover given with the track, not the image. The interface loads it directly from the image servers of Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address, as for any image. No other address is accepted. Disconnecting Spotify removes the Spotify addresses.
+For event tracks that come from Spotify or Deezer, Syncbox stores the address of the cover given with the track, not the image. The interface loads it directly from the image servers of Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address, as for any image. No other address is accepted, neither when it is stored nor when it is displayed. Disconnecting Spotify removes the Spotify addresses.
 
 ## Disconnect and deletion
 
@@ -53,7 +59,7 @@ You can also revoke Syncbox from the Spotify account applications page. Revocati
 
 ## Log
 
-Syncbox writes a log on your Mac (`~/Library/Application Support/Syncbox/logs`), four files of 1 MB at most. It records the actions that change something and the slow ones: time, kind of action, result and duration, never a title, a name or a credential. An unexpected error also leaves its technical details, which can quote the name of a file. The log is never sent anywhere: read it before you attach it to a report.
+Syncbox writes a log on your Mac (`~/Library/Application Support/Syncbox/logs`), four files of 1 MB at most. It records the actions that change something and the slow ones: time, kind of action, result and duration, never a title, a name or a credential. An unexpected error also leaves its technical details, which can quote the name of a file. A link that could not be read leaves its site, its type and the reason, never its address. The log is never sent anywhere: read it before you attach it to a report.
 
 ## Network access
 

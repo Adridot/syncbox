@@ -176,7 +176,8 @@ export const fr: typeof en = {
     source: 'Source',
     exact: 'Lien exact, {site}',
     dropped: 'Fichier déposé dans le dossier',
-    byHand: 'Ajouté à la main',
+    playlist: 'Venu d’une playlist',
+    gone: 'N’est plus dans Rekordbox',
     notHere: 'Pas encore là',
     files: { true: 'Présent', false: 'Introuvable', unknown: 'Non vérifié' },
     analysis: 'Analyse audio',
@@ -213,6 +214,10 @@ export const fr: typeof en = {
       '{n} titre est dans Rekordbox, dans la playlist « {name} ». | {n} titres sont dans Rekordbox, dans la playlist « {name} ».',
     linksAdded: '{n} titre ajouté. | {n} titres ajoutés.',
     unlisted: '{n} fichier hors liste | {n} fichiers hors liste',
+    unlistedTitle: 'Fichiers hors liste',
+    unlistedBody:
+      'Aucun titre de cette soirée n’utilise ces fichiers. Syncbox les garde tant que tu ne les retires pas du dossier, ou que tu ne supprimes pas la soirée.',
+    openFolder: 'Ouvrir le dossier',
     filesAdded: '{n} fichier du dossier ajouté. | {n} fichiers du dossier ajoutés.',
     removed: '{n} titre retiré de la soirée. | {n} titres retirés de la soirée.',
     refreshed: 'Playlist relue : {added} nouveaux, {removed} partis.',
@@ -411,6 +416,7 @@ export const fr: typeof en = {
     repeated: 'En double dans cette liste',
     removed: 'Retiré avant',
     present: 'Déjà dans la soirée',
+    discard: 'Retirer ce lien : {url}',
   },
   newEvent: {
     title: 'Nouvelle soirée',
@@ -699,6 +705,8 @@ export const fr: typeof en = {
       'Les téléchargements YouTube et SoundCloud demandent un Mac avec une puce Apple.',
     deezer_release_unavailable:
       'Le module Deezer n’existe pas pour cette version de Syncbox.',
+    missing_arl: 'Enregistre ta session Deezer dans les réglages.',
+    component_not_installed: 'Installe le module Deezer dans les réglages.',
     deezer_component_upgrade_required: 'Mets à jour le module Deezer dans les réglages.',
     provider_metadata_unavailable:
       'Le site n’a donné aucune information sur ce lien. Réessaie plus tard.',

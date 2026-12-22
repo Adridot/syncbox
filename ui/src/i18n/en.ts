@@ -177,7 +177,8 @@ export const en = {
     source: 'Source',
     exact: 'Exact link, {site}',
     dropped: 'File dropped in the folder',
-    byHand: 'Added by hand',
+    playlist: 'From a playlist',
+    gone: 'No longer in Rekordbox',
     notHere: 'Not here yet',
     files: { true: 'Present', false: 'Not found', unknown: 'Not checked' },
     analysis: 'Audio analysis',
@@ -213,6 +214,10 @@ export const en = {
     applied: '{n} track is in Rekordbox, in the playlist “{name}”. | {n} tracks are in Rekordbox, in the playlist “{name}”.',
     linksAdded: '{n} track added. | {n} tracks added.',
     unlisted: '{n} file outside the list | {n} files outside the list',
+    unlistedTitle: 'Files outside the list',
+    unlistedBody:
+      'No track of this event uses these files. Syncbox keeps them until you take them out of the folder, or delete the event.',
+    openFolder: 'Open the folder',
     filesAdded: '{n} file from the folder added. | {n} files from the folder added.',
     removed: '{n} track removed from the event. | {n} tracks removed from the event.',
     refreshed: 'Playlist read again: {added} new, {removed} gone.',
@@ -409,6 +414,7 @@ export const en = {
     repeated: 'Twice in this list',
     removed: 'Removed before',
     present: 'Already in the event',
+    discard: 'Remove this link: {url}',
   },
   newEvent: {
     title: 'New event',
@@ -691,6 +697,8 @@ export const en = {
     web_audio_component_failed:
       'The YouTube and SoundCloud add-on failed. Try again, or reinstall it in the settings.',
     unsupported_platform: 'YouTube and SoundCloud downloads need a Mac with an Apple chip.',
+    missing_arl: 'Save your Deezer session in the settings.',
+    component_not_installed: 'Install the Deezer add-on in the settings.',
     deezer_component_upgrade_required: 'Update the Deezer add-on in the settings.',
     deezer_release_unavailable: 'The Deezer add-on is not available for this version of Syncbox.',
     // links

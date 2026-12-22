@@ -40,7 +40,7 @@ Introduce one `event_link_imports` table holding event ownership, request token,
 Proposed endpoints:
 
 - `POST /api/events/{id}/link-imports`: validate and persist a queued preview; return its identity promptly.
-- `GET /api/events/{id}/link-imports` and `GET /api/events/{id}/link-imports/{import_id}`: restore current/recent previews and read progress/results.
+- `GET /api/events/{id}/link-imports` and `GET /api/events/{id}/link-imports/{import_id}`: restore the previews that are not settled yet, and read the progress or result of one import by its identity.
 - `POST /api/events/{id}/link-imports/{import_id}/commit`: confirm stable selected entry keys; return added row identities and duplicate/unavailable outcomes.
 - `POST /api/events/{id}/link-imports/{import_id}/retry`: retry failed, uncommitted resolution without replacing a committed snapshot.
 - `DELETE /api/events/{id}/link-imports/{import_id}`: dismiss an uncommitted preview and stop outstanding resolution.

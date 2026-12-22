@@ -1,4 +1,6 @@
+import http.client
 import json
+import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -163,6 +165,29 @@ def test_worker_does_not_block_api_and_confirmation_survives_reopen(tmp_path):
     finally:
         release.set()
         assert worker.stop()
+
+
+def test_an_unexpected_failure_is_logged_without_the_link(tmp_path, caplog):
+    env = make_env(tmp_path)
+    event = env.client.post("/api/events", json={"name": "Gig"}).json()
+    quoted = "bad characters in '/fr/playlist/123?t=My secret party'"
+
+    def resolve(url, **kwargs):
+        raise http.client.InvalidURL(quoted)
+    env.deps.link_resolver = resolve
+    worker = api.LinkImportWorker(env.deps)
+    worker.start()
+    try:
+        root = f"/api/events/{event['id']}/link-imports"
+        body = {"url": "https://www.deezer.com/playlist/123", "request_token": "request_123"}
+        started = env.client.post(root, json=body).json()["id"]
+        wait_state(env, f"{root}/{started}", "failed")
+    finally:
+        assert worker.stop()
+    (line,) = [one for one in caplog.records if "Link import refused" in one.getMessage()]
+    said = logging.Formatter().format(line)
+    assert "InvalidURL" in said and "in resolve" in said
+    assert "secret" not in said and "/playlist/" not in said
 
 
 def test_interrupted_preview_requeues_and_reset_discards_late_work(tmp_path):

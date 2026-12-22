@@ -1,6 +1,8 @@
 """What the interface shows apart from each other (0018): the file, its
 analysis, the tag in Rekordbox, the artwork, the queue and the files left over."""
 
+import json
+
 import pytest
 from test_api import make_env, rb_row
 
@@ -31,6 +33,7 @@ def test_an_applied_track_says_file_analysis_and_tag_apart(tmp_path, raw, said):
     _, path = gig(env, status="applied", content_id="7")
     facts = env.client.get(f"{path}/facts").json()
     assert (facts["file"], facts["analysed"], facts["tagged"]) == (True, said, True)
+    assert facts["entry"] is True
     assert facts["version"]["title"] == "Track 7"
 
     # the drive goes, the tag is taken off in Rekordbox: nothing is remembered
@@ -43,13 +46,21 @@ def test_an_applied_track_says_file_analysis_and_tag_apart(tmp_path, raw, said):
 def test_what_cannot_be_checked_is_unknown_not_refused(tmp_path):
     env = make_env(tmp_path)
     _, path = gig(env, status="applied", content_id="7")
+    # gone from Rekordbox: that is known, and not a tag taken off
     assert env.client.get(f"{path}/facts").json() == {
-        "file": None, "analysed": None, "tagged": False, "version": None,
+        "file": None, "entry": False, "analysed": None, "tagged": None, "version": None,
     }
     env.cache.get = lambda root: 1 / 0
     response = env.client.get(f"{path}/facts")
     assert response.status_code == 200
     assert set(response.json().values()) == {None}
+
+
+def test_a_track_that_left_the_playlist_is_still_checked(tmp_path):
+    env = make_env(tmp_path, rows=[rb_row("7", analysed=1, tags=["Gig"])])
+    _, path = gig(env, status="removed_upstream", prior_status="applied", content_id="7")
+    facts = env.client.get(f"{path}/facts").json()
+    assert (facts["entry"], facts["analysed"], facts["tagged"]) == (True, True, True)
 
 
 def test_a_downloaded_file_is_there_or_not(tmp_path):
@@ -67,9 +78,38 @@ def test_only_a_catalogue_image_is_kept():
     for refused in (
         None, 3, "", "http://i.scdn.co/a", "https://evil.example/a", "https://scdn.co.evil.example/a",
         "https://user:x@i.scdn.co/a", "https://i.scdn.co:8443/a", "https://[", "file:///etc/passwd",
-        COVER + "a" * 500,
+        COVER + "a" * 500, "https://evil.example\\.scdn.co/a",
     ):
         assert provider_http.artwork_url(refused) is None
+
+
+def test_an_address_from_an_imported_database_is_checked_again(tmp_path):
+    env = make_env(tmp_path)
+    event, path = gig(env, cover_url="https://tracker.example/p.png")
+    shown = lambda: env.client.get(f"/api/events/{event['id']}").json()["tracks"][0]["cover_url"]  # noqa: E731
+    assert shown() is None
+    change(env, int(path.rsplit("/", 1)[1]), cover_url=COVER)
+    assert shown() == COVER
+
+
+def test_a_link_to_a_deezer_album_brings_its_cover_into_the_event(tmp_path, monkeypatch):
+    cover = "https://cdn-images.dzcdn.net/images/cover/a/56x56.jpg"
+    # only the album has it, its tracks come without
+    track = {"id": 1001, "title": "Riviera", "artist": {"name": "Lumen"}, "duration": 479}
+    monkeypatch.setattr(provider_http, "request", lambda url, **_: (200, {}, json.dumps(
+        {"data": [track], "total": 1} if "/tracks" in url else {"title": "LP", "cover_small": cover}
+    ), url))
+    env = make_env(tmp_path)
+    event = env.client.post("/api/events", json={"name": "Gig"}).json()
+    url = "https://www.deezer.com/album/100"
+    started = link_imports.start(env.conn, event["id"], url, "token-cover")
+    link_imports.claim(env.conn, "test")
+    link_imports.finish(env.conn, started["id"], "test", manifest=link_resolution.resolve(url))
+    root = f"/api/events/{event['id']}"
+    (entry,) = env.client.get(f"{root}/link-imports/{started['id']}").json()["manifest"]["entries"]
+    env.client.post(f"{root}/link-imports/{started['id']}/commit",
+                    json={"selected_keys": [entry["entry_key"]], "readd_keys": []})
+    assert [track["cover_url"] for track in env.client.get(root).json()["tracks"]] == [cover]
 
 
 def test_artwork_follows_the_track_from_the_catalogue_to_the_event(tmp_path):
@@ -131,6 +171,25 @@ def test_the_queue_says_which_event_and_where_its_track_stands(tmp_path):
     assert (job["event_name"], job["owner_status"], job["status"]) == ("Gig", "applied", "failed")
 
 
+def test_none_of_them_can_be_taken_back_when_the_track_has_a_file(tmp_path):
+    env = make_env(tmp_path, rows=[rb_row("7", title="Mirage", artist="Nora Venn")])
+    event, path = gig(env)
+    staged = tmp_path / "storage" / "_syncbox" / "events" / "gig" / "audio" / "mirage.mp3"
+    staged.write_bytes(b"audio")
+    change(env, int(path.rsplit("/", 1)[1]), status="matched", content_id="7", staging_file_path=str(staged))
+    pick = lambda content_id: env.client.post(f"{path}/match", json={"content_id": content_id})  # noqa: E731
+
+    assert pick(None).json()["status"] == "missing"
+    env.client.post(f"/api/events/{event['id']}/claim")
+    (track,) = env.client.get(f"/api/events/{event['id']}").json()["tracks"]
+    assert (track["status"], track["chosen_content_id"]) == ("ready", "")
+    assert pick("7").json()["status"] == "matched"
+
+    # a download nobody refused a version for is not reopened that way
+    change(env, track["id"], status="ready", chosen_content_id=None)
+    assert pick("7").status_code == 400
+
+
 def test_a_file_no_track_uses_is_named_until_the_user_cleans_up(tmp_path):
     owned = tmp_path / "storage" / "owned.mp3"
     env = make_env(tmp_path, rows=[rb_row("7", file_path=str(owned), title="Mirage (Long)")])
@@ -139,20 +198,55 @@ def test_a_file_no_track_uses_is_named_until_the_user_cleans_up(tmp_path):
     track_id = int(path.rsplit("/", 1)[1])
     staged = tmp_path / "storage" / "_syncbox" / "events" / "gig" / "audio" / "mirage.mp3"
     staged.write_bytes(b"audio")
-    claim = lambda: env.client.post(f"/api/events/{event['id']}/claim").json()["unlisted"]  # noqa: E731
+    unlisted = lambda: env.client.get(f"/api/events/{event['id']}/unlisted").json()["unlisted"]  # noqa: E731
     change(env, track_id, status="ready", staging_file_path=str(staged))
-    assert claim() == []
+    assert unlisted() == []
 
     # another version is chosen: the download serves nothing any more
     change(env, track_id, status="matched", content_id="7", chosen_content_id="7")
-    assert claim() == [str(staged)]
+    assert unlisted() == [str(staged)]
+    # written to Rekordbox, then out of the playlist: the file is no more used
+    change(env, track_id, status="applied")
+    assert unlisted() == [str(staged)]
+    change(env, track_id, status="removed_upstream", prior_status="applied")
+    assert unlisted() == [str(staged)]
+    # one dropped in the folder says it under its row, until it is applied
+    change(env, track_id, origin="adopted", status="matched")
+    assert unlisted() == []
+    change(env, track_id, status="applied")
+    assert unlisted() == [str(staged)]
     # unless it is the very file the collection plays
     env.cache.rows[0]["file_path"] = str(staged)
-    assert claim() == []
+    assert unlisted() == []
     env.cache.rows[0]["file_path"] = str(owned)
+    # or nobody can tell which file the track plays
+    read, env.cache.get = env.cache.get, lambda root: 1 / 0
+    assert unlisted() == []
+    env.cache.get = read
+
+    # the file of the entry went away: the download is what is left to play
+    owned.rename(tmp_path / "elsewhere.mp3")
+    change(env, track_id, status="matched", origin="manual")
+    assert unlisted() == []
+    (tmp_path / "elsewhere.mp3").rename(owned)
+    assert unlisted() == [str(staged)]
 
     change(env, track_id, status="removed", content_id=None)
-    assert claim() == [str(staged)]
+    assert unlisted() == [str(staged)]
+    # out of the event, and still played by Rekordbox, or by who knows what
+    env.cache.rows.append(rb_row("9", file_path=str(staged)))
+    assert unlisted() == []
+    env.cache.rows.pop()
+    env.cache.get = lambda root: 1 / 0
+    assert unlisted() == []
+    env.cache.get = read
+    # another event plays the same recording from here
+    other = env.client.post("/api/events", json={"name": "Other"}).json()
+    shared = events_service.add_track(env.conn, other, title="Mirage")
+    change(env, shared["id"], status="ready", staging_file_path=str(staged))
+    assert unlisted() == []
+    change(env, shared["id"], status="removed")
+    assert unlisted() == [str(staged)]
     assert staged.exists()
 
 
@@ -171,4 +265,5 @@ def test_a_download_is_not_taken_twice_when_the_music_folder_is_behind_a_link(tm
         "INSERT INTO event_tracks (event_id, title, status) VALUES (?, '1001', 'missing')", (event["id"],)
     )
     answer = env.client.post(f"/api/events/{event['id']}/claim").json()
-    assert answer == {"claimed": [], "unlisted": []}
+    assert answer == {"claimed": []}
+    assert env.client.get(f"/api/events/{event['id']}/unlisted").json() == {"unlisted": []}

@@ -2,6 +2,7 @@ import { flushPromises } from '@vue/test-utils'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { type Shown, button, press, refuse, show, stubEngine } from '../../__tests__/engine'
+import { usePlaceStore } from '../../stores/place'
 import { useSettingsStore } from '../../stores/settings'
 import { useStatusStore } from '../../stores/status'
 import SettingsScreen from '../SettingsScreen.vue'
@@ -75,6 +76,7 @@ test('leaving Spotify says what goes with it, and asks', async () => {
   expect(asked(calls, 'DELETE', '/api/spotify/session')).toHaveLength(0)
   await press(wrapper, 'Disconnect and delete')
   expect(asked(calls, 'DELETE', '/api/spotify/session')).toHaveLength(1)
+  expect(usePlaceStore().spotifyLeft).toBe(1) // the links kept on this Mac go too
   expect(useStatusStore().spotifyConnected).toBe(false)
 })
 

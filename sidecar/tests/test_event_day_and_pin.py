@@ -94,6 +94,10 @@ def test_the_demo_nights_go_through_the_real_engine(tmp_path):
     assert {one["content_id"] for one in offered} == {
         "mirage-radio", "mirage-club", "mirage-long"
     }
+    # what Rekordbox does not say stays unknown
+    assert {one["content_id"]: (one["analysed"], one["format"]) for one in offered} == {
+        "mirage-radio": (True, "FLAC"), "mirage-club": (False, "FLAC"), "mirage-long": (None, "FLAC"),
+    }
 
     # the answer is for this night only
     chosen = client.post(f"{path}/match", json={"content_id": "mirage-long"}).json()

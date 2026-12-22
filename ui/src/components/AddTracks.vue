@@ -9,9 +9,9 @@ import { useI18n } from 'vue-i18n'
 import { ApiError, api } from '../api/client'
 import type { EventLinkImport, LinkImportEntry } from '../api/types'
 import { describeError, explain } from '../lib/errors'
-import { linksIn } from '../lib/links'
+import { fromSpotify, isLink, linksIn } from '../lib/links'
 import { trackName } from '../lib/tracks'
-import { usePlaceStore } from '../stores/place'
+import { type PendingLink, usePlaceStore } from '../stores/place'
 import { useStatusStore } from '../stores/status'
 import Icon from './Icon.vue'
 
@@ -27,10 +27,13 @@ interface PastedLink {
   choice: boolean
   code: string
   error: string
+  /** pasted before: shown again, and not announced again */
+  kept: boolean
 }
 
 const props = defineProps<{ eventId: number }>()
-const emit = defineEmits<{ added: [n: number] }>()
+/** how many so far for what was pasted, and whether they are the first */
+const emit = defineEmits<{ added: [n: number, first: boolean] }>()
 const { t } = useI18n()
 const status = useStatusStore()
 const place = usePlaceStore()
@@ -56,16 +59,13 @@ const toAdd = (link: PastedLink) =>
   link.selected.filter((key) => addable(link).some((entry) => entry.entry_key === key))
 const waiting = computed(() => links.value.filter(isWaiting).length)
 
-function pasted(
-  url: string,
-  known: EventLinkImport | null = null,
-  token: string = crypto.randomUUID(),
-): PastedLink {
+function pasted(url: string, known: EventLinkImport | null = null, token?: string): PastedLink {
   return reactive({
     url,
     draft: url,
-    token,
+    token: token ?? crypto.randomUUID(),
     import: known,
+    kept: !!(known || token),
     selected: [],
     readd: false,
     choice: false,
@@ -76,12 +76,21 @@ function pasted(
 
 function fail(link: PastedLink, cause: unknown) {
   link.code = cause instanceof ApiError ? cause.message : String(cause)
+  // the engine went back to a backup: only the address is left to try again
+  if (cause instanceof ApiError && cause.status === 404) link.import = null
   link.choice = link.code === 'video_or_playlist_choice_required'
   link.error = link.choice ? '' : describeError(cause)
 }
 
+function refused(link: PastedLink, code: string | null) {
+  link.code = code ?? 'provider_metadata_unavailable'
+  link.error = explain(link.code) ?? link.code
+}
+
 /** Follow one link until the engine knows what is behind it. */
 async function resolve(link: PastedLink, direct: boolean, choice?: 'track' | 'playlist') {
+  // left: it is kept, and shown on return. Or taken out while it waited.
+  if (gone || !links.value.includes(link)) return
   link.error = link.code = ''
   link.choice = false
   try {
@@ -92,22 +101,20 @@ async function resolve(link: PastedLink, direct: boolean, choice?: 'track' | 'pl
     if (links.value.some((other) => other !== link && other.import?.id === current.id))
       return forget(link)
     // a link restored from the list has no content yet: read it once at least
-    do {
-      if (link.import) await new Promise((next) => setTimeout(next, POLL_MS))
-      if (gone) return
+    for (;;) {
       current = await api.get<EventLinkImport>(`${root}/${current.id}`)
       link.import = current
-    } while (current.state === 'queued' || current.state === 'resolving')
+      if (current.state !== 'queued' && current.state !== 'resolving') break
+      await new Promise((next) => setTimeout(next, POLL_MS))
+      if (gone) return
+    }
+    if (gone) return
     if (current.state === 'committed' || current.state === 'dismissed') {
       forget(link)
-      if (direct && current.result?.added) emit('added', current.result.added)
+      if (direct && current.result?.added) report(current.result.added)
       return
     }
-    if (current.state === 'failed') {
-      link.code = current.error ?? 'provider_metadata_unavailable'
-      link.error = explain(link.code) ?? link.code
-      return
-    }
+    if (current.state === 'failed') return refused(link, current.error)
     // one track, asked for by its link: even if it was removed before
     const [only, ...others] = entriesOf(link)
     if (only && !others.length) link.readd = wasRemoved(only)
@@ -118,20 +125,38 @@ async function resolve(link: PastedLink, direct: boolean, choice?: 'track' | 'pl
   }
 }
 
-/** One after the other, whatever is pasted meanwhile: the tracks enter the
-    event in the order of their links. */
+/** One after the other, whatever is pasted meanwhile: single tracks enter the
+    event in the order of their links. A list waits for its confirmation. */
 let queue = Promise.resolve()
-function follow(added: PastedLink[], direct = true) {
-  for (const link of added) queue = queue.then(() => resolve(link, direct))
+let queued = 0
+let landed = 0
+function follow(steps: Array<() => Promise<void>>) {
+  for (const step of steps) {
+    queued += 1
+    queue = queue.then(step).finally(() => {
+      queued -= 1
+      if (!queued) landed = 0
+    })
+  }
+}
+/** What was pasted together is counted together. */
+function report(n: number) {
+  const first = !landed
+  if (queued) landed += n
+  emit('added', queued ? landed : n, first)
 }
 function submit() {
-  const shown = new Set(links.value.map((link) => link.url))
-  const added = linksIn(text.value)
-    .filter((url) => !shown.has(url))
-    .map((url) => pasted(url))
+  const steps: Array<() => Promise<void>> = []
+  for (const url of linksIn(text.value)) {
+    const shown = links.value.find((link) => link.url === url)
+    if (!shown) {
+      const link = pasted(url)
+      links.value.push(link)
+      steps.push(() => resolve(link, true))
+    } else if (shown.error) steps.push(() => retry(shown)) // pasted again: tried again
+  }
   text.value = ''
-  links.value.push(...added)
-  follow(added)
+  follow(steps)
 }
 /** The same address is tried again; another one takes its place in the list. */
 function correct(link: PastedLink) {
@@ -142,7 +167,7 @@ function correct(link: PastedLink) {
   const added = urls.map((url) => pasted(url))
   links.value.splice(links.value.indexOf(link), 0, ...added)
   void dismiss(link)
-  follow(added)
+  follow(added.map((one) => () => resolve(one, true)))
 }
 
 async function add(link: PastedLink) {
@@ -155,13 +180,17 @@ async function add(link: PastedLink) {
         .map((entry) => entry.entry_key),
     })
     forget(link)
-    emit('added', result.added)
+    report(result.added)
   } catch (cause) {
     fail(link, cause)
   }
 }
 
 async function retry(link: PastedLink) {
+  // closed, or already tried again, while it waited for its turn
+  if (!links.value.includes(link) || !link.error) return
+  link.error = ''
+  link.kept = false
   try {
     if (link.import?.state === 'failed')
       link.import = await api.post(`${root}/${link.import.id}/retry`)
@@ -171,9 +200,13 @@ async function retry(link: PastedLink) {
   }
 }
 
+/** What the engine has is kept by its identifier alone. A text without any
+    link, a password pasted by mistake for instance, is not written down. */
 const saved = computed(() =>
   JSON.stringify(
-    links.value.map(({ url, token, import: known }) => ({ url, token, import: known?.id })),
+    links.value.flatMap(({ url, token, import: known }): PendingLink[] =>
+      known ? [{ importId: known.id }] : isLink(url) ? [{ url, token }] : [],
+    ),
   ),
 )
 /** not before the kept ones are back: an empty list would replace them */
@@ -184,6 +217,10 @@ watch([saved, restored], () => {
 const forget = (link: PastedLink) => {
   links.value = links.value.filter((other) => other !== link)
 }
+watch(
+  () => place.spotifyLeft,
+  () => (links.value = links.value.filter((link) => !fromSpotify(link.url))),
+)
 async function dismiss(link: PastedLink) {
   forget(link)
   if (link.import) await api.delete(`${root}/${link.import.id}`).catch(() => {})
@@ -197,28 +234,33 @@ function singleNote(link: PastedLink): string {
 }
 
 onMounted(async () => {
-  try {
-    const { imports } = await api.get<{ imports: EventLinkImport[] }>(root)
-    const known = new Map(
-      imports
-        .filter((row) => ['queued', 'resolving', 'ready', 'failed'].includes(row.state))
-        .map((row) => [row.id, pasted(row.canonical_url, row)]),
-    )
-    // in the order they were pasted, those the engine never took included
-    const open: PastedLink[] = []
-    for (const { url, token, import: number } of place.events[props.eventId]?.links ?? []) {
-      const link = number ? known.get(number) : pasted(url, null, token)
-      if (link) open.push(link)
-      if (number) known.delete(number)
-    }
-    open.push(...known.values())
-    links.value.unshift(...open)
-    // pasted earlier: shown again, never added behind the user's back
-    follow(open, false)
-    restored.value = true
-  } catch {
-    /* the event itself reports an unreachable engine */
+  // the event itself reports an unreachable engine; what this Mac keeps is
+  // shown all the same, and what is pasted meanwhile is kept as well
+  const { imports } = await api
+    .get<{ imports: EventLinkImport[] }>(root)
+    .catch(() => ({ imports: [] }))
+  const known = new Map(
+    imports
+      .filter((row) => ['queued', 'resolving', 'ready', 'failed'].includes(row.state))
+      .map((row) => [row.id, pasted(row.canonical_url, row)]),
+  )
+  // in the order they were pasted, those the engine never took included
+  const open: PastedLink[] = []
+  for (const one of place.events[props.eventId]?.links ?? []) {
+    const link = 'url' in one ? pasted(one.url, null, one.token) : known.get(one.importId)
+    if (link) open.push(link)
+    if ('importId' in one) known.delete(one.importId)
   }
+  open.push(...known.values())
+  links.value.unshift(...open)
+  restored.value = true
+  // pasted earlier: shown again, never added behind the user's back, and
+  // apart from the queue, which only what is pasted now has to wait for
+  for (const link of open) {
+    if (link.import?.state === 'failed') refused(link, link.import.error)
+    else if (link.import) void resolve(link, false)
+  }
+  for (const link of open) if (!link.import) await resolve(link, false)
 })
 onUnmounted(() => (gone = true))
 </script>
@@ -246,10 +288,10 @@ onUnmounted(() => (gone = true))
       <slot />
     </div>
 
-    <div v-if="waiting" class="link dim" role="status">{{ t('addTracks.waiting', waiting) }}</div>
+    <div v-if="waiting" class="pasted dim" role="status">{{ t('addTracks.waiting', waiting) }}</div>
 
     <template v-for="link in status.recoveryPending ? [] : links" :key="link.token">
-      <div v-if="link.choice" class="link">
+      <div v-if="link.choice" class="pasted">
         <span class="cut">{{ t('addTracks.choice') }}</span>
         <button class="btn-secondary" @click="resolve(link, true, 'track')">
           {{ t('addTracks.thisVideo') }}
@@ -257,14 +299,16 @@ onUnmounted(() => (gone = true))
         <button class="btn-secondary" @click="resolve(link, true, 'playlist')">
           {{ t('addTracks.wholePlaylist') }}
         </button>
-        <button class="btn-icon" :aria-label="t('common.close')" @click="dismiss(link)">
+        <button class="btn-icon" :aria-label="t('addTracks.discard', { url: link.url })" @click="dismiss(link)">
           <Icon name="close" />
         </button>
       </div>
 
-      <div v-else-if="link.error" class="link" role="alert">
+      <div v-else-if="link.error" class="pasted refused">
         <form @submit.prevent="correct(link)">
-          <label class="stop" :for="`link-${link.token}`">{{ link.error }}</label>
+          <label class="stop" :for="`link-${link.token}`" :role="link.kept ? undefined : 'alert'">
+            {{ link.error }}
+          </label>
           <input
             :id="`link-${link.token}`"
             v-model="link.draft"
@@ -272,7 +316,15 @@ onUnmounted(() => (gone = true))
             autocomplete="off"
             :spellcheck="false"
           />
-          <button class="btn-secondary" type="button" @click="correct(link)">{{ t('common.retry') }}</button>
+          <button
+            class="btn-secondary"
+            type="button"
+            :disabled="!link.draft.trim()"
+            :aria-label="`${t('common.retry')} ${link.url}`"
+            @click="correct(link)"
+          >
+            {{ t('common.retry') }}
+          </button>
         </form>
         <router-link
           v-if="/web_audio|component|authentication_required/.test(link.code)"
@@ -281,13 +333,13 @@ onUnmounted(() => (gone = true))
         >
           {{ t('addTracks.settings') }}
         </router-link>
-        <button class="btn-icon" :aria-label="t('common.close')" @click="dismiss(link)">
+        <button class="btn-icon" :aria-label="t('addTracks.discard', { url: link.url })" @click="dismiss(link)">
           <Icon name="close" />
         </button>
       </div>
 
       <template v-else-if="link.import?.state === 'ready' && link.import.manifest">
-        <div class="link">
+        <div class="pasted">
           <span v-if="entriesOf(link).length === 1 && !addable(link).length" class="cut">
             {{ singleNote(link) }}
           </span>
@@ -303,7 +355,7 @@ onUnmounted(() => (gone = true))
               {{ t('addTracks.addSelected', toAdd(link).length) }}
             </button>
           </template>
-          <button class="btn-icon" :aria-label="t('common.close')" @click="dismiss(link)">
+          <button class="btn-icon" :aria-label="t('addTracks.discard', { url: link.url })" @click="dismiss(link)">
             <Icon name="close" />
           </button>
         </div>
@@ -353,31 +405,29 @@ form .icon-field {
 .line input {
   min-height: 34px;
 }
-.link {
+.pasted {
   display: flex;
-  text-decoration: none; /* a row, not the global look of a link */
-  cursor: auto;
   align-items: center;
   gap: 8px;
   min-height: 34px;
   padding-top: 6px;
 }
-.link > :first-child {
+.pasted > :first-child {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.link:has(form) {
+.pasted:has(form) {
   align-items: flex-end; /* the buttons go with the field, not with the reason */
 }
-.link form {
+.pasted form {
   flex-wrap: wrap;
   align-items: center;
 }
-.link label.stop {
+.pasted label.stop {
   flex: 1 0 100%;
 }
-.link form input {
+.pasted form input {
   flex: 1;
   min-width: 0;
 }

@@ -1,7 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { type Shown, button, event, press, refuse, show, stubEngine } from '../../__tests__/engine'
+import { type Shown, button, event, eventTrack, press, refuse, show, stubEngine } from '../../__tests__/engine'
 import type { EventLinkImport, LinkImportEntry } from '../../api/types'
 import { usePlaceStore } from '../../stores/place'
 import AddTracks from '../AddTracks.vue'
@@ -76,8 +76,11 @@ test('links to single tracks go straight in, even pasted together', async () => 
     { selected_keys: ['a'], readd_keys: [] },
     { selected_keys: ['b'], readd_keys: [] },
   ])
-  expect(wrapper.emitted('added')).toEqual([[1], [1]])
-  expect(wrapper.findAll('.link')).toHaveLength(0) // nothing left to close
+  // counted together, and only the first one moves the list
+  expect(wrapper.emitted('added')).toEqual([[1, true], [2, false]])
+  expect(wrapper.findAll('.pasted')).toHaveLength(0) // nothing left to close
+  await paste(wrapper, 'https://link/a')
+  expect(wrapper.emitted('added')!.at(-1)).toEqual([1, true]) // another paste, another count
 })
 
 test('a playlist asks which tracks to take, and proposes those that can be added', async () => {
@@ -101,7 +104,7 @@ test('a playlist asks which tracks to take, and proposes those that can be added
   // the ones taken out earlier come back only when asked for
   const before = wrapper.findAll('li input')[4]
   expect(before.attributes('disabled')).toBeDefined()
-  await wrapper.get('.link .check input').setValue(true)
+  await wrapper.get('.pasted .check input').setValue(true)
   await before.setValue(true)
   await press(wrapper, 'Add 2 tracks')
   expect(calls.at(-1)!.body).toEqual({ selected_keys: ['new', 'before'], readd_keys: ['before'] })
@@ -117,7 +120,7 @@ test('a track already in the event says so instead of being added twice', async 
   const { wrapper, calls } = await open({ a: [entry('a', { existing_status: 'ready' })] })
   await paste(wrapper, 'https://link/a')
   expect(calls.some((call) => call.path.endsWith('/commit'))).toBe(false)
-  expect(wrapper.get('.link').text()).toBe('Artist - a is already in this event.')
+  expect(wrapper.get('.pasted').text()).toBe('Artist - a is already in this event.')
 })
 
 test('a YouTube link with a video and a playlist asks which one', async () => {
@@ -133,7 +136,7 @@ test('a YouTube link with a video and a playlist asks which one', async () => {
   await press(wrapper, 'The video')
   await settle()
   expect(calls.filter((call) => call.path === ROOT && call.method === 'POST').at(-1)!.body.choice).toBe('track')
-  expect(wrapper.emitted('added')).toEqual([[1]])
+  expect(wrapper.emitted('added')).toEqual([[1, true]])
 })
 
 test('a link that fails says why, can be tried again, and leaves the others alone', async () => {
@@ -148,14 +151,31 @@ test('a link that fails says why, can be tried again, and leaves the others alon
     },
   )
   await paste(wrapper, 'https://link/bad https://link/good')
-  expect(wrapper.emitted('added')).toEqual([[1]])
+  expect(wrapper.emitted('added')).toEqual([[1, true]])
   expect(wrapper.get('[role="alert"]').text()).toContain('The site asks to slow down.')
 
   up = true
   await press(wrapper, 'Try again')
   await settle()
-  expect(wrapper.emitted('added')).toEqual([[1], [1]])
+  expect(wrapper.emitted('added')).toEqual([[1, true], [1, true]])
   expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+})
+
+test('pasting again a link that failed tries it again, in its place', async () => {
+  let up = false
+  const { wrapper, calls } = await open(
+    { good: [entry('good')] },
+    { [`POST ${ROOT}`]: () => (up ? { id: 'good', state: 'queued' } : refuse(503, 'engine_busy')) },
+  )
+  await paste(wrapper, 'https://link/good')
+  expect(wrapper.findAll('.pasted.refused')).toHaveLength(1)
+  expect(wrapper.find('[aria-label="Remove this link: https://link/good"]').exists()).toBe(true)
+  up = true
+  await paste(wrapper, 'https://link/good')
+  expect(wrapper.findAll('.pasted')).toHaveLength(0)
+  // the same request, whether or not the engine got the first one
+  const tokens = calls.filter((call) => call.method === 'POST' && call.path === ROOT).map((call) => call.body.request_token)
+  expect(tokens).toEqual([tokens[0], tokens[0]])
 })
 
 test('links pasted before leaving are shown again, never added without a click', async () => {
@@ -165,9 +185,9 @@ test('links pasted before leaving are shown again, never added without a click',
   )
   await settle()
   expect(calls.some((call) => call.path.endsWith('/commit'))).toBe(false)
-  expect(wrapper.findAll('.link')).toHaveLength(1)
+  expect(wrapper.findAll('.pasted')).toHaveLength(1)
   await press(wrapper, 'Add 1 track')
-  expect(wrapper.emitted('added')).toEqual([[1]])
+  expect(wrapper.emitted('added')).toEqual([[1, true]])
 })
 
 test('a refused link stays, even after leaving, until it is corrected in place', async () => {
@@ -187,32 +207,41 @@ test('a refused link stays, even after leaving, until it is corrected in place',
   stubEngine(routes)
   const first = await mountIt()
   await paste(first, 'https://link/track/ https://link/a')
-  expect(first.emitted('added')).toEqual([[1]]) // the good one did not wait
+  expect(first.emitted('added')).toEqual([[1, true]]) // the good one did not wait
   expect(first.get('[role="alert"]').text()).toContain('Paste a link to a track')
   first.unmount()
 
   const calls = stubEngine(routes)
   const second = await mountIt()
   await settle()
-  const field = second.get<HTMLInputElement>('[role="alert"] input')
+  expect(second.find('[role="alert"]').exists()).toBe(false) // known already: not announced again
+  const field = second.get<HTMLInputElement>('.refused input')
   expect(field.element.value).toBe('https://link/track/')
   await field.setValue('https://link/b')
   await press(second, 'Try again')
   await settle()
   expect(calls.filter((call) => call.path.endsWith('/commit')).map((call) => call.path)).toEqual([`${ROOT}/b/commit`])
-  expect(second.findAll('.link')).toHaveLength(0)
+  expect(second.findAll('.pasted')).toHaveLength(0)
   second.unmount()
 
   const third = await mountIt()
   await settle()
-  expect(third.findAll('.link')).toHaveLength(0)
+  expect(third.findAll('.pasted')).toHaveLength(0)
 })
 
 test('two pastes in a row keep the order of the links, and an addition already made is not made twice', async () => {
+  let slow = false
   const { wrapper, calls } = await open({ a: [entry('a')], b: [entry('b')], c: [entry('c')] }, {
+    // the first link takes longer to read than those after it
+    [`GET ${ROOT}/a`]: () => {
+      const answer = ready('a', [entry('a')], slow ? { state: 'resolving', manifest: null } : {})
+      slow = false
+      return answer
+    },
     // the confirmation of an earlier attempt never reached the screen
     [`GET ${ROOT}/c`]: ready('c', [entry('c')], { state: 'committed', result: { added: 1 } }),
   })
+  slow = true
   await wrapper.get('form input').setValue('https://link/a')
   await wrapper.get('form').trigger('submit')
   await paste(wrapper, 'https://link/b https://link/c')
@@ -220,6 +249,86 @@ test('two pastes in a row keep the order of the links, and an addition already m
   expect(calls.filter((call) => call.path.endsWith('/commit')).map((call) => call.path)).toEqual([
     `${ROOT}/a/commit`, `${ROOT}/b/commit`,
   ])
-  expect(wrapper.emitted('added')).toEqual([[1], [1], [1]])
-  expect(wrapper.findAll('.link')).toHaveLength(0)
+  expect(wrapper.emitted('added')).toEqual([[1, true], [2, false], [3, false]])
+  expect(wrapper.findAll('.pasted')).toHaveLength(0)
+})
+
+test('what is kept on this Mac is the least there is, and goes with Spotify', async () => {
+  const night = event()
+  const spotify = 'https://open.spotify.com/playlist/private'
+  stubEngine({
+    [`GET ${ROOT}`]: { imports: [ready('list', [], { manifest: null })] },
+    [`GET ${ROOT}/list`]: ready('list', [entry('x'), entry('y')]),
+    [`POST ${ROOT}`]: () => refuse(503, 'engine_busy'),
+  })
+  const wrapper = await show(AddTracks, { eventId: 1 }, () => {
+    const place = usePlaceStore()
+    place.visit(night, [night])
+    place.stay(1, eventTrack({ title: 'Riviera' }))
+  })
+  await paste(wrapper, `${spotify} https://link/a`)
+  await paste(wrapper, 'my secret password')
+  expect(wrapper.findAll('.refused')).toHaveLength(3)
+  const kept = () => JSON.parse(localStorage.getItem('syncbox.place')!).events[1]
+  expect(kept().links).toEqual([
+    { importId: 'list' },
+    { url: spotify, token: expect.any(String) },
+    { url: 'https://link/a', token: expect.any(String) },
+  ])
+
+  usePlaceStore().forgetSpotify()
+  await flushPromises()
+  expect(kept().links).toEqual([{ importId: 'list' }, { url: 'https://link/a', token: expect.any(String) }])
+  expect(wrapper.findAll('.refused')).toHaveLength(2)
+  // the track itself is still there, and found again by its title
+  const untied = eventTrack({ title: 'Riviera', spotify_track_id: null })
+  expect(usePlaceStore().trackIn(1, [untied])).toEqual({ id: 1, gone: '' })
+})
+
+test('a link pasted while the engine restarts is kept, and one it lost can be sent again', async () => {
+  const night = event()
+  const mountIt = () => show(AddTracks, { eventId: 1 }, () => usePlaceStore().visit(night, [night]))
+  const busy = () => refuse(503, 'engine_busy')
+  stubEngine({ [`GET ${ROOT}`]: busy, [`POST ${ROOT}`]: busy })
+  const first = await mountIt()
+  await paste(first, 'https://link/a')
+  first.unmount()
+
+  // accepted, then the engine goes back to a backup from before
+  let lost = true
+  stubEngine({
+    [`GET ${ROOT}`]: { imports: [] },
+    [`POST ${ROOT}`]: { id: 'a', state: 'queued' },
+    [`GET ${ROOT}/a`]: () => (lost ? refuse(404, 'not_found') : ready('a', [entry('a')])),
+    [`POST ${ROOT}/a/commit`]: { added: 1 },
+  })
+  const second = await mountIt()
+  await settle()
+  expect(second.get<HTMLInputElement>('.refused input').element.value).toBe('https://link/a')
+  const kept = JSON.parse(localStorage.getItem('syncbox.place')!).events[1].links
+  expect(kept).toEqual([{ url: 'https://link/a', token: expect.any(String) }])
+  lost = false
+  await press(second, 'Try again')
+  await settle()
+  expect(second.emitted('added')).toEqual([[1, true]])
+})
+
+test('the answer of the engine was lost: the same request brings back one row, not two', async () => {
+  const night = event()
+  let lost = true
+  const calls = stubEngine({
+    [`GET ${ROOT}`]: () => ({ imports: lost ? [] : [ready('list', [], { manifest: null })] }),
+    [`GET ${ROOT}/list`]: ready('list', [entry('x'), entry('y')]),
+    [`POST ${ROOT}`]: () => (lost ? refuse(503, 'engine_busy') : { id: 'list', state: 'ready' }),
+  })
+  const mountIt = () => show(AddTracks, { eventId: 1 }, () => usePlaceStore().visit(night, [night]))
+  const first = await mountIt()
+  await paste(first, 'https://link/list')
+  first.unmount()
+  lost = false
+  const second = await mountIt()
+  await settle()
+  expect(second.findAll('.pasted')).toHaveLength(1)
+  const tokens = calls.filter((call) => call.method === 'POST').map((call) => call.body.request_token)
+  expect(tokens).toEqual([tokens[0], tokens[0]])
 })

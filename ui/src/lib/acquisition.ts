@@ -29,6 +29,7 @@ export interface AcquisitionJob {
   event_name?: string | null
   /** where its track stands now, which can be further than the download */
   owner_status?: string | null
+  updated_at?: string
   processing?: string | null
   source_properties?: string | null
   output_properties?: string | null

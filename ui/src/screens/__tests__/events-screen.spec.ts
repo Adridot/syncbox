@@ -710,7 +710,7 @@ test('two downloads, one fails: it alone starts again, and the version ticked me
   const job = (id: number, track: number, status: string, more = {}) => ({
     id, scope: 'event', ref: String(track), event_id: 1, event_track_id: track, status, ...more,
   })
-  let jobs = [job(1, 1, 'running'), job(2, 2, 'queued')]
+  let jobs: Array<ReturnType<typeof job>> = []
   const { wrapper, calls, state } = await open([
     eventTrack({ id: 1, title: 'Riviera', status: 'missing' }),
     eventTrack({ id: 2, title: 'Ondes', status: 'missing' }),
@@ -718,7 +718,8 @@ test('two downloads, one fails: it alone starts again, and the version ticked me
   ], {}, (state) => ({
     'GET /api/missing/event': { entries: [lead(1), lead(2)] },
     'POST /api/acquisition/jobs/batch': ({ items }) => ({
-      jobs: jobs.filter((one) => items.some((item: { row_id: number }) => item.row_id === one.event_track_id)),
+      jobs: jobs.filter((one) => one.id !== 2 || items.length > 1)
+        .filter((one) => items.some((item: { row_id: number }) => item.row_id === one.event_track_id)),
     }),
     'GET /api/acquisition/jobs': () => ({
       active: jobs.filter((one) => ['queued', 'running'].includes(one.status)),
@@ -737,11 +738,16 @@ test('two downloads, one fails: it alone starts again, and the version ticked me
     'POST /api/events/1/tracks/3/match': () => setStatus(state, 3, 'matched'),
   }))
   const panel = () => wrapper.get('.side-panel')
+  jobs = [job(1, 1, 'running'), job(2, 2, 'queued')]
   await press(wrapper, 'Download 2 tracks via Deezer')
   expect(panel().get('h2').text()).toBe('0 of 2 downloaded')
   // the other event is told apart, and what was settled there is not told at all
-  expect(panel().get('details').text()).toContain('Sillage')
-  expect(panel().get('details').text()).not.toContain('Settled')
+  const others = panel().get<HTMLDetailsElement>('details')
+  expect(others.text()).toBe('1 other download')
+  others.element.open = true
+  await others.trigger('toggle')
+  expect(others.text()).toContain('SillageClub Atlas')
+  expect(others.text()).not.toContain('Settled')
 
   // the choice goes on while the files come in
   await press(wrapper, 'Compare Mirage')
@@ -756,7 +762,11 @@ test('two downloads, one fails: it alone starts again, and the version ticked me
   await press(wrapper, 'Downloads')
   expect(panel().get('h2').text()).toBe('1 of 2 downloaded')
   expect(wrapper.findAll('.btn-primary')).toHaveLength(1)
-  jobs = [job(1, 1, 'downloaded', { quality: 1 }), job(3, 2, 'downloaded', { quality: 1 })]
+  // the engine still tells the attempt that failed
+  jobs = [
+    job(3, 2, 'downloaded', { quality: 1 }), job(1, 1, 'downloaded', { quality: 1 }),
+    job(2, 2, 'failed', { error: 'provider_timeout' }),
+  ]
   setStatus(state, 2, 'ready')
   await panel().get('.btn-primary').trigger('click')
   await flushPromises()
@@ -772,7 +782,7 @@ test('two downloads, one fails: it alone starts again, and the version ticked me
 })
 
 test('a track says file, analysis and tag apart, and what is not known stays unknown', async () => {
-  const facts: Record<string, unknown> = { file: true, analysed: null, tagged: false, version: null }
+  let facts: object = { file: true, entry: true, analysed: null, tagged: false, version: null }
   const { wrapper } = await open([
     eventTrack({ status: 'applied', title: 'Falaise', content_id: '7', source_provider: 'deezer', cover_url: 'https://cdn-images.dzcdn.net/a.jpg' }),
   ], {}, () => ({ 'GET /api/events/1/tracks/1/facts': () => facts }))
@@ -786,6 +796,18 @@ test('a track says file, analysis and tag apart, and what is not known stays unk
   expect(art.attributes('src')).toContain('dzcdn.net')
   await art.trigger('error')
   expect(wrapper.find('.side-panel svg.sleeve').exists()).toBe(true)
+
+  // deleted in Rekordbox: said once, and nothing is said of its tag
+  facts = { file: null, entry: false, analysed: null, tagged: null, version: null }
+  await wrapper.get('[aria-label="Close the panel"]').trigger('click')
+  await look(wrapper, 'Falaise')
+  expect(said()).toContain('No longer in Rekordbox')
+  expect(said()).not.toContain('Analysis unknown')
+  // the engine does not answer: nothing is claimed
+  facts = refuse(503, 'engine_busy')
+  await wrapper.get('[aria-label="Close the panel"]').trigger('click')
+  await look(wrapper, 'Falaise')
+  expect(said()).toEqual(expect.arrayContaining(['Not checked', 'Unknown', 'Analysis unknown']))
   wrapper.unmount()
 })
 
@@ -804,14 +826,188 @@ test('“mark as missing” can be undone, and a download turned off says where 
   wrapper.unmount()
 })
 
-test('a file no track uses is named, and one click from its folder', async () => {
-  const { wrapper } = await open([eventTrack({ status: 'applied' })], {}, () => ({
-    'POST /api/events/1/claim': { claimed: [], unlisted: ['/Music/a/Mirage.mp3'] },
+test('a file no track uses any more is named after a choice, one click from its folder', async () => {
+  let unlisted: string[] = []
+  const { wrapper, calls } = await open([eventTrack({ status: 'ambiguous', title: 'Mirage' })], {}, (state) => ({
+    'GET /api/events/1/unlisted': () => ({ unlisted }),
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+    'POST /api/events/1/tracks/1/match': () => setStatus(state, 1, 'matched'),
   }))
-  const chip = button(wrapper, '1 file outside the list')!
-  expect(chip.attributes('title')).toBe('Mirage.mp3')
+  expect(button(wrapper, '1 file outside the list')).toBeUndefined()
+  unlisted = ['/Music/a/Mirage.mp3']
+  const claims = () => calls.filter((call) => call.path.endsWith('/claim')).length
+  const before = claims()
+  await press(wrapper, 'Compare Mirage')
+  await wrapper.get('.side-panel [type="radio"]').setValue(true)
+  await press(wrapper, 'Use it in Summer Set')
+  await flushPromises()
+  expect(claims()).toBe(before) // looking is enough: nothing is adopted behind the choice
+
+  await press(wrapper, '1 file outside the list')
+  expect(wrapper.get('.side-panel li').text()).toBe('Mirage.mp3')
   openedFolder.mockClear()
-  await chip.trigger('click')
+  await press(wrapper, 'Open the folder')
   expect(openedFolder).toHaveBeenCalled()
+
+  // taken out of the folder: nothing left to show on return
+  unlisted = []
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  expect(wrapper.find('.side-panel').exists()).toBe(false)
   wrapper.unmount()
+})
+
+/** Pastes one link, whose track enters the event, and waits for neither. */
+const LINKS = '/api/events/1/link-imports'
+const linkRoutes = (state: State, added: EventTrack) => ({
+  [`POST ${LINKS}`]: { id: 'x', state: 'queued' },
+  [`GET ${LINKS}/x`]: {
+    id: 'x', state: 'ready', canonical_url: 'https://link/x',
+    manifest: { title: 'x', entries: [{ entry_key: 'x', title: 'x', available: true }] },
+  },
+  [`POST ${LINKS}/x/commit`]: () => {
+    state.tracks = [...state.tracks, added]
+    return { added: 1 }
+  },
+})
+async function pasteLink(wrapper: Shown) {
+  await wrapper.get('.add form input').setValue('https://link/x')
+  await wrapper.get('.add form').trigger('submit')
+  await flushPromises()
+}
+
+test('a pasted track is shown at once; what the user does next is left alone', async () => {
+  let slow = false
+  let arrive = () => {}
+  const { wrapper } = await open(
+    [eventTrack({ id: 1, title: 'Alpha', status: 'missing' }), eventTrack({ id: 2, title: 'Beta', status: 'missing' })],
+    {},
+    (state) => ({
+      ...linkRoutes(state, eventTrack({ id: 3, title: 'Gamma', status: 'missing' })),
+      'GET /api/missing/event': async () => {
+        if (slow) await new Promise<void>((resolve) => { arrive = resolve })
+        return { entries: [] }
+      },
+    }),
+  )
+  slow = true
+  await search(wrapper).setValue('beta')
+  await pasteLink(wrapper)
+  expect(activeRow(wrapper).attributes('data-id')).toBe('3')
+  await search(wrapper).setValue('alpha')
+  arrive()
+  await flushPromises()
+  expect(titles(wrapper)).toEqual(['Alpha'])
+  wrapper.unmount()
+})
+
+test('a pasted track pushed out of sight comes back, unless the list was scrolled', async () => {
+  const tracks = Array.from({ length: 60 }, (_, i) => eventTrack({ id: i + 1, title: `Song ${i + 1}`, status: 'applied' }))
+  for (const scrolled of [false, true]) {
+    let hold = false
+    let arrive = () => {}
+    const { wrapper } = await open(tracks, {}, (state) => ({
+      ...linkRoutes(state, eventTrack({ id: 99, title: 'New', status: 'missing' })),
+      'GET /api/missing/event': async () => {
+        if (hold) await new Promise<void>((resolve) => { arrive = resolve })
+        return { entries: [] }
+      },
+    }))
+    hold = true
+    const el = wrapper.get('.table-body').element
+    await pasteLink(wrapper)
+    const shownAt = el.scrollTop
+    expect(shownAt).toBeGreaterThan(1000)
+    // the field around the list grows: its height changes, not its offset
+    Object.defineProperty(el, 'clientHeight', { value: 200, configurable: true })
+    if (scrolled) el.scrollTop = 300
+    arrive()
+    await flushPromises()
+    if (scrolled) expect(el.scrollTop).toBe(300)
+    else expect(el.scrollTop).toBeLessThan(shownAt)
+    wrapper.unmount()
+  }
+})
+
+test('the folder is only searched for a track when none of the versions fits', async () => {
+  const { wrapper, calls } = await open([
+    eventTrack({ id: 1, status: 'ambiguous', title: 'Mirage' }),
+    eventTrack({ id: 2, status: 'removed_upstream', prior_status: 'ready', title: 'Gone' }),
+  ], {}, (state) => ({
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+    'POST /api/events/1/tracks/1/match': () => setStatus(state, 1, 'missing'),
+  }))
+  const count = (end: string) => calls.filter((call) => call.path.endsWith(end)).length
+  const [claims, looks] = [count('/claim'), count('/unlisted')]
+  await press(wrapper, '1 left the playlist')
+  await look(wrapper, 'Gone')
+  await press(wrapper, 'Keep')
+  expect([count('/claim'), count('/unlisted')]).toEqual([claims, looks + 1])
+  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Mark as missing')
+  await flushPromises()
+  expect(count('/claim')).toBe(claims + 1)
+  wrapper.unmount()
+})
+
+test('closing the downloads does not go back to the comparison of another track', async () => {
+  const { wrapper } = await open([
+    eventTrack({ id: 1, status: 'ambiguous', title: 'Mirage' }),
+    eventTrack({ id: 2, status: 'acquisition_failed', title: 'Ondes' }),
+  ], {}, () => ({
+    'GET /api/missing/event': { entries: [{ id: 2, purchase_links: [], acquisition: { available: true, provider: 'deezer' } }] },
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+  }))
+  await look(wrapper, 'Mirage')
+  if (button(wrapper, 'Compare')) await press(wrapper, 'Compare')
+  await press(wrapper, 'Downloads')
+  expect(button(wrapper, 'Back to the comparison')).toBeDefined()
+  await activeRow(wrapper).trigger('keydown', { key: 'ArrowDown' })
+  expect(activeRow(wrapper).attributes('data-id')).toBe('2')
+  expect(button(wrapper, 'Back to the comparison')).toBeUndefined()
+  await wrapper.get('[aria-label="Close the panel"]').trigger('click')
+  expect(wrapper.find('.side-panel').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+test('a version ticked in the folded group is still in sight on return', async () => {
+  const { wrapper } = await open([
+    eventTrack({ id: 1, status: 'ambiguous', title: 'Mirage' }),
+  ], {}, () => ({
+    'GET /api/events/1/tracks/1/candidates': { candidates: [
+      { content_id: 'near', title: 'Mirage', confidence: 99 },
+      { content_id: 'next', title: 'Mirages', confidence: 60 },
+      { content_id: 'far', title: 'Something else', confidence: 12 },
+    ] },
+  }))
+  await press(wrapper, 'Compare Mirage')
+  const group = () => wrapper.get<HTMLDetailsElement>('.side-panel details')
+  expect(group().element.open).toBe(false)
+  await group().get('[type="radio"]').setValue(true)
+  await wrapper.get('[aria-label="Close the panel"]').trigger('click')
+  await press(wrapper, 'Compare Mirage')
+  expect(group().element.open).toBe(true)
+  expect(group().get<HTMLInputElement>('[type="radio"]').element.checked).toBe(true)
+  wrapper.unmount()
+})
+
+test('what stops a Deezer download is said in words, for each cause', async () => {
+  let reason = 'missing_arl'
+  const { wrapper } = await open([eventTrack({ status: 'missing', title: 'Mirage' })], {}, () => ({
+    'GET /api/missing/event': () => ({
+      entries: [{ id: 1, purchase_links: [], acquisition: { available: false, provider: 'deezer', reason } }],
+    }),
+  }))
+  await look(wrapper, 'Mirage')
+  expect(wrapper.get('.side-panel').text()).toContain('Save your Deezer session in the settings.')
+  wrapper.unmount()
+  reason = 'component_not_installed'
+  const again = await open([eventTrack({ status: 'missing', title: 'Mirage' })], {}, () => ({
+    'GET /api/missing/event': () => ({
+      entries: [{ id: 1, purchase_links: [], acquisition: { available: false, provider: 'deezer', reason } }],
+    }),
+  }))
+  await look(again.wrapper, 'Mirage')
+  expect(again.wrapper.get('.side-panel').text()).toContain('Install the Deezer add-on in the settings.')
+  again.wrapper.unmount()
 })
