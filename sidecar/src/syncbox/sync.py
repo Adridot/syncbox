@@ -20,7 +20,7 @@ re-matched fresh; absent from the playlist ->
 Fresh rows inherit the source's default tags.
 """
 
-from syncbox.matching import MatchResult, match
+from syncbox.matching import MatchResult, local_candidate, match
 
 CARRIED_AS_IS = frozenset({"ignored", "ready"})
 RECONCILED = frozenset({"imported", "matched"})
@@ -106,9 +106,7 @@ def reconcile_links(rows: list[dict], candidates: list[dict]) -> list[dict]:
     linked row whose target is absent is rematched. Spotify streaming
     references are not eligible local targets.
     """
-    eligible = [
-        candidate for candidate in candidates if not candidate.get("spotify_track_id")
-    ]
+    eligible = [candidate for candidate in candidates if local_candidate(candidate)]
     active_ids = {candidate["content_id"] for candidate in eligible}
     reconciled: list[dict] = []
 
@@ -116,12 +114,14 @@ def reconcile_links(rows: list[dict], candidates: list[dict]) -> list[dict]:
         content_id = row.get("content_id")
         if (
             row.get("status") not in RECONCILED
-            or content_id is None
             or content_id in active_ids
         ):
             reconciled.append(row)
             continue
 
+        if row.get("match_method") == "manual":
+            reconciled.append(dict(row, status="missing", content_id=None, confidence=None))
+            continue
         spotify = row.get("spotify") or {
             key: row.get(key) for key in ("title", "artist", "duration_ms", "isrc")
         }
@@ -150,8 +150,6 @@ def sync_source(
     source_tags: list[str],
 ) -> list[dict]:
     """Full sync pass for one source: diff, reconcile persisted links, match new."""
-    eligible = [
-        candidate for candidate in candidates if not candidate.get("spotify_track_id")
-    ]
+    eligible = [candidate for candidate in candidates if local_candidate(candidate)]
     rows = diff_tracks(previous, spotify_tracks, source_tags)
     return apply_matching(reconcile_links(rows, eligible), eligible)

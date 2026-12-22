@@ -9,6 +9,7 @@ import wave
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 from starlette.testclient import TestClient
@@ -329,7 +330,7 @@ def test_sync_one_source_end_to_end(tmp_path):
 
 def test_apply_wrong_status_is_409(tmp_path):
     env = make_env(tmp_path)
-    source, tracks = seed_source(
+    _source, tracks = seed_source(
         env.conn,
         [{"spotify_track_id": "t1", "title": "X", "artist": "A", "status": "new"}],
     )
@@ -403,7 +404,7 @@ def test_the_webview_can_read_why_a_request_failed(tmp_path, failure, status, co
 
 def test_ignore_restore_is_d22(tmp_path):
     env = make_env(tmp_path)
-    source, tracks = seed_source(
+    _source, tracks = seed_source(
         env.conn,
         [{"spotify_track_id": "t1", "title": "X", "artist": "A", "status": "matched"}],
     )
@@ -420,7 +421,7 @@ def test_ignore_restore_is_d22(tmp_path):
 
 def test_bulk_tag_delta_d16(tmp_path):
     env = make_env(tmp_path)
-    source, tracks = seed_source(
+    _source, tracks = seed_source(
         env.conn,
         [
             {
@@ -1183,7 +1184,7 @@ def test_event_tracks_remove_refuses_a_batch_with_an_unresolved_track(
 
 def test_missing_library_scope_lists_links_and_cycles_status(tmp_path):
     env = make_env(tmp_path)
-    source, tracks = seed_source(
+    _source, _tracks = seed_source(
         env.conn,
         [
             {
@@ -1297,8 +1298,55 @@ def test_duplicates_exclude_streaming_rows(tmp_path):
     assert sorted(m["content_id"] for m in group["members"]) == ["1", "2"]
 
 
-def test_duplicates_resolve_order_and_reentry(tmp_path, monkeypatch):
-    env = make_env(tmp_path, rows=_isrc_pair_rows())
+@pytest.fixture
+def duplicate_review(tmp_path, monkeypatch):
+    """Two copies on disk and a real app database, without a Rekordbox install."""
+    rows = _isrc_pair_rows()
+    paths = [tmp_path / "first.mp3", tmp_path / "second.mp3"]
+    for row, path in zip(rows, paths):
+        path.write_bytes(b"recording")
+        row["file_path"] = str(path)
+    env = make_env(tmp_path, rows)
+    calls = []
+
+    @contextmanager
+    def fake_mutate(*args, expected_fingerprint, **kwargs):
+        calls.append(("start", expected_fingerprint))
+        try:
+            yield "db"
+        except BaseException:
+            calls.append("rollback")
+            raise
+        calls.append("commit")
+
+    def unexpected_delete(*args, **kwargs):
+        pytest.fail("duplicate resolution must leave every audio file in place")
+
+    monkeypatch.setattr(api, "delete_file", unexpected_delete, raising=False)
+    monkeypatch.setattr(api, "mutate", fake_mutate)
+    monkeypatch.setattr(
+        api, "reassign_memberships", lambda db, a, b: calls.append(("move", a, b))
+    )
+    monkeypatch.setattr(
+        api, "soft_delete_content", lambda db, cid: calls.append(("remove", cid))
+    )
+    listed = env.client.get("/api/duplicates").json()
+    env.selection = {
+        "keeper_content_id": "1",
+        "loser_content_ids": ["2"],
+        "fingerprint": listed["fingerprint"],
+    }
+    env.calls = calls
+    env.paths = paths
+    try:
+        yield env
+    finally:
+        env.client.close()
+        env.conn.close()
+
+
+def test_duplicates_resolve_moves_all_links_and_preserves_every_file(duplicate_review):
+    env = duplicate_review
     _, (followed,) = seed_source(
         env.conn, [{"spotify_track_id": "t1", "status": "matched", "content_id": "2"}]
     )
@@ -1308,74 +1356,18 @@ def test_duplicates_resolve_order_and_reentry(tmp_path, monkeypatch):
         "VALUES (?, 'Song', 'applied', '2', '2')",
         (event["id"],),
     )
-    order = []
-    states = {
-        "1": ("/music/1.mp3", 0),
-        "2": ("/music/2.mp3", 0),
-        "3": ("/music/3.mp3", 1),  # already soft-deleted: the consent-retry case
-    }
 
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
-
-        def close(self):
-            order.append("ro:close")
-
-    @contextmanager
-    def fake_mutate(
-        db_path,
-        backups_root,
-        *,
-        retention,
-        expected_fingerprint=None,
-        open_db,
-        invalidate_cache=None,
-        **kwargs,
-    ):
-        order.append(("mutate:enter", expected_fingerprint))
-        yield "db"
-        order.append("mutate:exit")
-        if invalidate_cache:
-            invalidate_cache()
-
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(api, "mutate", fake_mutate)
-    monkeypatch.setattr(
-        api, "reassign_memberships", lambda db, a, b: order.append(f"reassign:{a}->{b}")
-    )
-    monkeypatch.setattr(
-        api, "soft_delete_content", lambda db, cid: order.append(f"soft_delete:{cid}")
-    )
-    monkeypatch.setattr(api, "tcc_exists", lambda path: True)
-    monkeypatch.setattr(
-        api,
-        "delete_file",
-        lambda path, *, consent_to_permanent_delete: (
-            order.append(f"delete:{path}") or "trashed"
-        ),
-    )
-
-    response = env.client.post(
-        "/api/duplicates/resolve",
-        json={
-            "keeper_content_id": "1",
-            "loser_content_ids": ["2", "3"],
-            "fingerprint": [["db", 1]],
-        },
-    )
+    response = env.client.post("/api/duplicates/resolve", json=env.selection)
     assert response.status_code == 200
-    body = response.json()
-    assert body["soft_deleted"] == ["2"]  # "3" was already soft-deleted
-    assert [f["result"] for f in body["files"]] == ["trashed", "trashed"]
-
-    mutate_exit = order.index("mutate:exit")
-    assert order.index("reassign:2->1") < order.index("soft_delete:2") < mutate_exit
-    deletes = [i for i, step in enumerate(order) if str(step).startswith("delete:")]
-    assert deletes and min(deletes) > mutate_exit  # files strictly AFTER commit (5.4)
-    assert ("mutate:enter", (("db", 1),)) in order  # scan fingerprint guards the txn
-    assert not any(step == "reassign:3->1" for step in order)
-    # the app's own rows follow the kept copy, never an entry that is gone
+    assert response.json() == {
+        "keeper": "1",
+        "soft_deleted": ["2"],
+        "files": [{"content_id": "2", "path": str(env.paths[1].resolve()), "result": "kept"}],
+    }
+    assert env.calls == [
+        ("start", (("db", 1),)), ("move", "2", "1"), ("remove", "2"), "commit",
+    ]
+    assert all(path.read_bytes() == b"recording" for path in env.paths)
     assert repos.get_track(env.conn, followed["id"])["content_id"] == "1"
     (played,) = env.conn.execute(
         "SELECT content_id, chosen_content_id FROM event_tracks"
@@ -1390,222 +1382,189 @@ def test_a_tag_gone_from_rekordbox_is_named_in_the_refusal():
     assert (body["error"], body["tags"]) == ("missing_tags", "House, Rock")
 
 
-def test_duplicates_resolve_never_deletes_a_shared_keeper_file(tmp_path, monkeypatch):
-    """5.4: two content rows can share ONE physical file (double import,
-    manual relink onto the other copy - dedup groups on metadata, never on
-    path). Resolving must not trash the keeper's own file via the loser."""
-    env = make_env(tmp_path, rows=_isrc_pair_rows())
-    shared = "/music/shared.mp3"
-    states = {
-        "1": (shared, 0),  # keeper
-        "2": (shared, 0),  # loser sharing the keeper's file
-        "3": ("/music/3.mp3", 0),  # loser with its own file
-    }
-
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
-
-        def close(self):
-            pass
-
-    deleted = []
-
-    @contextmanager
-    def fake_mutate(
-        db_path,
-        backups_root,
-        *,
-        retention,
-        expected_fingerprint=None,
-        open_db,
-        invalidate_cache=None,
-        **kwargs,
-    ):
-        yield "db"
-
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(api, "mutate", fake_mutate)
-    monkeypatch.setattr(api, "reassign_memberships", lambda db, a, b: None)
-    monkeypatch.setattr(api, "soft_delete_content", lambda db, cid: None)
-    monkeypatch.setattr(api, "tcc_exists", lambda path: True)
-    monkeypatch.setattr(
-        api,
-        "delete_file",
-        lambda path, *, consent_to_permanent_delete: (
-            deleted.append(str(path)) or "trashed"
-        ),
+@pytest.mark.parametrize("legacy_path", [False, True])
+def test_duplicates_resolve_shared_keeper_file(duplicate_review, legacy_path):
+    env = duplicate_review
+    shared = env.storage / "inbox" / "song.mp3"
+    shared.parent.mkdir()
+    shared.write_bytes(b"shared")
+    env.cache.rows[0]["file_path"] = str(shared)
+    env.cache.rows[1]["file_path"] = (
+        f"/{env.storage.name}/inbox/song.mp3" if legacy_path else str(shared)
     )
-
-    response = env.client.post(
-        "/api/duplicates/resolve",
-        json={
-            "keeper_content_id": "1",
-            "loser_content_ids": ["2", "3"],
-            "consent_to_permanent_delete": True,
-        },
-    )
+    response = env.client.post("/api/duplicates/resolve", json=env.selection)
     assert response.status_code == 200
-    body = response.json()
-    assert body["soft_deleted"] == ["2", "3"]  # DB rows still soft-deleted
-    # The shared file was NEVER deleted - reported as kept instead (5.4).
-    assert deleted == ["/music/3.mp3"]
-    results = {f["content_id"]: f["result"] for f in body["files"]}
-    assert results == {"2": "kept_keeper_file", "3": "trashed"}
+    assert response.json()["files"][0]["result"] == "kept_keeper_file"
+    assert shared.read_bytes() == b"shared"
 
 
-def test_duplicates_resolve_keeper_guard_equates_32_spellings(tmp_path, monkeypatch):
-    """3.2: the volume-relative and absolute spellings of one file compare
-    equal - a loser stored in the other spelling must not defeat the guard."""
-    env = make_env(tmp_path, rows=_isrc_pair_rows())
-    # Keeper absolute under the storage root; loser volume-relative spelling
-    # of the same physical file.
-    absolute = str(env.storage / "inbox" / "song.mp3")
-    volume_relative = f"/{env.storage.name}/inbox/song.mp3"
-    states = {"1": (absolute, 0), "2": (volume_relative, 0)}
+@pytest.mark.parametrize(
+    "change,status",
+    [
+        ({"keeper_content_id": "2"}, 400),
+        ({"loser_content_ids": ["2", "2"]}, 400),
+        ({"fingerprint": None}, 400),
+        ({"fingerprint": []}, 400),
+        ({"fingerprint": [["db", 2]]}, 409),
+        ({"keeper_content_id": "9"}, 409),
+        ({"loser_content_ids": ["2", "3"]}, 409),
+    ],
+)
+def test_duplicates_require_distinct_ids_and_an_exact_scan(duplicate_review, change, status):
+    env = duplicate_review
+    result = env.client.post("/api/duplicates/resolve", json={**env.selection, **change})
+    assert result.status_code == status
+    assert env.calls == []
 
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
 
-        def close(self):
-            pass
+def test_duplicates_reject_incomplete_or_dismissed_groups(duplicate_review):
+    env = duplicate_review
+    third = {**env.cache.rows[1], "content_id": "3"}
+    env.cache.rows.append(third)
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    env.cache.rows.pop()
+    env.client.post("/api/duplicates/dismiss", json={"group_key": "1|2"})
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    assert env.calls == []
 
-    deleted = []
 
-    @contextmanager
-    def fake_mutate(
-        db_path,
-        backups_root,
-        *,
-        retention,
-        expected_fingerprint=None,
-        open_db,
-        invalidate_cache=None,
-        **kwargs,
-    ):
-        yield "db"
+@pytest.mark.parametrize("ownership", ["permanent_library", "app_managed", "external"])
+def test_duplicates_ignore_legacy_deletion_consent(duplicate_review, ownership):
+    env = duplicate_review
+    env.cache.rows[1]["ownership"] = ownership
+    payload = {**env.selection, "consent_to_permanent_delete": True}
+    result = env.client.post("/api/duplicates/resolve", json=payload)
+    assert result.status_code == 200
+    assert result.json()["files"][0]["result"] == "kept"
+    assert env.paths[1].read_bytes() == b"recording"
 
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(api, "mutate", fake_mutate)
-    monkeypatch.setattr(api, "reassign_memberships", lambda db, a, b: None)
-    monkeypatch.setattr(api, "soft_delete_content", lambda db, cid: None)
-    monkeypatch.setattr(api, "tcc_exists", lambda path: True)
-    monkeypatch.setattr(
-        api,
-        "delete_file",
-        lambda path, *, consent_to_permanent_delete: (
-            deleted.append(str(path)) or "trashed"
-        ),
+
+def test_duplicates_never_trash_another_active_reference(duplicate_review):
+    env = duplicate_review
+    env.cache.rows.append(rb_row("3", title="Other", file_path=str(env.paths[1])))
+    result = env.client.post("/api/duplicates/resolve", json=env.selection)
+    assert result.status_code == 200
+    assert result.json()["soft_deleted"] == ["2"]
+    assert env.paths[1].read_bytes() == b"recording"
+
+
+@pytest.mark.parametrize("condition", ["unmounted", "empty", "directory"])
+def test_duplicates_refuse_an_unavailable_keeper(duplicate_review, condition):
+    env = duplicate_review
+    keeper, other = env.paths
+    keeper.rename(keeper.with_suffix(".offline"))
+    if condition == "empty":
+        keeper.touch()
+    elif condition == "directory":
+        keeper.mkdir()
+    result = env.client.post("/api/duplicates/resolve", json=env.selection)
+    assert result.status_code == 409
+    assert env.calls == []
+    assert other.read_bytes() == b"recording"
+
+
+def test_duplicates_require_the_copy_with_cues_to_be_kept(duplicate_review):
+    env = duplicate_review
+    env.cache.rows[1]["cue_count"] = 9
+    group, = env.client.get("/api/duplicates").json()["groups"]
+    assert group["keeper"] == {"content_id": "2", "reason": "cues"}
+    assert group["blocked_reason"] is None
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    assert env.calls == []
+    env.selection.update(keeper_content_id="2", loser_content_ids=["1"])
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["incompatible_metadata", "multiple_cued_tracks", "no_available_file", "cued_file_unavailable"],
+)
+def test_duplicates_blocked_in_preview_and_on_write(duplicate_review, reason):
+    env = duplicate_review
+    if reason == "incompatible_metadata":
+        env.cache.rows[0]["duration_ms"] = 0
+    elif reason == "multiple_cued_tracks":
+        for row in env.cache.rows:
+            row["cue_count"] = 1
+    elif reason == "cued_file_unavailable":
+        env.cache.rows[1]["cue_count"] = 1
+        env.paths[1].rename(env.paths[1].with_suffix(".offline"))
+    else:
+        for path in env.paths:
+            path.rename(path.with_suffix(".offline"))
+    group, = env.client.get("/api/duplicates").json()["groups"]
+    assert group["blocked_reason"] == reason
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    assert env.calls == []
+
+
+def test_duplicates_refuse_a_different_file_at_the_path_just_opened(duplicate_review, monkeypatch):
+    from pathlib import Path
+
+    env = duplicate_review
+    keeper, other = env.paths
+    original = Path.open
+
+    def replace_once(path, *args, **kwargs):
+        opened = original(path, *args, **kwargs)
+        if path == keeper:
+            monkeypatch.setattr(Path, "open", original)
+            keeper.rename(keeper.with_suffix(".offline"))
+            keeper.write_bytes(b"a different recording")
+        return opened
+
+    monkeypatch.setattr(Path, "open", replace_once)
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    assert env.calls == []
+    assert other.read_bytes() == b"recording"
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_duplicates_roll_back_links_if_keeper_changes_during_write(
+    duplicate_review, monkeypatch, replaced
+):
+    env = duplicate_review
+    _, (track,) = seed_source(
+        env.conn, [{"spotify_track_id": "x", "status": "matched", "content_id": "2"}]
     )
+    keeper, other = env.paths
+    def replace_keeper(*args):
+        keeper.rename(keeper.with_suffix(".offline"))
+        if replaced:
+            keeper.write_bytes(b"a different recording")
 
-    response = env.client.post(
-        "/api/duplicates/resolve",
-        json={"keeper_content_id": "1", "loser_content_ids": ["2"]},
+    monkeypatch.setattr(api, "soft_delete_content", replace_keeper)
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    assert env.calls[-1] == "rollback"
+    assert repos.get_track(env.conn, track["id"])["content_id"] == "2"
+    assert not env.conn.in_transaction
+    assert other.read_bytes() == b"recording"
+
+
+def test_duplicates_roll_back_every_link_if_the_last_update_fails(duplicate_review):
+    import sqlite3
+
+    env = duplicate_review
+    _, (track,) = seed_source(
+        env.conn, [{"spotify_track_id": "x", "status": "matched", "content_id": "2"}]
     )
-    assert response.status_code == 200
-    assert deleted == []  # same file either spelling: never deleted
-    assert [f["result"] for f in response.json()["files"]] == ["kept_keeper_file"]
-
-
-def test_duplicates_resolve_validation(tmp_path, monkeypatch):
-    env = make_env(tmp_path)
-    states = {"1": ("/music/1.mp3", 0)}
-
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-
-    same = env.client.post(
-        "/api/duplicates/resolve",
-        json={"keeper_content_id": "1", "loser_content_ids": ["1"]},
+    event = env.client.post("/api/events", json={"name": "Gig", "manual": True}).json()
+    env.conn.execute(
+        "INSERT INTO event_tracks (event_id, title, status, content_id, chosen_content_id) "
+        "VALUES (?, 'Song', 'applied', '2', '2')",
+        (event["id"],),
     )
-    assert same.status_code == 400
-
-    unknown = env.client.post(
-        "/api/duplicates/resolve",
-        json={"keeper_content_id": "9", "loser_content_ids": ["1"]},
+    env.conn.execute(
+        "CREATE TRIGGER stop_update BEFORE UPDATE OF chosen_content_id ON event_tracks "
+        "BEGIN SELECT RAISE(ABORT, 'update failed'); END"
     )
-    assert unknown.status_code == 404
-
-
-def test_duplicates_resolve_trashes_a_permanent_library_loser(tmp_path, monkeypatch):
-    """Per-group confirmation makes duplicate resolution ownership-neutral."""
-    env = make_env(tmp_path, rows=_isrc_pair_rows())
-    permanent_path = str(env.storage / "rekordbox" / "Collection" / "x.mp3")
-    states = {"1": ("/music/1.mp3", 0), "2": (permanent_path, 0)}
-    deleted = []
-
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
-
-        def close(self):
-            pass
-
-    @contextmanager
-    def fake_mutate(
-        db_path,
-        backups_root,
-        *,
-        retention,
-        expected_fingerprint=None,
-        open_db,
-        invalidate_cache=None,
-        **kwargs,
-    ):
-        yield "db"
-
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(api, "mutate", fake_mutate)
-    monkeypatch.setattr(api, "reassign_memberships", lambda db, a, b: None)
-    monkeypatch.setattr(api, "soft_delete_content", lambda db, cid: None)
-    monkeypatch.setattr(api, "tcc_exists", lambda path: True)
-    monkeypatch.setattr(
-        api,
-        "delete_file",
-        lambda path, *, consent_to_permanent_delete: (
-            deleted.append(str(path)) or "trashed"
-        ),
-    )
-
-    response = env.client.post(
-        "/api/duplicates/resolve",
-        json={"keeper_content_id": "1", "loser_content_ids": ["2"]},
-    )
-    assert response.status_code == 200
-    assert response.json()["files"][0]["result"] == "trashed"
-    assert deleted == [permanent_path]
-
-
-def test_duplicates_resolve_permanent_delete_consent_428(tmp_path, monkeypatch):
-    env = make_env(tmp_path)
-    states = {"1": ("/music/1.mp3", 0), "2": ("/music/2.mp3", 1)}
-
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
-
-        def close(self):
-            pass
-
-    def refuse(path, *, consent_to_permanent_delete):
-        raise PermanentDeleteConsentRequired(Path(path), OSError("cloud volume"))
-
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(api, "tcc_exists", lambda path: True)
-    monkeypatch.setattr(api, "delete_file", refuse)
-    response = env.client.post(
-        "/api/duplicates/resolve",
-        json={"keeper_content_id": "1", "loser_content_ids": ["2"]},
-    )
-    assert response.status_code == 428
-    assert response.json()["consent"] == "permanent_delete"
+    with pytest.raises(sqlite3.IntegrityError, match="update failed"):
+        api.duplicates_resolve(env.deps, None, env.selection)
+    assert env.calls[-1] == "rollback"
+    assert repos.get_track(env.conn, track["id"])["content_id"] == "2"
+    row = env.conn.execute("SELECT content_id, chosen_content_id FROM event_tracks").fetchone()
+    assert tuple(row) == ("2", "2")
+    assert not env.conn.in_transaction
 
 
 # --- untagged ----------------------------------------------------------------------
@@ -1987,7 +1946,7 @@ def test_spotify_authorize(tmp_path):
     body = env2.client.get("/api/spotify/authorize").json()
     assert body["url"].startswith("https://accounts.spotify.com/authorize")
     assert listener.starts[0][0] == auth.handle_callback
-    assert listener.starts[0][1] is env2.deps.lock
+    assert listener.starts[0][1] is None
 
 
 def test_spotify_authorize_reports_exact_callback_port_collision(tmp_path):
@@ -2398,7 +2357,7 @@ def test_mytags_catalog(tmp_path, monkeypatch):
 
             return Cursor()
 
-        _rows = [
+        _rows: ClassVar = [
             (1, "Genre", "root"),
             (2, "Mainroom", 1),
             (3, "Situation", "root"),
@@ -2459,7 +2418,7 @@ def test_no_version_fits_makes_a_library_track_missing(tmp_path):
     """Version picker escape: conflict -> missing (match fields cleared);
     resolved rows are refused like re-match."""
     env = make_env(tmp_path)
-    source, tracks = seed_source(
+    _source, tracks = seed_source(
         env.conn,
         [
             {

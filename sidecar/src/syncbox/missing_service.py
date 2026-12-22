@@ -184,11 +184,15 @@ def set_missing_status(
             fields = {
                 "status": "ready",
                 "staging_file_path": str(path),
+                "selected_local_path": str(path),
+                "selected_local_sha256": sha256,
+                "content_id": None,
                 "confidence": 100,
             }
             if scope == "event":
-                fields["selected_local_path"] = str(path)
-                fields["selected_local_sha256"] = sha256
+                fields["chosen_content_id"] = None
+            else:
+                fields["match_method"] = "manual"
         assignments = ", ".join(f"{column} = ?" for column in fields)
         conn.execute(
             f"UPDATE {table} SET {assignments}, updated_at = datetime('now') "

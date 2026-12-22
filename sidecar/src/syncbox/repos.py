@@ -1,9 +1,8 @@
 """Thin data access over the app DB (SPEC-UNIFIED 4/5.6, migration 0002).
 
 Plain SQL over the manual-transaction sqlite3 connection from
-appdb.open_app_db - no ORM. Multi-statement writes use explicit
-BEGIN/COMMIT (same pattern as settings.update); single statements ride
-autocommit. Tags/stats are JSON-encoded TEXT columns, decoded on read.
+appdb.open_app_db. Multi-statement writes use explicit transactions.
+Tags/stats are JSON-encoded TEXT columns, decoded on read.
 
 Load-bearing rules owned here:
 - add_source validates the Spotify playlist id SHAPE (22 base62 chars);
@@ -16,6 +15,7 @@ Load-bearing rules owned here:
 import json
 import re
 import sqlite3
+from contextlib import contextmanager
 
 _PLAYLIST_ID = re.compile(r"^[0-9A-Za-z]{22}$")
 
@@ -39,6 +39,24 @@ _TRACK_COLUMNS = (
     "tags",
     "prior_status",
 )
+
+
+@contextmanager
+def transaction(conn):
+    """Commit a unit of work, or join the caller's transaction if nested.
+
+    SQLite resolves identical savepoint names from innermost to outermost.
+    Releasing an inner savepoint never commits the outer transaction.
+    """
+    conn.execute("SAVEPOINT syncbox_write")
+    try:
+        yield
+        conn.execute("RELEASE syncbox_write")
+    except BaseException:
+        if conn.in_transaction:  # SQLite rolls some I/O failures back itself.
+            conn.execute("ROLLBACK TO syncbox_write")
+            conn.execute("RELEASE syncbox_write")
+        raise
 
 
 def _row_to_dict(row: sqlite3.Row, json_fields=("tags",)) -> dict:
@@ -120,8 +138,7 @@ def replace_source_tracks(conn, source_id: int, rows: list[dict]) -> None:
     NULL. Keyed on (source_id, spotify_track_id), so existing row ids are
     stable across syncs.
     """
-    conn.execute("BEGIN")
-    try:
+    with transaction(conn):
         for row in rows:
             values = {column: row.get(column) for column in _TRACK_COLUMNS}
             values["tags"] = json.dumps(list(values["tags"] or []))
@@ -136,10 +153,6 @@ def replace_source_tracks(conn, source_id: int, rows: list[dict]) -> None:
                 """,
                 (source_id, *values.values()),
             )
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
 
 
 def list_source_tracks(conn, source_id: int) -> list[dict]:

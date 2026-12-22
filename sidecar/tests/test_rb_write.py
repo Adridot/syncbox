@@ -6,12 +6,12 @@ fixture and runs the FULL mutate unit-of-work on a copy.
 
 import shutil
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
 from syncbox import rb
 from syncbox.rb_write import (
-    audio_metadata,
     add_content,
     audio_metadata,
     find_or_create_album,
@@ -70,7 +70,7 @@ def test_audio_metadata_reads_standard_tags_and_stream_properties(
 
     class Audio:
         info = Info()
-        tags = {
+        tags: ClassVar = {
             "title": ["Title"],
             "artist": ["Artist"],
             "album": ["Album"],
@@ -113,7 +113,7 @@ def test_audio_metadata_tolerates_a_missing_title_and_an_unreadable_file(
 
     class Untitled:
         info = None
-        tags = {"title": ["   "], "artist": ["Artist"]}  # blank = no usable title
+        tags: ClassVar = {"title": ["   "], "artist": ["Artist"]}  # blank = no usable title
 
     monkeypatch.setattr(
         "syncbox.rb_write.MutagenFile", lambda *args, **kwargs: Untitled()
@@ -297,8 +297,8 @@ def test_full_write_flow_through_mutate(tmp_path, monkeypatch):
         find_or_create_artist,
         find_or_create_mytag,
         open_rekordbox,
-        soft_delete_content,
         reactivate_content,
+        soft_delete_content,
         tag_content,
     )
     from syncbox.safety.mutate import mutate
@@ -432,14 +432,16 @@ def test_reassign_memberships_moves_active_links_to_keeper(tmp_path):
         tag_id = str(tag.ID)
 
     conn = rb.open_readonly(db_path)
-    loser_playlists = [
-        str(pid)
-        for (pid,) in conn.execute(
-            "SELECT PlaylistID FROM djmdSongPlaylist"
-            " WHERE ContentID = ? AND rb_local_deleted = 0",
-            (loser["content_id"],),
-        )
-    ]
+    def playlist_positions(connection, *content_ids):
+        placeholders = ", ".join("?" for _ in content_ids)
+        return connection.execute(
+            "SELECT PlaylistID, TrackNo FROM djmdSongPlaylist"
+            f" WHERE ContentID IN ({placeholders}) AND rb_local_deleted = 0"
+            " ORDER BY PlaylistID, TrackNo",
+            content_ids,
+        ).fetchall()
+
+    before = playlist_positions(conn, loser["content_id"], keeper["content_id"])
     loser_tags = [
         str(tid)
         for (tid,) in conn.execute(
@@ -449,7 +451,7 @@ def test_reassign_memberships_moves_active_links_to_keeper(tmp_path):
         )
     ]
     conn.close()
-    assert loser_playlists and tag_id in loser_tags
+    assert before and tag_id in loser_tags
 
     with mutate(db_path, backups, open_db=open_rekordbox) as db:
         reassign_memberships(db, loser["content_id"], keeper["content_id"])
@@ -464,15 +466,8 @@ def test_reassign_memberships_moves_active_links_to_keeper(tmp_path):
             (loser["content_id"],),
         ).fetchone()[0]
         assert left == 0
-    # keeper: exactly ONE active link per playlist/tag the loser had (5.4)
-    for pid in loser_playlists:
-        active = conn.execute(
-            "SELECT TrackNo FROM djmdSongPlaylist"
-            " WHERE ContentID = ? AND PlaylistID = ? AND rb_local_deleted = 0",
-            (keeper["content_id"], pid),
-        ).fetchall()
-        assert len(active) == 1
-        assert int(active[0][0] or 0) >= 1  # a real TrackNo, never 0
+    # Playlist positions are ordered occurrences. MyTags are unique.
+    assert playlist_positions(conn, keeper["content_id"]) == before
     for tid in loser_tags:
         active = conn.execute(
             "SELECT COUNT(*) FROM djmdSongMyTag"
@@ -483,21 +478,12 @@ def test_reassign_memberships_moves_active_links_to_keeper(tmp_path):
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()
 
-    # idempotent: the consent-retry re-run (loser already soft-deleted with
-    # no active links) changes nothing
+    # Repeating the operation with no active loser links changes nothing.
     with mutate(db_path, backups, open_db=open_rekordbox) as db:
         reassign_memberships(db, loser["content_id"], keeper["content_id"])
 
     conn = rb.open_readonly(db_path)
-    for pid in loser_playlists:
-        assert (
-            conn.execute(
-                "SELECT COUNT(*) FROM djmdSongPlaylist"
-                " WHERE ContentID = ? AND PlaylistID = ? AND rb_local_deleted = 0",
-                (keeper["content_id"], pid),
-            ).fetchone()[0]
-            == 1
-        )
+    assert playlist_positions(conn, keeper["content_id"]) == before
     conn.close()
 
 

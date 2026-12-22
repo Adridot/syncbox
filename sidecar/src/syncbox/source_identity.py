@@ -3,6 +3,56 @@
 import hashlib
 from pathlib import Path
 
+from syncbox import matching
+from syncbox.safety.mutate import StaleSnapshotError
+from syncbox.safety.paths import resolve_stored_path
+
+
+def available_path(row, storage_root):
+    """Recheck the volume at write time, independently of the DB fingerprint."""
+    if not row or not matching.local_candidate(row):
+        return None
+    path = row.get("resolved_path")
+    if not path and row.get("file_path"):
+        path = resolve_stored_path(row["file_path"], storage_root)
+    if not path or not Path(path).is_file():
+        return None
+    try:
+        with Path(path).open("rb") as audio:
+            return Path(path) if audio.read(1) else None
+    except OSError:
+        return None
+
+
+def valid_link(conn, track, content, storage_root):
+    path = available_path(content, storage_root)
+    if path is None:
+        return False
+    if track.get("selected_local_path"):
+        return eligible_file(conn, track, path)
+    if track.get("chosen_content_id") is not None:
+        return track["chosen_content_id"] == str(content["content_id"])
+    if track.get("match_method") == "manual":
+        return True
+    if exact_source(track):
+        return matching.find_recording(track, [content]) is not None or eligible_file(
+            conn, track, path
+        )
+    return not matching.conflicting_versions(track, content)
+
+
+def require_current_audio(conn, track, current, storage_root):
+    """The backup may have taken minutes since preflight. Recheck before writing."""
+    if track["status"] == "ready":
+        valid = eligible_file(conn, track, track.get("staging_file_path"))
+    else:
+        content = current.get(str(track["content_id"]))
+        valid = valid_link(conn, track, content, storage_root)
+    if not valid:
+        raise StaleSnapshotError(
+            "The audio selection changed during preparation. Retry the operation."
+        )
+
 
 def exact_source(track):
     return track.get("source_provider") in {"deezer", "youtube", "soundcloud"}
@@ -11,26 +61,38 @@ def exact_source(track):
 def eligible_file(conn, track, path):
     if not path or Path(path).is_symlink() or not Path(path).is_file():
         return False
-    if not exact_source(track):
-        return True
     path = Path(path).resolve()
     selected = track.get("selected_local_path")
-    if selected and Path(selected).resolve() == path and track.get("selected_local_sha256"):
+    if selected:
+        if Path(selected).resolve() != path or not track.get("selected_local_sha256"):
+            return False
         try:
             with path.open("rb") as audio:
-                return hashlib.file_digest(audio, "sha256").hexdigest() == track["selected_local_sha256"]
+                return (
+                    hashlib.file_digest(audio, "sha256").hexdigest()
+                    == track["selected_local_sha256"]
+                )
         except OSError:
             return False
+    if not exact_source(track):
+        return True
     for job in conn.execute(
         "SELECT published_path, published_sha256 FROM acquisition_jobs "
         "WHERE provider = ? AND effective_source_item_id = ? AND phase IN ('publishing', 'published')",
         (track["source_provider"], track.get("source_item_id")),
     ):
-        if not job["published_path"] or not job["published_sha256"] or Path(job["published_path"]).resolve() != path:
+        if (
+            not job["published_path"]
+            or not job["published_sha256"]
+            or Path(job["published_path"]).resolve() != path
+        ):
             continue
         try:
             with path.open("rb") as audio:
-                if hashlib.file_digest(audio, "sha256").hexdigest() == job["published_sha256"]:
+                if (
+                    hashlib.file_digest(audio, "sha256").hexdigest()
+                    == job["published_sha256"]
+                ):
                     return True
         except OSError:
             continue
@@ -41,6 +103,8 @@ def known_file(conn, track):
     for path in (track.get("staging_file_path"), track.get("selected_local_path")):
         if eligible_file(conn, track, path):
             return str(Path(path).resolve())
+    if track.get("selected_local_path") or not exact_source(track):
+        return None
     for job in conn.execute(
         "SELECT published_path FROM acquisition_jobs WHERE provider = ? AND effective_source_item_id = ? "
         "AND phase IN ('publishing', 'published') ORDER BY id DESC",
@@ -61,9 +125,17 @@ def relocate_provenance(conn, source, destination, *, collection_content_id=None
     conn.execute("SAVEPOINT relocate_source_provenance")
     try:
         identities = set()
-        for job in conn.execute("SELECT id, provider, effective_source_item_id, published_path, published_sha256 FROM acquisition_jobs WHERE published_path IS NOT NULL"):
-            if Path(job["published_path"]).resolve() == source and job["published_sha256"] == digest:
-                conn.execute("UPDATE acquisition_jobs SET published_path = ?, output_path = ? WHERE id = ?", (str(destination), str(destination), job["id"]))
+        for job in conn.execute(
+            "SELECT id, provider, effective_source_item_id, published_path, published_sha256 FROM acquisition_jobs WHERE published_path IS NOT NULL"
+        ):
+            if (
+                Path(job["published_path"]).resolve() == source
+                and job["published_sha256"] == digest
+            ):
+                conn.execute(
+                    "UPDATE acquisition_jobs SET published_path = ?, output_path = ? WHERE id = ?",
+                    (str(destination), str(destination), job["id"]),
+                )
                 if collection_content_id is not None:
                     # Retained audio now belongs to the collection; its proof must
                     # survive the event/event-track ON DELETE CASCADE actions.
@@ -73,15 +145,32 @@ def relocate_provenance(conn, source, destination, *, collection_content_id=None
                         (str(collection_content_id), job["id"]),
                     )
                 identities.add((job["provider"], job["effective_source_item_id"]))
-        for row in conn.execute("SELECT * FROM event_tracks WHERE source_provider IN ('deezer', 'youtube', 'soundcloud')"):
-            track = dict(row)
-            selected = track.get("selected_local_path")
-            explicit = selected and Path(selected).resolve() == source and track.get("selected_local_sha256") == digest
-            if explicit:
-                conn.execute("UPDATE event_tracks SET selected_local_path = ? WHERE id = ?", (str(destination), track["id"]))
-            staging = track.get("staging_file_path")
-            if staging and Path(staging).resolve() == source and (explicit or (track["source_provider"], track["source_item_id"]) in identities):
-                conn.execute("UPDATE event_tracks SET staging_file_path = ? WHERE id = ?", (str(destination), track["id"]))
+        for table in ("event_tracks", "library_tracks"):
+            for row in conn.execute(
+                f"SELECT id, selected_local_path, staging_file_path FROM {table} "
+                "WHERE selected_local_sha256 = ? AND selected_local_path IS NOT NULL",
+                (digest,),
+            ):
+                if Path(row["selected_local_path"]).resolve() != source:
+                    continue
+                staging = row["staging_file_path"]
+                if staging and Path(staging).resolve() == source:
+                    staging = str(destination)
+                conn.execute(
+                    f"UPDATE {table} SET selected_local_path = ?, staging_file_path = ? WHERE id = ?",
+                    (str(destination), staging, row["id"]),
+                )
+        for provider, item_id in identities:
+            for row in conn.execute(
+                "SELECT id, staging_file_path FROM event_tracks WHERE source_provider = ? "
+                "AND source_item_id = ? AND selected_local_path IS NULL AND staging_file_path IS NOT NULL",
+                (provider, item_id),
+            ):
+                if Path(row["staging_file_path"]).resolve() == source:
+                    conn.execute(
+                        "UPDATE event_tracks SET staging_file_path = ? WHERE id = ?",
+                        (str(destination), row["id"]),
+                    )
         conn.execute("RELEASE relocate_source_provenance")
     except BaseException:
         conn.execute("ROLLBACK TO relocate_source_provenance")

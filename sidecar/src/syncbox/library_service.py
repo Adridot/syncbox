@@ -24,14 +24,14 @@ apply_to_rekordbox() is the ONLY bridge from library rows into master.db:
 from contextlib import nullcontext
 from datetime import datetime
 
-from syncbox import repos
+from syncbox import repos, source_identity
 from syncbox.rb import open_readonly
 from syncbox.rb_write import (
     apply_tag_delta,
     import_recording,
     open_rekordbox,
 )
-from syncbox.safety.mutate import mutate
+from syncbox.safety.mutate import BackupRotation, mutate
 from syncbox.staging import reclassify_stale_ready
 from syncbox.sync import sync_source
 
@@ -82,20 +82,33 @@ def _collect_tracks(spotify_client, first_payload: dict) -> list[dict]:
         page = first_payload.get("tracks")
     if not isinstance(page, dict):
         raise ConflictError(
-            "Spotify did not return playlist items; use a playlist owned by "
-            "the connected account or one it collaborates on"
+            "Spotify did not return playlist items. Check playlist visibility "
+            "and access for the connected account."
         )
+    expected = page.get("total")
+    received = 0
+    visited = set()
     while True:
         items = page.get("items")
         if not isinstance(items, list):
             raise ConflictError("Spotify returned an invalid playlist items page")
+        # Compare raw counts before filtering episodes and unavailable tracks.
+        # A partial page must never look like the user removed the rest.
+        if page.get("offset", received) != received:
+            raise ConflictError("Spotify returned inconsistent playlist pages")
+        received += len(items)
         for item in items:
             mapped = _spotify_track(item)
             if mapped is not None:
                 tracks.append(mapped)
         next_url = page.get("next")
         if not next_url:
+            if expected is not None and received != expected:
+                raise ConflictError("Spotify returned an incomplete playlist")
             return tracks
+        if not isinstance(next_url, str) or next_url in visited:
+            raise ConflictError("Spotify returned invalid playlist pagination")
+        visited.add(next_url)
         page = spotify_client.get(next_url)
 
 
@@ -147,12 +160,17 @@ def sync_one_source(conn, spotify_client, cache, storage_root, source, *, lock=N
     snapshot_id = payload.get("snapshot_id")
     unchanged = bool(snapshot_id) and snapshot_id == source.get("snapshot_id")
     spotify_tracks = None if unchanged else _collect_tracks(spotify_client, payload)
-    with lock or nullcontext():
-        source = repos.get_source(conn, source["id"])  # as it is NOW
-        if source is None:
+    with lock or nullcontext(), repos.transaction(conn):
+        current = repos.get_source(conn, source["id"])
+        if current is None:
             raise KeyError("this playlist is no longer followed")
+        if any(
+            current[key] != source.get(key)
+            for key in ("spotify_playlist_id", "snapshot_id", "enabled")
+        ):
+            raise ConflictError("the playlist changed while syncing; run it again")
         return _store_sync(
-            conn, cache, storage_root, source, payload, spotify_tracks, started
+            conn, cache, storage_root, current, payload, spotify_tracks, started
         )
 
 
@@ -264,12 +282,29 @@ def apply_to_rekordbox(
     if not tracks:
         return {"imported": 0, "reclassified_missing": reclassified}
 
-    tag_ids = library_tag_ids(db_path, {name for t in tracks for name in t["tags"]})
-
     # Refresh the snapshot so mutate's freshness guard covers exactly what
     # this apply is based on (the cache invalidates itself on commit).
     collection = list(cache.get(storage_root))
+    current = {str(row["content_id"]): row for row in collection}
+    with repos.transaction(conn):
+        for track in tracks:
+            if track["status"] == "ready":
+                continue
+            content = current.get(str(track["content_id"]))
+            if not source_identity.valid_link(conn, track, content, storage_root):
+                conn.execute(
+                    "UPDATE library_tracks SET status = 'missing', content_id = NULL, "
+                    "confidence = NULL, updated_at = datetime('now') WHERE id = ?",
+                    (track["id"],),
+                )
+                track["status"] = "missing"
+                reclassified.append(track["id"])
+    tracks = [t for t in tracks if t["status"] in IMPORTABLE_STATUSES]
+    if not tracks:
+        return {"imported": 0, "reclassified_missing": reclassified}
+    tag_ids = library_tag_ids(db_path, {name for t in tracks for name in t["tags"]})
     imported: list[tuple[int, str]] = []
+    rotation = BackupRotation()
     with mutate(
         db_path,
         backups_root,
@@ -278,12 +313,14 @@ def apply_to_rekordbox(
         open_db=open_rekordbox,
         invalidate_cache=cache.invalidate,
         app_db_path=app_db_path,
+        rotation=rotation,
         backup_reason="library_apply",
     ) as db:
         for track in tracks:
-            content_id = track["content_id"] or import_recording(
-                db, track, collection, storage_root
-            )
+            source_identity.require_current_audio(conn, track, current, storage_root)
+            content_id = track["content_id"]
+            if track["status"] == "ready":
+                content_id = import_recording(db, track, collection, storage_root)
             # D16: tag edits are add/remove deltas, never a union overwrite.
             apply_tag_delta(
                 db, content_id, add_tag_ids=[tag_ids[name] for name in track["tags"]]
@@ -303,4 +340,5 @@ def apply_to_rekordbox(
     except BaseException:
         conn.execute("ROLLBACK")
         raise
+    rotation.finish()
     return {"imported": len(tracks), "reclassified_missing": reclassified}

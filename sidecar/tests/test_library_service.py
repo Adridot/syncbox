@@ -431,7 +431,7 @@ def test_sync_fails_closed_when_playlist_items_are_unavailable(
     before = repos.list_source_tracks(conn, source["id"])
     client, _ = make_client(api_ok({"name": "Metadata only", "snapshot_id": "s2"}))
 
-    with pytest.raises(ConflictError, match="owned by the connected account"):
+    with pytest.raises(ConflictError, match="Check playlist visibility"):
         sync_one_source(conn, client, FakeCache([]), tmp_path, source)
 
     assert repos.list_source_tracks(conn, source["id"]) == before
@@ -785,6 +785,15 @@ def test_one_recording_in_two_playlists_is_one_rekordbox_entry(
     assert {t["content_id"] for t in repos.list_tracks(conn)} == {"C1"}
 
 
+def _local_cache(tmp_path, *ids):
+    rows = []
+    for content_id in ids:
+        path = tmp_path / f"{content_id}.mp3"
+        path.write_bytes(b"fixture")
+        rows.append({"content_id": content_id, "resolved_path": str(path)})
+    return FakeCache(rows)
+
+
 def test_apply_writes_each_track_its_own_tags_across_sources_in_one_mutate(
     conn, source, tmp_path, monkeypatch
 ):
@@ -817,7 +826,7 @@ def test_apply_writes_each_track_its_own_tags_across_sources_in_one_mutate(
     )
 
     result = apply_to_rekordbox(
-        conn, tmp_path / "m.db", tmp_path / "b", FakeCache([]), tmp_path,
+        conn, tmp_path / "m.db", tmp_path / "b", _local_cache(tmp_path, "C1", "C2"), tmp_path,
         [t["id"] for t in repos.list_tracks(conn)],
     )
 
@@ -848,7 +857,7 @@ def test_a_tag_added_after_the_first_apply_can_still_be_applied(conn, source, tm
     )
     [track] = repos.list_tracks(conn)
     apply_to_rekordbox(
-        conn, tmp_path / "m.db", tmp_path / "b", FakeCache([]), tmp_path, [track["id"]]
+        conn, tmp_path / "m.db", tmp_path / "b", _local_cache(tmp_path, "C1"), tmp_path, [track["id"]]
     )
     assert tagged == {"C1": ["Old", "New"]}
 
@@ -899,10 +908,13 @@ def test_apply_unknown_track_raises_key_error(conn, source, tmp_path):
 
 
 @needs_fixture
-def test_apply_to_rekordbox_tags_and_imports(conn, source, tmp_path):
+def test_apply_to_rekordbox_tags_and_imports(conn, source, tmp_path, monkeypatch):
+    import wave
+
     from syncbox import rb
     from syncbox.rb_write import find_or_create_mytag, open_rekordbox
     from syncbox.safety.mutate import mutate
+    from syncbox.safety.paths import stored_form
 
     live = tmp_path / "live"
     live.mkdir()
@@ -912,12 +924,21 @@ def test_apply_to_rekordbox_tags_and_imports(conn, source, tmp_path):
     backups = tmp_path / "backups"
     storage = tmp_path / "storage"
 
+    # Treat the original collection as offline, even on the owner's machine.
+    audio = tmp_path / "local.wav"
+    with wave.open(str(audio), "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\x00\x00" * 8000)
+    monkeypatch.setattr(rb, "tcc_exists", lambda path: path == audio and path.is_file())
     cache = rb.SnapshotCache(db_path)
-    target = cache.get(storage)[0]["content_id"]
+    target = next(r["content_id"] for r in cache.get(storage) if r["resolved_path"])
 
-    # 5.6: the library MyTag must PRE-EXIST - create it first via rb_write
-    # inside a mutate, exactly like a user would have in Rekordbox.
-    with mutate(db_path, backups, open_db=open_rekordbox) as db:
+    # 5.6: the library MyTag must pre-exist. Keep setup backups separate.
+    with mutate(
+        db_path, tmp_path / "setup-backups", open_db=open_rekordbox,
+        invalidate_cache=cache.invalidate,
+    ) as db:
+        rb_write.relink_content_path(db, target, stored_form(audio, storage))
         tag = find_or_create_mytag(db, "Syncbox Lib IT", "Genre")
         tag_id = tag.ID
 
@@ -952,31 +973,52 @@ def test_apply_to_rekordbox_tags_and_imports(conn, source, tmp_path):
     ro.close()
     assert links == 1
 
-    # idempotent re-apply: no duplicate link row, still exactly one
-    repos.set_track_status(conn, row["id"], "ready")
-    apply_to_rekordbox(conn, db_path, backups, cache, storage, [row["id"]])
+    # Reapply the imported row as-is. Reclassification would also leave one link.
+    again = apply_to_rekordbox(conn, db_path, backups, cache, storage, [row["id"]])
+    assert again == {"imported": 1, "reclassified_missing": []}
+    reapplied = repos.get_track(conn, row["id"])
+    assert reapplied["status"] == "imported"
+    assert reapplied["content_id"] == target
     ro = rb.open_readonly(db_path)
     links = ro.execute(
-        "SELECT COUNT(*) FROM djmdSongMyTag WHERE ContentID = ? AND MyTagID = ?",
+        "SELECT rb_local_deleted FROM djmdSongMyTag WHERE ContentID = ? AND MyTagID = ?",
         (target, tag_id),
-    ).fetchone()[0]
+    ).fetchall()
     ro.close()
-    assert links == 1
+    assert links == [(0,)]  # Exactly one link, still active.
 
 
 @needs_fixture
-def test_apply_conflicts_on_missing_mytag_and_writes_nothing(conn, source, tmp_path):
+def test_apply_conflicts_on_missing_mytag_and_writes_nothing(
+    conn, source, tmp_path, monkeypatch
+):
+    import wave
+
     from syncbox import rb
+    from syncbox.safety.mutate import mutate
+    from syncbox.safety.paths import stored_form
 
     live = tmp_path / "live"
     live.mkdir()
     db_path = live / "master.db"
     shutil.copy2(FIXTURE, db_path)
+    shutil.copy2(TESTDATA / "masterPlaylists6.xml", live / "masterPlaylists6.xml")
     backups = tmp_path / "backups"
     storage = tmp_path / "storage"
 
+    # Keep the audio valid so the conflict cannot be masked by reclassification.
+    audio = tmp_path / "local.wav"
+    with wave.open(str(audio), "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\x00\x00" * 8000)
+    monkeypatch.setattr(rb, "tcc_exists", lambda path: path == audio and path.is_file())
     cache = rb.SnapshotCache(db_path)
-    target = cache.get(storage)[0]["content_id"]
+    target = next(r["content_id"] for r in cache.get(storage) if r["resolved_path"])
+    with mutate(
+        db_path, tmp_path / "setup-backups", open_db=rb_write.open_rekordbox,
+        invalidate_cache=cache.invalidate,
+    ) as db:
+        rb_write.relink_content_path(db, target, stored_form(audio, storage))
 
     repos.update_source(conn, source["id"], tags=["No Such Syncbox Tag"])
     src = repos.get_source(conn, source["id"])

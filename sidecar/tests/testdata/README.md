@@ -20,7 +20,7 @@ after execution.
 - `master.db`
 - `masterPlaylists6.xml`
 
-The XML file is required because three of the ten selected tests copy it unconditionally.
+The XML file is required by the library apply and event lifecycle tests, including their setup writes.
 
 ### Optional files
 
@@ -28,9 +28,12 @@ The XML file is required because three of the ten selected tests copy it uncondi
 - `master.db-shm`
 - `master.db-journal`
 
-The ten POC #4 tests do not consume ANLZ or audio files.
+The POC #4 tests require no source audio or ANLZ files. The library apply
+and event lifecycle tests relink selected tracks in disposable database
+copies to temporary WAV files. Setup backups are kept separate from the
+backups counted during each operation.
 
-The database must be a representative Rekordbox 7.x collection. Current assertions require more than 1,000 active tracks, varied metadata, at least one unique ISRC, tagged and untagged tracks, playlist membership, and at least one structural Smart Fix. A small or unusually clean fixture may fail honestly.
+The database must be a representative Rekordbox 7.x collection. Current assertions require more than 1,000 active tracks, varied metadata, a tagged local track, an untagged local track with a title, artist and unique ISRC, playlist membership, and at least one structural Smart Fix. A small or unusually clean fixture may fail honestly.
 
 ### Commands
 

@@ -366,7 +366,9 @@ def test_execution_rejects_any_plan_change_before_cleanup(conn, tmp_path, monkey
 
 def test_preview_refuses_a_mytag_shared_by_two_app_events(conn, tmp_path):
     first = create_event(conn, tmp_path / "storage", "Shared Event")
-    create_event(conn, tmp_path / "storage", "Shared Event")
+    second = create_event(conn, tmp_path / "storage", "Other Event")
+    # Legacy databases can still contain shared tags.
+    conn.execute("UPDATE events SET default_tag = 'Shared Event' WHERE id = ?", (second["id"],))
     with pytest.raises(event_delete.EventMigrationError, match="shared"):
         event_delete.delete_event(
             conn,

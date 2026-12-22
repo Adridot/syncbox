@@ -22,7 +22,8 @@ from mutagen import File as MutagenFile
 from pyrekordbox.db6 import Rekordbox6Database, tables
 from pyrekordbox.db6.smartlist import LogicalOperator, Operator, SmartList
 
-from syncbox.matching import find_recording
+from syncbox import source_identity
+from syncbox.matching import _isrc, find_recording
 from syncbox.safety.paths import stored_form
 from syncbox.safety.statuses import reactivate_values, soft_delete_values
 from syncbox.spotify import SPOTIFY_TRACK_PREFIX
@@ -443,7 +444,7 @@ def audio_metadata(path: Path) -> dict:
     """
     try:
         audio = MutagenFile(str(path), easy=True)
-    except Exception:
+    except Exception:  # noqa: BLE001 - unreadable tags from any supported decoder
         return {}
     if audio is None:
         return {}
@@ -599,9 +600,16 @@ def import_recording(db, track: dict, collection: list[dict], storage_root) -> s
     by_hand = (
         track.get("chosen_content_id") is not None  # event track
         or track.get("match_method") == "manual"  # library track
+        or track.get("selected_local_path")
+        or source_identity.exact_source(track)
     )
-    if not by_hand:
-        content_id = find_recording(track, collection)
+    wanted = _isrc(track.get("isrc"))
+    if wanted and not by_hand:
+        content_id = find_recording(track, [
+            row for row in collection
+            if _isrc(row.get("isrc")) == wanted
+            and source_identity.available_path(row, storage_root)
+        ])
         if content_id is not None:
             return str(content_id)
     metadata = {
@@ -610,7 +618,10 @@ def import_recording(db, track: dict, collection: list[dict], storage_root) -> s
     content = add_content(
         db, track["staging_file_path"], metadata, storage_root=storage_root
     )
-    collection.append({**metadata, "content_id": str(content.ID)})
+    collection.append({
+        **metadata, "content_id": str(content.ID),
+        "resolved_path": track["staging_file_path"],
+    })
     return str(content.ID)
 
 
@@ -645,12 +656,11 @@ def reassign_memberships(db, from_content_id: str, to_content_id: str) -> None:
     playlist and MyTag memberships onto the keeper, BEFORE the loser row is
     soft-deleted.
 
-    Same discipline as tag_content/untag_content: never rewrite a link row's
-    ContentID in place - the keeper gets an equivalent link (created with the
-    byte-identical NEW_ROW_STATUS tuple, or a soft-deleted one reactivated)
-    and the loser's link is soft-deleted. Idempotent: a loser with no active
-    links (e.g. a consent-retry after the mutation already committed) is a
-    no-op. Cues stay with the loser row - they describe its audio file.
+    MyTags are a set. A playlist is a sequence and may contain several
+    occurrences of either copy. Replace each active occurrence at its own
+    position, including when the keeper already appears elsewhere.
+    Repeating the operation finds no active loser links and does nothing.
+    Cues stay with their audio file. The caller refuses losers with cues.
     """
     from_id, to_id = str(from_content_id), str(to_content_id)
     for tag_link in db.query(tables.DjmdSongMyTag).filter_by(ContentID=from_id).all():
@@ -661,33 +671,16 @@ def reassign_memberships(db, from_content_id: str, to_content_id: str) -> None:
     for song in db.query(tables.DjmdSongPlaylist).filter_by(ContentID=from_id).all():
         if int(song.rb_local_deleted or 0):
             continue
-        existing = (
-            db.query(tables.DjmdSongPlaylist)
-            .filter_by(ContentID=to_id, PlaylistID=song.PlaylistID)
-            .one_or_none()
+        db.add(
+            tables.DjmdSongPlaylist.create(
+                ID=_new_id(db, tables.DjmdSongPlaylist),
+                PlaylistID=song.PlaylistID,
+                ContentID=to_id,
+                TrackNo=song.TrackNo,
+                UUID=str(uuid.uuid4()),
+                **NEW_ROW_STATUS,
+            )
         )
-        if existing is None:
-            track_no = max(
-                (
-                    int(row.TrackNo or 0)
-                    for row in db.query(tables.DjmdSongPlaylist).filter_by(
-                        PlaylistID=song.PlaylistID
-                    )
-                ),
-                default=0,
-            )
-            db.add(
-                tables.DjmdSongPlaylist.create(
-                    ID=_new_id(db, tables.DjmdSongPlaylist),
-                    PlaylistID=song.PlaylistID,
-                    ContentID=to_id,
-                    TrackNo=track_no + 1,
-                    UUID=str(uuid.uuid4()),
-                    **NEW_ROW_STATUS,
-                )
-            )
-        elif int(existing.rb_local_deleted or 0):
-            _apply(existing, reactivate_values())
         _apply(song, soft_delete_values())
     db.flush()
 

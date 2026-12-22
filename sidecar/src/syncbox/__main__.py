@@ -76,7 +76,7 @@ def compose(data_dir=None, *, oauth_listener=None):
     )
     # The auth reads the client id THROUGH deps.settings, never a captured
     # Settings: the all-data import (5.10) swaps deps.conn/settings live.
-    auth = SpotifyAuth(lambda: deps.settings.get("spotify_client_id"), secrets)
+    auth = SpotifyAuth(lambda: deps.settings.get("spotify_client_id"), secrets, state_lock=deps.lock)
     deps.spotify_auth = auth
     deps.spotify_client = SpotifyClient(auth)
     app = api.build_app(deps)
@@ -151,41 +151,46 @@ def main(argv=None) -> int:
             return 2
         return _packaging_check()
 
-    app = compose()
-    # Single-instance ownership FIRST: the exclusive port bind is the lock.
-    # Only after it is held may interrupted jobs be requeued and the worker
-    # started — a second sidecar must fail here without touching the first
-    # instance's live queue.
+    # Composition itself can replay a restore and migrate the database.
+    # A second instance must never reach either operation.
     try:
         api_socket = server.bind_api_socket()
     except server.PortInUseError as exc:
         log.error("%s", exc)
-        app.state.secrets.close()
-        app.state.deps.conn.close()
         return 1
-    app.state.deps.acquisition_worker = api.AcquisitionWorker(app.state.deps)
-    app.state.deps.acquisition_worker.start()
-    app.state.deps.link_import_worker = api.LinkImportWorker(app.state.deps)
-    app.state.deps.link_import_worker.start()
-    log.info("syncbox sidecar starting on http://%s:%s", server.HOST, server.PORT)
+    with contextlib.closing(api_socket):
+        try:
+            app = compose()
+        except api.MutationBlockedError as exc:
+            log.error("Cannot resume the interrupted restore. %s", exc)
+            return 1
+        return _serve(app, api_socket)
+
+
+def _serve(app, api_socket) -> int:
+    deps = app.state.deps
     try:
+        deps.acquisition_worker = api.AcquisitionWorker(deps)
+        deps.acquisition_worker.start()
+        deps.link_import_worker = api.LinkImportWorker(deps)
+        deps.link_import_worker.start()
+        log.info("syncbox sidecar starting on http://%s:%s", server.HOST, server.PORT)
         asyncio.run(server.serve(app, sockets=[api_socket]))
     finally:
-        with contextlib.suppress(OSError):
-            api_socket.close()
         worker_stopped = (
-            app.state.deps.acquisition_worker is None
-            or app.state.deps.acquisition_worker.stop()
+            deps.acquisition_worker is None or deps.acquisition_worker.stop()
         )
-        preview_stopped = app.state.deps.link_import_worker.stop()
-        app.state.deps.oauth_listener.stop()
-        app.state.deps.oauth_listener.wait_closed()
+        preview_stopped = (
+            deps.link_import_worker is None or deps.link_import_worker.stop()
+        )
+        deps.oauth_listener.stop()
+        deps.oauth_listener.wait_closed()
         # 6.6 handshake tail: SQLCipher secrets store and app DB closed
         # before the process exits, so a clean stop never needs the shell's
         # kill of last resort to reclaim them.
         if worker_stopped and preview_stopped:
             app.state.secrets.close()
-            app.state.deps.conn.close()
+            deps.conn.close()
         else:
             log.warning(
                 "acquisition worker is still stopping; process exit will close its resources"

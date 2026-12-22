@@ -5,10 +5,11 @@ Uses the D19 normalization pipeline from matching.py - never a local fork.
 """
 
 from dataclasses import dataclass, field
+from itertools import combinations
 
 from rapidfuzz import fuzz
 
-from syncbox.matching import normalize, similarity
+from syncbox.matching import _isrc, conflicting_versions, normalize, similarity
 
 ISRC_CONFIDENCE = 99
 ISRC_DIVERGENT_CONFIDENCE = 60
@@ -25,7 +26,7 @@ class DuplicateGroup:
     content_ids: list[str]
     confidence: int
     method: str  # isrc | fuzzy
-    warning: bool = False  # divergent-title ISRC group: excluded from bulk
+    warning: bool = False  # incompatible evidence prevents resolution
     reasons: dict = field(default_factory=dict)
 
 
@@ -35,6 +36,36 @@ def _group_key(content_ids) -> str:
 
 def _signature(track) -> str:
     return f"{normalize(track.get('artist'))} {normalize(track.get('title'))}".strip()
+
+
+def _coherent(members: list[dict], *, fuzzy: bool) -> bool:
+    """A chain of plausible pairs is useful for discovery, never proof.
+
+    Check the full group's duration span and every pair before allowing
+    resolution. An unknown duration cannot bridge incompatible recordings.
+    """
+    lengths = [m.get("duration_ms") or 0 for m in members]
+    if min(lengths) <= 0 or max(lengths) - min(lengths) > DURATION_TOLERANCE_MS:
+        return False
+    codes = {_isrc(m.get("isrc")) for m in members}
+    if len(codes - {""}) > 1:
+        return False
+    if any(not normalize(m.get("title")) for m in members):
+        return False
+    for left, right in combinations(members, 2):
+        if conflicting_versions(left, right):
+            return False
+        if similarity(left["title"], right["title"]) < TITLE_COHERENCE:
+            return False
+        if left.get("artist") and right.get("artist") and (
+            similarity(left["artist"], right["artist"]) < TITLE_COHERENCE
+        ):
+            return False
+        if fuzzy and (
+            fuzz.token_sort_ratio(_signature(left), _signature(right)) < 100 * FUZZY_THRESHOLD
+        ):
+            return False
+    return True
 
 
 class _UnionFind:
@@ -60,19 +91,16 @@ def find_duplicate_groups(tracks: list[dict], dismissed: set[str] = frozenset())
     groups: list[DuplicateGroup] = []
     in_isrc_group: set[str] = set()
 
-    # --- ISRC buckets (strip+upper, empty ignored) ----------------------------
+    # --- ISRC buckets (same canonical form as matching) -----------------------
     buckets: dict[str, list[dict]] = {}
     for track in tracks:
-        isrc = (track.get("isrc") or "").strip().upper()
+        isrc = _isrc(track.get("isrc"))
         if isrc:
             buckets.setdefault(isrc, []).append(track)
     for members in buckets.values():
         if len(members) < 2:
             continue
-        titles = [m.get("title") for m in members]
-        coherent = all(
-            similarity(titles[0], t) >= TITLE_COHERENCE for t in titles[1:]
-        )
+        coherent = _coherent(members, fuzzy=False)
         group = DuplicateGroup(
             key=_group_key(m["content_id"] for m in members),
             content_ids=sorted(str(m["content_id"]) for m in members),
@@ -94,13 +122,16 @@ def find_duplicate_groups(tracks: list[dict], dismissed: set[str] = frozenset())
     uf = _UnionFind(len(pool))
 
     def try_pair(i, j, threshold):
-        if fuzz.token_sort_ratio(signatures[i], signatures[j]) / 100 >= threshold:
+        if signatures[i] and (
+            fuzz.token_sort_ratio(signatures[i], signatures[j]) / 100 >= threshold
+        ):
             uf.union(i, j)
 
     # Known-duration candidates only need comparison inside the 2000 ms
     # window. Unknown-duration candidates use the stricter 0.93 threshold.
     for wi, i in enumerate(known):
-        for j in known[wi + 1 :]:
+        for offset in range(wi + 1, len(known)):
+            j = known[offset]
             if pool[j]["duration_ms"] - pool[i]["duration_ms"] > DURATION_TOLERANCE_MS:
                 break
             try_pair(i, j, FUZZY_THRESHOLD)
@@ -121,6 +152,7 @@ def find_duplicate_groups(tracks: list[dict], dismissed: set[str] = frozenset())
                 content_ids=sorted(str(m["content_id"]) for m in members),
                 confidence=FUZZY_CONFIDENCE,
                 method="fuzzy",
+                warning=not _coherent(members, fuzzy=True),
             )
         )
 
@@ -147,21 +179,21 @@ def bitrate_bucket(bit_rate) -> int:
 
 def _keeper_sort_key(track) -> tuple:
     return (
-        0 if track.get("file_missing") else 1,  # (1) present file beats missing
-        bitrate_bucket(track.get("bit_rate")),  # (2) better file
-        # (3)(4) removing a copy moves its playlists and tags to the kept one,
-        # but not its cue points, nor its place in the history of the gigs
+        0 if track.get("file_missing") else 1,
+        # Cue points belong to one file. A higher bitrate cannot justify
+        # deactivating the only entry carrying them.
         track.get("cue_count") or 0,
+        bitrate_bucket(track.get("bit_rate")),
         track.get("play_count") or 0,
-        -(track.get("date_created_order") or 0),  # (5) older wins, stable
+        -(track.get("date_created_order") or 0),
         str(track["content_id"]),  # full determinism
     )
 
 
 REASON_LEVELS = [
     ("file_present", lambda t: not t.get("file_missing")),
-    ("quality", lambda t: bitrate_bucket(t.get("bit_rate"))),
     ("cues", lambda t: t.get("cue_count") or 0),
+    ("quality", lambda t: bitrate_bucket(t.get("bit_rate"))),
     ("plays", lambda t: t.get("play_count") or 0),
     ("date", lambda t: -(t.get("date_created_order") or 0)),
     ("content_id", lambda t: str(t["content_id"])),

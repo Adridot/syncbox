@@ -25,11 +25,9 @@ answered as internal_error, so the UI never mistakes it for a dead engine):
 - KeyError/FileNotFoundError -> 404; ValueError/TypeError/re.error -> 400;
 - Unreachable/URLError (offline, a site that is down) -> 502.
 
-Write-path discipline: the two mutations implemented at this layer (dedup
-resolve, untagged delete) go through safety.mutate + rb_write helpers like
-every other master.db write; reads go through rb.SnapshotCache /
-rb.open_readonly. File deletion happens strictly AFTER the durable commit
-(5.4 order) via platform_os.delete_file.
+All master.db writes go through safety.mutate and rb_write helpers.
+Duplicate resolution and untagged removal only change database references.
+Physical cleanup of event artifacts has a separate preview and consent flow.
 """
 
 import hashlib
@@ -70,9 +68,12 @@ from syncbox import (
     web_audio,
 )
 from syncbox.library_service import ConflictError, MissingTagsError
-from syncbox.music_links import LinkError
 from syncbox.missing_service import AnlzConsentRequired
-from syncbox.platform_os import PermanentDeleteConsentRequired, delete_file
+from syncbox.music_links import LinkError
+from syncbox.platform_os import (
+    PermanentDeleteConsentRequired,
+    delete_file,  # noqa: F401 - public compatibility for file-operation observers
+)
 from syncbox.rb import SnapshotCache, open_readonly
 from syncbox.rb_write import (
     FILE_TYPE_BY_EXT,
@@ -86,20 +87,22 @@ from syncbox.rb_write import (
     reassign_memberships,
     soft_delete_content,
 )
+from syncbox.safety import process_guard
 from syncbox.safety.backup import list_backups, restore_backup
-from syncbox.safety.mutate import StaleSnapshotError, fingerprint, mutate
+from syncbox.safety.mutate import (
+    BackupRotation,
+    StaleSnapshotError,
+    fingerprint,
+    mutate,
+)
 from syncbox.safety.paths import (
     SYNC_DIR_NAME,
-    paths_equal,
     resolve_stored_path,
-    tcc_exists,
 )
-from syncbox.safety import process_guard
 from syncbox.safety.process_guard import MutationBlockedError
 from syncbox.server import JobBus, OAuthCallbackPortInUseError, create_app
 from syncbox.settings import DEFAULTS as SETTINGS_DEFAULTS
 from syncbox.settings import Settings, validate_directory
-from syncbox.staging import staged_file_ok
 from syncbox.spotify import (
     AUTHORIZATION_TIMEOUT_SECONDS,
     SPOTIFY_TRACK_PREFIX,
@@ -107,6 +110,7 @@ from syncbox.spotify import (
     SpotifyApiError,
     resolve_track_meta,
 )
+from syncbox.staging import staged_file_ok
 
 # Statuses a single-track re-match refuses to clobber: 'ignored' would
 # silently unignore (D22 owns that transition), 'imported' is already in
@@ -175,6 +179,8 @@ class Deps:
         self.web_audio_runner = web_audio_runner or web_audio.run
         self.db_generation = 0
         self.lock = threading.RLock()
+        # Latest read per target. Replacing the registry invalidates all reads.
+        self.playlist_reads: dict[tuple[str, int], object] = {}
         self.performance_metadata_lock = threading.Lock()
         self._injected_cache = cache  # tests inject a fake snapshot cache
         self._cache = None
@@ -206,6 +212,13 @@ class Deps:
         return self._cache
 
 
+def _close_worker_db(worker) -> None:
+    """Release a worker's SQLite handle while paused or stopped."""
+    if worker._conn is not None:
+        worker._conn.close()
+        worker._conn = None
+
+
 class AcquisitionWorker:
     """Single persistent FIFO worker for queued acquisition jobs.
 
@@ -222,6 +235,7 @@ class AcquisitionWorker:
     def __init__(self, deps: Deps, *, connect=None):
         self.deps = deps
         self.instance_id = uuidlib.uuid4().hex
+        self.active = False
         self._connect = connect or (lambda: appdb.connect(deps.app_db_path))
         self._conn = None
         self._generation = deps.db_generation
@@ -233,6 +247,13 @@ class AcquisitionWorker:
         )
 
     def start(self) -> None:
+        with self.deps.lock:
+            self._reconnect()
+        self._thread.start()
+
+    def _reconnect(self) -> None:
+        # Backups and exports can contain claims made by the previous owner.
+        _close_worker_db(self)
         self._conn = self._connect()
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -246,7 +267,7 @@ class AcquisitionWorker:
         except BaseException:
             self._conn.execute("ROLLBACK")
             raise
-        self._thread.start()
+        self._generation = self.deps.db_generation
 
     def stop(self, timeout: float = 3) -> bool:
         self._stop.set()
@@ -256,9 +277,8 @@ class AcquisitionWorker:
         ):
             self._thread.join(timeout)
         stopped = not self._thread.is_alive()
-        if stopped and self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        if stopped:
+            _close_worker_db(self)
         return stopped
 
     def _claim(self):
@@ -285,12 +305,17 @@ class AcquisitionWorker:
             try:
                 with self.deps.lock:
                     if self._generation != self.deps.db_generation:
-                        self._conn.close()
-                        self._conn = self._connect()
-                        self._generation = self.deps.db_generation
+                        self._reconnect()
                     job_id = self._claim()
+                    self.active = job_id is not None
                 if job_id is not None:
-                    _run_acquisition_job(self.deps, job_id, conn=self._conn, cancelled=self._stop.is_set)
+                    try:
+                        _run_acquisition_job(
+                            self.deps, job_id, conn=self._conn, cancelled=self._stop.is_set
+                        )
+                    finally:
+                        with self.deps.lock:
+                            self.active = False
                     continue
             except Exception:
                 log.exception("acquisition worker iteration failed")
@@ -311,18 +336,25 @@ class LinkImportWorker:
 
     def start(self):
         with self.deps.lock:
-            self._conn = self._connect()
-            self._conn.execute("UPDATE event_link_imports SET state = 'queued', claimed_by = NULL WHERE state = 'resolving'")
+            self._reconnect()
         self._thread.start()
+
+    def _reconnect(self):
+        _close_worker_db(self)
+        self._conn = self._connect()
+        self._conn.execute(
+            "UPDATE event_link_imports SET state = 'queued', claimed_by = NULL "
+            "WHERE state = 'resolving'"
+        )
+        self._generation = self.deps.db_generation
 
     def stop(self, timeout=3):
         self._stop.set()
         if self._thread.ident is not None:
             self._thread.join(timeout)
         stopped = not self._thread.is_alive()
-        if stopped and self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        if stopped:
+            _close_worker_db(self)
         return stopped
 
     def _cancelled(self, row, generation):
@@ -343,19 +375,19 @@ class LinkImportWorker:
             try:
                 with self.deps.lock:
                     if self._generation != self.deps.db_generation:
-                        self._conn.close()
-                        self._conn = self._connect()
-                        self._generation = self.deps.db_generation
-                        self._conn.execute("UPDATE event_link_imports SET state = 'queued', claimed_by = NULL WHERE state = 'resolving'")
+                        self._reconnect()
                     row = link_imports.claim(self._conn, self.claimant)
                     generation = self._generation
                     client = self.deps.spotify_client
+                    session = _spotify_session(self.deps) if row and row["source_provider"] == "spotify" else None
                     web_enabled = self.deps.settings.get("web_audio_enabled")
                 if row is None:
                     self._stop.wait(.2)
                     continue
-                cancelled = lambda: self._cancelled(row, generation)
-                def web_runner(request, **kwargs):
+                def cancelled(row=row, generation=generation):
+                    return self._cancelled(row, generation)
+
+                def web_runner(request, *, web_enabled=web_enabled, **kwargs):
                     if not web_enabled:
                         raise LinkError("web_audio_component_disabled")
                     return self.deps.web_audio_runner(self.deps.data_dir, request, **kwargs)
@@ -364,7 +396,7 @@ class LinkImportWorker:
                     manifest = link_imports.normalized_manifest(manifest)
                     link_imports._json(manifest)
                     error = None
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - resolve every claimed job to a terminal state
                     manifest = None
                     if isinstance(exc, SpotifyApiError):
                         error = "provider_rate_limited" if exc.status_code == 429 else "spotify_collection_inaccessible"
@@ -378,6 +410,8 @@ class LinkImportWorker:
                         error = text if isinstance(exc, ValueError) and re.fullmatch(r"[a-z_]{1,100}", text) else "provider_metadata_unavailable"
                 with self.deps.lock:
                     if generation == self.deps.db_generation:
+                        if row["source_provider"] == "spotify" and session != _spotify_session(self.deps):
+                            manifest, error = None, "spotify_authentication_required"
                         link_imports.finish(self._conn, row["id"], self.claimant, manifest=manifest, error=error)
             except Exception:
                 log.exception("link import worker iteration failed")
@@ -568,6 +602,9 @@ class _Progress:
         self._bus = bus
         self.job_id = uuidlib.uuid4().hex
         self.kind = kind
+        self._start = time.monotonic()
+        self._total = 0
+        self._completed = 0
 
     def __enter__(self):
         return self
@@ -575,17 +612,27 @@ class _Progress:
     def __exit__(self, exc_type, exc, traceback):
         if exc_type is not None:
             # HTTP remains the error authority; never broadcast exception text.
-            self.done(status="failed")
+            self.done(status="failed", status_code=getattr(exc, "status_code", None))
 
     def _publish(self, event_type: str, payload: dict) -> None:
         payload = {"job": self.job_id, "kind": self.kind, **payload}
         anyio.from_thread.run(self._bus.publish, event_type, payload)
 
     def publish(self, done: int, total: int) -> None:
+        self._completed, self._total = done, total
         pct = round(100 * done / total) if total else 100
         self._publish("job.progress", {"done": done, "total": total, "pct": pct})
 
     def done(self, **summary) -> None:
+        # No source names, paths, account identifiers or provider messages.
+        log.info(
+            "job=%s kind=%s status=%s completed=%d total=%d failed=%d skipped=%d "
+            "elapsed_ms=%d provider_status=%s",
+            self.job_id, self.kind, summary.get("status", "completed"),
+            self._completed, self._total, summary.get("failed", 0),
+            summary.get("not_attempted", 0), round(1000 * (time.monotonic() - self._start)),
+            summary.get("status_code") or "-",
+        )
         self._publish("job.done", summary)
 
 
@@ -694,7 +741,8 @@ def _duplicate_names(deps, tracks: list[dict]) -> dict:
         return {}
     try:
         rows = deps.cache().get(deps.storage_root)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - optional display metadata cannot block the event
+        log.warning("Duplicate names unavailable (%s)", type(exc).__name__)
         return {}
     return {
         str(row["content_id"]): row
@@ -709,13 +757,13 @@ def _event_tracks(deps, tracks: list[dict]) -> list[dict]:
     return [_event_track(track, names) for track in tracks]
 
 
-def _track_resolver(deps: Deps):
+def _track_resolver(client):
     """Spotify metadata resolver for event track additions (11.1), on the
     shared spotify.resolve_track_meta ladder: without a session the add
     still succeeds with the anonymous oEmbed title instead of a 409."""
 
     def resolve(spotify_track_id: str):
-        meta = resolve_track_meta([spotify_track_id], deps.spotify_client).get(
+        meta = resolve_track_meta([spotify_track_id], client).get(
             spotify_track_id
         )
         if meta is None:
@@ -757,9 +805,19 @@ def sources_update(deps, request, body):
     fields = {k: body[k] for k in _SOURCE_PATCHABLE if k in body}
     if not fields:
         raise ValueError(f"nothing to update; patchable fields: {_SOURCE_PATCHABLE}")
-    if "tags" in fields:
-        repos.retag_tracks(deps.conn, source_id, source["tags"], fields["tags"])
-    return repos.update_source(deps.conn, source_id, **fields)
+    if "name" in fields and not isinstance(fields["name"], str):
+        raise ValueError("name must be a string")
+    if "tags" in fields and (
+        not isinstance(fields["tags"], list)
+        or not all(isinstance(tag, str) for tag in fields["tags"])
+    ):
+        raise ValueError("tags must be a list of strings")
+    with repos.transaction(deps.conn):
+        if "tags" in fields:
+            repos.retag_tracks(deps.conn, source_id, source["tags"], fields["tags"])
+        updated = repos.update_source(deps.conn, source_id, **fields)
+    deps.playlist_reads.pop(("source", source_id), None)
+    return updated
 
 
 def sources_remove(deps, request, body):
@@ -768,6 +826,7 @@ def sources_remove(deps, request, body):
     # 5.6: stop following ONLY - app-side cascade, Rekordbox rows and MyTags
     # are never touched (repos owns that contract).
     repos.remove_source(deps.conn, source_id)
+    deps.playlist_reads.pop(("source", source_id), None)
     return {"removed": source_id}
 
 
@@ -777,28 +836,70 @@ def _sync_client(deps):
     return deps.spotify_client
 
 
-@contextmanager
-def _same_db(deps, conn):
-    """The app-wide lock after a network wait, refusing to write through a
-    connection that an import or a restore replaced in the meantime."""
-    with deps.lock:
-        if deps.conn is not conn:
-            raise ConflictError(
-                "the Syncbox database was replaced during this operation; run it again"
-            )
-        yield
+class _PlaylistSessionChanged(ConflictError):
+    """The rest of this batch also belongs to an obsolete session."""
 
 
-def _source_syncer(deps):
-    """sync(source) for one run; caller holds the lock. Playlist pages load
-    WITHOUT it: 17 sources take 8-15 s and used to freeze the whole app."""
+def _spotify_session(deps):
+    return (
+        getattr(deps.spotify_auth, "session_generation", 0),
+        deps.settings.get("spotify_client_id"),
+    )
+
+
+def _playlist_guard(deps, targets=()):
+    """Reserve each target under deps.lock before releasing it for Spotify.
+
+    An overlapping read supersedes only its own targets. A disconnect,
+    account change or database replacement invalidates the entire batch.
+    """
+    reads = deps.playlist_reads
+    ticket = object()
+    reads.update(dict.fromkeys(targets, ticket))
+    conn, auth, client = deps.conn, deps.spotify_auth, deps.spotify_client
+
+    def revision():
+        return (
+            deps.db_generation,
+            _spotify_session(deps),
+            deps.db_path,
+            deps.storage_root,
+        )
+
+    original = revision()
+
+    @contextmanager
+    def guard(target=None):
+        with deps.lock:
+            if (
+                reads is not deps.playlist_reads
+                or conn is not deps.conn
+                or auth is not deps.spotify_auth
+                or client is not deps.spotify_client
+                or original != revision()
+            ):
+                raise _PlaylistSessionChanged(
+                    "the account or database changed during this operation; run it again"
+                )
+            if target is not None and reads.get(target) is not ticket:
+                raise ConflictError("the playlist read was superseded")
+            yield
+
+    return guard
+
+
+def _source_syncer(deps, sources):
+    """Reserve the whole batch now, including playlists waiting their turn."""
     _require_rekordbox(deps)
-    conn, client, cache = deps.conn, _sync_client(deps), deps.cache()
-    root = deps.storage_root
+    conn, client = deps.conn, _sync_client(deps)
+    guard = _playlist_guard(deps, (("source", source["id"]) for source in sources))
 
     def sync(source):
+        key = ("source", source["id"])
+        with guard(key):
+            cache, root = deps.cache(), deps.storage_root
         return library_service.sync_one_source(
-            conn, client, cache, root, source, lock=_same_db(deps, conn)
+            conn, client, cache, root, source, lock=guard(key)
         )
 
     return sync
@@ -807,7 +908,7 @@ def _source_syncer(deps):
 def sources_sync_one(deps, request, body):
     with deps.lock:
         source = _get_source(deps, request.path_params["source_id"])
-        sync = _source_syncer(deps)
+        sync = _source_syncer(deps, [source])
     with _Progress(deps.bus, "sources.sync") as progress:
         progress.publish(0, 1)
         result = sync(source)
@@ -816,30 +917,64 @@ def sources_sync_one(deps, request, body):
         return result
 
 
+def _sync_failure(exc, response):
+    """Classify a source failure and, when needed, stop the remaining reads."""
+    if response is None:
+        status, details = 500, {"error": "internal_error"}
+    else:
+        status, details = response.status_code, json.loads(response.body)
+    row = {
+        "outcome": "failed",
+        "error": details["error"],
+        "status_code": details.get("status_code", status),
+    }
+    if isinstance(exc, SpotifyApiError):
+        row["error"] = str(exc)
+        if exc.error_code:
+            row["error_code"] = exc.error_code
+        if exc.error_code != "QUOTA_EXCEEDED" and exc.status_code != 401:
+            return row, None
+    elif isinstance(exc, ConflictError) and not isinstance(exc, _PlaylistSessionChanged):
+        row["error"] = str(exc)
+        return row, None
+    return row, (status, details)
+
+
 def sources_sync_all(deps, request, body):
     with deps.lock:
-        sync = _source_syncer(deps)
         sources = [s for s in repos.list_sources(deps.conn) if s["enabled"]]
+        sync = _source_syncer(deps, sources)
     with _Progress(deps.bus, "sources.sync_all") as progress:
         results = []
+        stop = None
         for done, source in enumerate(sources, start=1):
-            try:
-                results.append({"source_id": source["id"], **sync(source)})
-            except KeyError:
-                pass  # unfollowed while its playlist was loading: nothing to sync
-            except SpotifyApiError as exc:
-                # One unreachable playlist (404 private, rate-limit exhausted)
-                # must not abort the other sources; report it in the results.
-                results.append(
-                    {
-                        "source_id": source["id"],
-                        "error": str(exc),
-                        "status_code": exc.status_code,
-                    }
-                )
-            progress.publish(done, len(sources))  # real unit: one source synced
-        progress.done(synced=len(sources))
-        return {"results": results}
+            if stop is not None:
+                row = {"outcome": "not_attempted", "error": stop[1]["error"]}
+            else:
+                try:
+                    row = sync(source)
+                    row["outcome"] = "unchanged" if row["skipped"] else "changed"
+                except Exception as exc:
+                    response = _error_response(exc)
+                    if response is None:
+                        log.exception("playlist sync failed")
+                    row, stop = _sync_failure(exc, response)
+            results.append({"source_id": source["id"], **row})
+            progress.publish(done, len(sources))
+        counts = {
+            outcome: sum(row["outcome"] == outcome for row in results)
+            for outcome in ("changed", "unchanged", "failed", "not_attempted")
+        }
+        synced = counts["changed"] + counts["unchanged"]
+        status = "completed" if synced == len(sources) else "partial" if synced else "failed"
+        summary = {"total": len(sources), "synced": synced, "status": status, **counts}
+        progress.done(**summary)
+        payload = {"results": results, "summary": summary}
+        # Preserve the HTTP error contract when no source could be committed.
+        if stop and not synced:
+            status_code, details = stop
+            return status_code, {**details, **payload}
+        return payload
 
 
 def library_tracks(deps, request, body):
@@ -847,22 +982,28 @@ def library_tracks(deps, request, body):
     missing_tags = the tags its Rekordbox entry does not carry yet: that is
     the work left, the match alone says nothing about it."""
     tracks = repos.list_tracks(deps.conn)
-    present = {}
+    present = None
     if deps.db_path and deps.storage_root:
         try:
             present = {
                 row["content_id"]: row["tags"]
                 for row in deps.cache().get(deps.storage_root)
+                if matching.local_candidate(row)
             }
         except Exception:  # an unreadable collection must never hide the list
             log.warning("library list without Rekordbox tags", exc_info=True)
     for track in tracks:
-        tags = present.get(track["content_id"])
-        track["missing_tags"] = (
-            [name for name in track["tags"] if name not in tags]
-            if tags is not None and track["status"] in ("matched", "imported")
-            else []
-        )
+        track["missing_tags"] = []
+        if track["status"] not in ("matched", "imported"):
+            track["tag_status"] = "not_applicable"
+        elif present is None:
+            track["tag_status"] = "unavailable"
+        elif track["content_id"] not in present:
+            track["tag_status"] = "missing_link"
+        else:
+            track["tag_status"] = "checked"
+            tags = present[track["content_id"]]
+            track["missing_tags"] = [name for name in track["tags"] if name not in tags]
     return {"tracks": tracks}
 
 
@@ -924,12 +1065,7 @@ def _collection_candidates(deps, track: dict) -> list[dict]:
             "duration_ms": track["duration_ms"],
             "isrc": track["isrc"],
         },
-        # streaming references can never be the local file a track needs
-        [
-            r
-            for r in deps.cache().get(deps.storage_root)
-            if not r.get("spotify_track_id")
-        ],
+        deps.cache().get(deps.storage_root),
     )
     return [
         {
@@ -945,7 +1081,10 @@ def _collection_candidates(deps, track: dict) -> list[dict]:
 
 
 def _require_known_content(deps, content_id: str) -> None:
-    if content_id not in {row["content_id"] for row in deps.cache().get(deps.storage_root)}:
+    if not any(
+        str(row["content_id"]) == content_id and matching.local_candidate(row)
+        for row in deps.cache().get(deps.storage_root)
+    ):
         raise KeyError(f"content {content_id} not found in the Rekordbox snapshot")
 
 
@@ -983,6 +1122,7 @@ def track_match_manual(deps, request, body):
     found = content_id is not None
     deps.conn.execute(
         "UPDATE library_tracks SET status = ?, content_id = ?, match_method = ?, "
+        "selected_local_path = NULL, selected_local_sha256 = NULL, staging_file_path = NULL, "
         "confidence = ?, updated_at = datetime('now') WHERE id = ?",
         (
             "matched" if found else "missing",
@@ -1066,23 +1206,40 @@ def events_create(deps, request, body):
         _require_storage(deps)
         conn = deps.conn
         client = _sync_client(deps) if playlist_id else None
+        guard = _playlist_guard(deps)
     imported = library_service.fetch_playlist(client, playlist_id) if playlist_id else []
-    with _same_db(deps, conn):
-        event = events_service.create_event(
-            conn,
-            deps.storage_root,
-            name,
-            spotify_playlist_id=playlist_id,
-            manual=bool(body.get("manual")),
-        )
-        for meta in imported:
-            events_service.add_track(
-                conn,
-                event,
-                spotify_track_id=meta["spotify_track_id"],
-                resolver=lambda tid, meta=meta: meta,
-                origin="playlist",  # 0010: the refresh diff owns these rows only
-            )
+    with guard():
+        event = None
+        try:
+            with repos.transaction(conn):
+                event = events_service.create_event(
+                    conn,
+                    deps.storage_root,
+                    name,
+                    spotify_playlist_id=playlist_id,
+                    manual=bool(body.get("manual")),
+                )
+                for meta in imported:
+                    events_service.add_track(
+                        conn,
+                        event,
+                        spotify_track_id=meta["spotify_track_id"],
+                        resolver=lambda tid, meta=meta: meta,
+                        origin="playlist",
+                    )
+        except BaseException:
+            if event is not None:
+                # Only release newly claimed, still empty directories.
+                directory = Path(event["staging_dir"])
+                try:
+                    (directory / "audio").rmdir()
+                    directory.rmdir()
+                except OSError:
+                    log.warning("kept the staging directory after a failed event import")
+            raise
+        # A deleted event's integer ID can now belong to this new event.
+        deps.playlist_reads.pop(("event", event["id"]), None)
+        deps.playlist_reads.pop(("add", event["id"]), None)
         if imported:
             _try_match_event(deps, event)  # tracks land matched, not 'missing'
         return 201, {**event, "imported_tracks": len(imported)}
@@ -1097,11 +1254,12 @@ def events_get(deps, request, body):
 def events_rename(deps, request, body):
     event = _get_event(deps, request.path_params["event_id"])
     name = _require(body, "name")
-    if event["status"] != "pending":
+    if event["status"] != "pending" or event.get("applied_at"):
         raise ConflictError(
             "an applied event cannot be renamed: its Rekordbox MyTag and "
             "smart playlist carry the current name"
         )
+    name = events_service.check_event_name(deps.conn, name, event["id"])
     # Pending event: no Rekordbox footprint yet, so name and default_tag
     # (the future 'Situation' MyTag, 5.7) move together.
     deps.conn.execute(
@@ -1112,20 +1270,26 @@ def events_rename(deps, request, body):
 
 
 def events_add_track(deps, request, body):
-    event = _get_event(deps, request.path_params["event_id"])
     spotify_track_id = body.get("spotify_track_id")
-    track = events_service.add_track(
-        deps.conn,
-        event,
-        spotify_track_id=spotify_track_id,
-        resolver=_track_resolver(deps) if spotify_track_id else None,
-        title=body.get("title"),
-        artist=body.get("artist"),
-    )
-    matched = _try_match_event(deps, event)
-    if matched is not None:
-        track = next((t for t in matched if t["id"] == track["id"]), track)
-    return 201, _event_track(track)
+    with deps.lock:
+        event = _get_event(deps, request.path_params["event_id"])
+        guard = _playlist_guard(deps)
+        key = ("add", event["id"])
+        # Parallel additions share a ticket until the event ID is reused.
+        ticket = deps.playlist_reads.setdefault(key, object())
+        resolver = _track_resolver(deps.spotify_client)
+    meta = resolver(spotify_track_id) if spotify_track_id else None
+    with guard():
+        if deps.playlist_reads.get(key) is not ticket or event != _get_event(deps, event["id"]):
+            raise ConflictError("the event changed while resolving the track")
+        track = events_service.add_track(
+            deps.conn, event, spotify_track_id=spotify_track_id,
+            resolver=lambda _: meta, title=body.get("title"), artist=body.get("artist"),
+        )
+        matched = _try_match_event(deps, event)
+        if matched is not None:
+            track = next((t for t in matched if t["id"] == track["id"]), track)
+        return 201, _event_track(track)
 
 
 def events_link_import_start(deps, request, body):
@@ -1307,10 +1471,14 @@ def events_refresh(deps, request, body):
                 "by hand, there is nothing to refresh from"
             )
         conn, client = deps.conn, _sync_client(deps)
+        key = ("event", event["id"])
+        guard = _playlist_guard(deps, [key])
     fetched = library_service.fetch_playlist(client, event["spotify_playlist_id"])
-    with _same_db(deps, conn):
-        event = _get_event(deps, event["id"])
-        result = events_service.refresh_from_playlist(conn, event, fetched)
+    with guard(key):
+        if event != _get_event(deps, event["id"]) or event["delete_phase"]:
+            raise ConflictError("the event changed while refreshing; run it again")
+        with repos.transaction(conn):
+            result = events_service.refresh_from_playlist(conn, event, fetched)
         if result["added"]:
             _try_match_event(deps, event)
         return result
@@ -1474,16 +1642,14 @@ def missing_status(deps, request, body):
     path = _body_path(body, must_exist=True).resolve()
     if path.suffix.lower() not in FILE_TYPE_BY_EXT or not audio_metadata(path):
         raise ValueError("invalid_local_audio_file")
-    sha256 = None
     if scope == "event":
         row = deps.conn.execute(
             "SELECT event_id FROM event_tracks WHERE id = ?", (row_id,)
         ).fetchone()
         if row is not None and _get_event(deps, row["event_id"]).get("delete_phase"):
             raise ConflictError("event_track_not_available_for_selection")
-        sha256 = _file_sha256(path)
     return missing_service.set_missing_status(
-        deps.conn, scope, row_id, status, path=path, sha256=sha256
+        deps.conn, scope, row_id, status, path=path, sha256=_file_sha256(path)
     )
 
 
@@ -1666,6 +1832,7 @@ def _acquisition_entry(
             # spellings such as '01' can never coexist with '1' as two
             # distinct active keys.
             "ref": str(row["id"]),
+            "status": row["status"],
             "title": row["title"],
             "artist": row["artist"],
             "isrc": row["isrc"] if scope == "event" and source_identity.exact_source(dict(row)) else isrc_of(row["isrc"]),
@@ -1802,14 +1969,23 @@ def _twin_file(conn, job: dict):
     (An event keeps its own file: deleting the event deletes its folder.)"""
     if job["scope"] != "library" or not job["isrc"] or job["deezer_track_id"]:
         return None
+    track = repos.get_track(conn, int(job["ref"]))
+    if not track or track["match_method"] == "manual" or track.get("selected_local_path"):
+        return None
     twins = conn.execute(
-        "SELECT staging_file_path AS path, (SELECT quality FROM acquisition_jobs "
+        "SELECT id AS content_id, title, duration_ms, isrc, staging_file_path AS path, "
+        "(SELECT quality FROM acquisition_jobs "
         "WHERE output_path = staging_file_path ORDER BY id DESC) AS quality "
         "FROM library_tracks WHERE status IN ('ready', 'imported') "
-        "AND UPPER(REPLACE(isrc, '-', '')) = ?",
-        (job["isrc"],),
+        "AND id != ? AND COALESCE(match_method, '') != 'manual' "
+        "AND selected_local_path IS NULL AND UPPER(REPLACE(isrc, '-', '')) = ? "
+        "ORDER BY id",
+        (track["id"], job["isrc"]),
     )
-    return next((row for row in twins if staged_file_ok(row["path"])), None)
+    return next((
+        row for row in twins if staged_file_ok(row["path"])
+        and matching.find_recording(track, [dict(row)]) is not None
+    ), None)
 
 
 def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancelled=None) -> dict:
@@ -1847,11 +2023,12 @@ def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancell
         # never download again, never validate 'is missing' against an owner
         # the crashed attempt already flipped to 'ready'.
         resumed_output = _published_output(job)
-        if resumed_output is None and (twin := _twin_file(conn, job)):
-            resumed_output, job = twin["path"], {**job, "quality": twin["quality"]}
         if resumed_output and selector["kind"] == "exact" and job.get("effective_source_item_id") != selector["item_id"]:
             raise ConflictError("published_source_identity_mismatch")
         with deps.lock:
+            twin = _twin_file(conn, job) if resumed_output is None else None
+            if twin:
+                resumed_output, job = twin["path"], {**job, "quality": twin["quality"]}
             entry = _acquisition_entry(deps, scope, ref, require_isrc=job["deezer_track_id"] is None, conn=conn, published_output=resumed_output)
             if _source_selector(entry, job["deezer_track_id"]) != selector:
                 raise ConflictError("job_source_intent_changed")
@@ -1877,6 +2054,8 @@ def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancell
             entry = _acquisition_entry(deps, scope, ref, require_isrc=job["deezer_track_id"] is None, conn=conn, published_output=resumed_output)
             if _source_selector(entry, job["deezer_track_id"]) != selector:
                 raise ConflictError("job_source_intent_changed")
+            if twin and _twin_file(conn, job) != twin:
+                raise ConflictError("recording_changed")
             if resumed_output is None:
                 downloaded = Path(result["output_path"])
                 if downloaded.is_symlink() or not downloaded.is_file() or not downloaded.resolve().is_relative_to(work_dir.resolve()):
@@ -1943,14 +2122,20 @@ def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancell
                 output_path=output_path,
                 quality=quality,
             )
-            if scope in ("library", "event"):
+            if scope in ("library", "event") and entry["status"] not in {"applied", "imported"}:
                 table = {"library": "library_tracks", "event": "event_tracks"}[scope]
+                choice = ""
+                if scope == "event":
+                    choice = "chosen_content_id = CASE WHEN chosen_content_id IS NULL THEN NULL ELSE '' END, "
+                if job["deezer_track_id"] is not None:
+                    choice = "match_method = 'manual', " if scope == "library" else "chosen_content_id = '', "
                 conn.execute(
-                    f"UPDATE {table} SET status = 'ready', staging_file_path = ?, "
+                    f"UPDATE {table} SET {choice}status = 'ready', staging_file_path = ?, "
+                    "content_id = NULL, selected_local_path = NULL, selected_local_sha256 = NULL, "
                     "updated_at = datetime('now') WHERE id = ?",
                     (output_path, ref),
                 )
-            elif job["relink"]:
+            elif scope == "collection" and job["relink"]:
                 try:
                     stored_path = missing_service.relink_collection_file(
                         deps.db_path,
@@ -1967,7 +2152,7 @@ def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancell
                 except MutationBlockedError:
                     status = "relink_blocked"
                     error = "rekordbox_open"
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - preserve the completed download
                     status = "relink_failed"
                     error = _acquisition_error_text(exc)
             job = _update_job(
@@ -1983,7 +2168,7 @@ def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancell
             progress.publish(3, 3)
             progress.done(id=job_id, status=status, output_path=output_path)
         return job
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the worker must finalize the claim
         if cancelled and cancelled():
             return _job_row(conn, job_id)  # A restarted worker resumes the interrupted claim.
         with deps.lock:
@@ -2183,6 +2368,27 @@ def acquisition_jobs_list(deps, request, body):
 # --- duplicates (5.4) ----------------------------------------------------------------
 
 
+def _streaming_reference(row):
+    return bool(row.get("spotify_track_id")) or str(row.get("file_path") or "").startswith(
+        SPOTIFY_TRACK_PREFIX
+    )
+
+
+def _duplicate_path(row, storage_root):
+    stored = row.get("file_path")
+    return resolve_stored_path(stored, storage_root) if stored else None
+
+
+def _duplicate_file_available(row, storage_root):
+    # The cache fingerprint covers master.db and its WAL, not a removable
+    # drive. Check the actual path again for each displayed candidate.
+    try:
+        path = _duplicate_path(row, storage_root)
+        return path is not None and path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def duplicates_list(deps, request, body):
     """Duplicate groups of the cached snapshot, each with the copy to keep
     and the D6 reason for it."""
@@ -2190,14 +2396,27 @@ def duplicates_list(deps, request, body):
     by_id = {row["content_id"]: row for row in rows}
     out = []
     for group in groups:
-        members = [by_id[content_id] for content_id in group.content_ids]
+        members = [
+            {**row, "file_missing": not _duplicate_file_available(row, deps.storage_root)}
+            for row in (by_id[content_id] for content_id in group.content_ids)
+        ]
         keeper, reason = dedup.choose_keeper(members)
+        blocked_reason = None
+        if group.warning:
+            blocked_reason = "incompatible_metadata"
+        elif sum(bool(m.get("cue_count")) for m in members) > 1:
+            blocked_reason = "multiple_cued_tracks"
+        elif keeper["file_missing"]:
+            blocked_reason = "no_available_file"
+        elif any(m.get("cue_count") and m["file_missing"] for m in members):
+            blocked_reason = "cued_file_unavailable"
         out.append(
             {
                 "key": group.key,
                 "method": group.method,
                 "confidence": group.confidence,
                 "warning": group.warning,
+                "blocked_reason": blocked_reason,
                 "members": [keeper, *(m for m in members if m is not keeper)],
                 "keeper": {"content_id": keeper["content_id"], "reason": reason},
             }
@@ -2211,7 +2430,7 @@ def _duplicate_groups(deps):
     _require_rekordbox(deps)
     # streaming references have no file: never duplicate-group members
     rows = [
-        r for r in deps.cache().get(deps.storage_root) if not r.get("spotify_track_id")
+        r for r in deps.cache().get(deps.storage_root) if not _streaming_reference(r)
     ]
     return rows, dedup.find_duplicate_groups(rows, repos.list_dismissed_groups(deps.conn))
 
@@ -2229,107 +2448,92 @@ def collection_summary(deps, request, body):
     }
 
 
+def _duplicate_keeper_identity(path):
+    import os
+
+    # A missing mount, an unreadable cloud placeholder and an empty file
+    # are all unsafe replacements, even with an unchanged database.
+    try:
+        if path is not None and path.is_file():
+            with path.open("rb") as audio:
+                if audio.read(1):
+                    # The pathname can be replaced while the original file
+                    # is open. Only accept the file that was actually read.
+                    info = os.fstat(audio.fileno())
+                    if os.path.samestat(info, path.stat()):
+                        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    except OSError:
+        pass
+    raise ConflictError("duplicate_unavailable")
+
+
 def duplicates_resolve(deps, request, body):
-    """Per-group confirm (D5). Order is load-bearing (5.4): relink
-    memberships -> soft-delete losers inside ONE mutate() -> file deletion
-    strictly AFTER the durable commit, through the OS-trash-first consent
-    contract. A loser whose path denotes the keeper's own file (either 3.2
-    spelling) is reported and NEVER deleted. Re-entrant: a 428 consent
-    retry skips the already-committed DB work and finishes the file
-    cleanup."""
+    """Replace one complete reviewed group. All physical audio stays in place."""
     _require_rekordbox(deps)
     keeper = str(_require(body, "keeper_content_id"))
     losers = [str(c) for c in _require_list(body, "loser_content_ids")]
-    if keeper in losers:
-        raise ValueError("the keeper cannot be one of the losers (5.4)")
-    consent = bool(body.get("consent_to_permanent_delete"))
-    expected = _fingerprint_tuple(body.get("fingerprint"))
-
-    # Raw read-only lookup WITHOUT the soft-delete filter: on a consent
-    # retry the losers are already soft-deleted (hence absent from the
-    # snapshot) but their audio files may still need deleting.
-    ro = open_readonly(deps.db_path)
-    try:
-        ids = [keeper, *losers]
-        placeholders = ", ".join("?" for _ in ids)
-        states = {
-            str(content_id): {"path": folder_path, "deleted": int(deleted or 0)}
-            for content_id, folder_path, deleted in ro.execute(
-                "SELECT ID, FolderPath, rb_local_deleted FROM djmdContent "
-                f"WHERE ID IN ({placeholders})",
-                ids,
-            )
-        }
-    finally:
-        ro.close()
-    if keeper not in states or states[keeper]["deleted"]:
-        raise KeyError(f"keeper content {keeper} not found")
-    unknown = [c for c in losers if c not in states]
-    if unknown:
-        raise KeyError(f"unknown content ids: {unknown}")
-    # Duplicate resolution is ownership-neutral after exact per-group
-    # confirmation. Every loser uses the same trash-first contract; the
-    # keeper's physical file remains untouchable.
-
-    active = [c for c in losers if not states[c]["deleted"]]
+    ids = {keeper, *losers}
+    if len(ids) != len(losers) + 1:
+        raise ValueError("the retained and removed content ids must all be distinct")
+    expected = _fingerprint_tuple(_require_list(body, "fingerprint"))
     cache = deps.cache()
-    if active:
-        cache.get(deps.storage_root)  # ensure a current fingerprint exists
-        with mutate(
-            deps.db_path,
-            deps.backups_root,
-            retention=deps.retention,
-            # The scan's fingerprint when provided (StaleSnapshotError ->
-            # 409 rerun the scan), else the freshly loaded snapshot's.
-            expected_fingerprint=expected or cache.current_fingerprint,
-            open_db=open_rekordbox,
-            invalidate_cache=cache.invalidate,
-            app_db_path=deps.app_db_path,
-            backup_reason="duplicate_resolve",
-        ) as db:
-            for loser in active:
-                reassign_memberships(db, loser, keeper)  # playlists + MyTags
-                soft_delete_content(db, loser)
+    rows, groups = _duplicate_groups(deps)
+    if expected != cache.current_fingerprint:
+        raise StaleSnapshotError("the collection changed since the duplicate scan")
+    group = next((g for g in groups if set(g.content_ids) == ids), None)
+    if group is None:
+        raise StaleSnapshotError("the selection is not a current, complete duplicate group")
+    if group.warning:
+        raise ConflictError("duplicate_incompatible_metadata")
+    by_id = {row["content_id"]: row for row in rows}
+    if any(by_id[c].get("cue_count") for c in losers):
+        raise ConflictError("duplicate_cues")
 
-    # The app's own rows follow the kept copy: an event deletion or a tag
-    # aimed at an entry that is gone would otherwise do nothing.
-    for table, column in (
-        ("library_tracks", "content_id"),
-        ("event_tracks", "content_id"),
-        ("event_tracks", "chosen_content_id"),
-    ):
-        deps.conn.execute(
-            f"UPDATE {table} SET {column} = ? WHERE {column} IN "
-            f"({', '.join('?' for _ in losers)})",
-            (keeper, *losers),
-        )
-
-    keeper_stored = states[keeper]["path"]
+    kept_path = _duplicate_path(by_id[keeper], deps.storage_root)
+    identity = _duplicate_keeper_identity(kept_path)
     files = []
     for loser in losers:
-        stored = states[loser]["path"]
-        if not stored:
-            continue
-        resolved = resolve_stored_path(stored, deps.storage_root)
-        if keeper_stored and paths_equal(stored, keeper_stored, deps.storage_root):
-            # 5.4: the keeper's audio file is NEVER deleted. A loser ROW can
-            # share the keeper's physical file (double import, manual relink
-            # onto the same copy - dedup groups on metadata, never on path),
-            # in either the volume-relative or absolute spelling (3.2).
-            files.append(
-                {
-                    "content_id": loser,
-                    "path": str(resolved),
-                    "result": "kept_keeper_file",
-                }
+        path = _duplicate_path(by_id[loser], deps.storage_root)
+        if path is not None:
+            files.append({
+                "content_id": loser,
+                "path": str(path),
+                "result": "kept_keeper_file" if path == kept_path else "kept",
+            })
+
+    # Stage all app links before Rekordbox commits. Any failed UPDATE aborts
+    # both writes, and a failed Rekordbox commit rolls all app links back.
+    rotation = BackupRotation()
+    with repos.transaction(deps.conn), mutate(
+        deps.db_path,
+        deps.backups_root,
+        retention=deps.retention,
+        expected_fingerprint=expected,
+        open_db=open_rekordbox,
+        invalidate_cache=cache.invalidate,
+        app_db_path=deps.app_db_path,
+        rotation=rotation,
+        backup_reason="duplicate_resolve",
+    ) as db:
+        for loser in losers:
+            reassign_memberships(db, loser, keeper)
+            soft_delete_content(db, loser)
+        placeholders = ", ".join("?" for _ in losers)
+        for table, column in (
+            ("library_tracks", "content_id"),
+            ("event_tracks", "content_id"),
+            ("event_tracks", "chosen_content_id"),
+        ):
+            deps.conn.execute(
+                f"UPDATE {table} SET {column} = ? WHERE {column} IN ({placeholders})",
+                (keeper, *losers),
             )
-            continue
-        if tcc_exists(resolved):
-            outcome = delete_file(resolved, consent_to_permanent_delete=consent)
-            files.append(
-                {"content_id": loser, "path": str(resolved), "result": outcome}
-            )
-    return {"keeper": keeper, "soft_deleted": active, "files": files}
+        current_path = _duplicate_path(by_id[keeper], deps.storage_root)
+        if current_path != kept_path or _duplicate_keeper_identity(current_path) != identity:
+            raise ConflictError("duplicate_unavailable")
+
+    rotation.finish()
+    return {"keeper": keeper, "soft_deleted": losers, "files": files}
 
 
 def duplicates_dismiss(deps, request, body):
@@ -2347,7 +2551,7 @@ def untagged_list(deps, request, body):
     # performance playlists rely on it: listing it as removable junk offered
     # to punch holes in playlists Syncbox itself had just written.
     rows = [
-        r for r in deps.cache().get(deps.storage_root) if not r.get("spotify_track_id")
+        r for r in deps.cache().get(deps.storage_root) if not _streaming_reference(r)
     ]
     tracks = untagged.categorize(
         [r for r in rows if not r["tags"]], [r for r in rows if r["tags"]]
@@ -2360,18 +2564,21 @@ def untagged_tag(deps, request, body):
     {tags: {content_id: [names]}}."""
     _require_rekordbox(deps)
     tags = _require(body, "tags")
-    if not isinstance(tags, dict) or not all(
+    if not isinstance(tags, dict) or not tags or not all(
         names and isinstance(names, list) for names in tags.values()
     ):
         raise ValueError("field 'tags' must give a list of tags for each content id")
+    cache = deps.cache()
+    by_id = {row["content_id"]: row for row in cache.get(deps.storage_root)}
+    for content_id in tags:
+        row = by_id.get(content_id)
+        if row is None:
+            raise KeyError(f"unknown content id: {content_id}")
+        if _streaming_reference(row) or row["tags"]:
+            raise ConflictError(f"content {content_id} is not an untagged local track")
     tag_ids = library_service.library_tag_ids(
         deps.db_path, {str(name) for names in tags.values() for name in names}
     )
-    cache = deps.cache()
-    known = {row["content_id"] for row in cache.get(deps.storage_root)}
-    unknown = [content_id for content_id in tags if content_id not in known]
-    if unknown:
-        raise KeyError(f"unknown content ids: {unknown}")
     with mutate(
         deps.db_path,
         deps.backups_root,
@@ -2396,7 +2603,7 @@ def untagged_delete(deps, request, body):
     does not affect this reversible database-only operation.
     """
     _require_rekordbox(deps)
-    content_ids = [str(c) for c in _require_list(body, "content_ids")]
+    content_ids = dict.fromkeys(str(c) for c in _require_list(body, "content_ids"))
     cache = deps.cache()
     by_id = {row["content_id"]: row for row in cache.get(deps.storage_root)}
     deletable, skipped = [], []
@@ -2404,6 +2611,8 @@ def untagged_delete(deps, request, body):
         row = by_id.get(content_id)
         if row is None:
             skipped.append({"content_id": content_id, "reason": "not_found"})
+        elif _streaming_reference(row):
+            skipped.append({"content_id": content_id, "reason": "streaming"})
         elif row["tags"]:
             skipped.append({"content_id": content_id, "reason": "tagged"})
         else:
@@ -2509,17 +2718,39 @@ def _body_path(body, *, must_exist=False) -> Path:
     return path
 
 
+def _export_destination(deps, body):
+    """A save-dialog replacement must never displace a live database or backup."""
+    dest = _body_path(body)
+    resolved = dest.resolve()
+    data = deps.data_dir
+    protected = {data / "secrets.key", data / "restore-journal.json"}
+    for db in (deps.db_path, deps.app_db_path, data / "secrets.db"):
+        if db:
+            protected.update(Path(f"{db}{suffix}") for suffix in ("", "-wal", "-shm", "-journal"))
+    if deps.db_path:
+        protected.add(Path(deps.db_path).with_name("masterPlaylists6.xml"))
+    if deps.storage_root and resolved.is_relative_to(deps.backups_root.resolve()):
+        raise ValueError("choose a destination outside the recovery folder")
+    if any(
+        resolved == path.resolve() or (dest.exists() and path.exists() and dest.samefile(path))
+        for path in protected
+    ):
+        raise ValueError("choose a destination outside the live application files")
+    return dest
+
+
 def settings_export(deps, request, body):
     """5.10 settings export: ONE JSON file, written by the sidecar (the
     webview has no fs access). OAuth tokens are not settings - they live in
     the encrypted SecretsStore and are never in this file (3.6)."""
-    dest = _body_path(body)
+    dest = _export_destination(deps, body)
     payload = {
         "kind": SETTINGS_EXPORT_KIND,
         "version": 1,
         "settings": deps.settings.all(),
     }
-    dest.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    with appdb.staged_export(dest, overwrite=True) as staged:
+        staged.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     return {"path": str(dest)}
 
 
@@ -2536,7 +2767,7 @@ def settings_import(deps, request, body):
         raise ValueError("not a Syncbox settings export")
     values = payload.get("settings")
     if not isinstance(values, dict):
-        raise ValueError("settings export carries no settings object")
+        raise TypeError("settings export carries no settings object")
     skipped = {key: "unknown setting" for key in values if key not in SETTINGS_DEFAULTS}
     incoming = {key: value for key, value in values.items() if key in SETTINGS_DEFAULTS}
     for key in ("storage_root", "rekordbox_db_path"):
@@ -2554,13 +2785,40 @@ def data_export(deps, request, body):
     """All-data export (5.10): VACUUM INTO writes one coherent snapshot. An
     existing destination needs the explicit overwrite flag - the UI's native
     save dialog already asked; the sidecar never clobbers silently."""
-    dest = _body_path(body)
-    if dest.exists():
-        if not body.get("overwrite"):
-            raise ValueError(f"file already exists: {dest}")
-        dest.unlink()
-    appdb.export_data(deps.conn, dest)
+    dest = _export_destination(deps, body)
+    with appdb.staged_export(dest, overwrite=body.get("overwrite") is True) as staged:
+        appdb.export_data(deps.conn, staged)
+        appdb.validate_import_source(staged)
     return {"path": str(dest)}
+
+
+@contextmanager
+def _replace_app_database(deps):
+    """Pause SQLite work before replacing the file, including on failed swaps.
+
+    Both endpoints run under deps.lock. Metadata requests outside the lock
+    observe the changed generation before touching their connection again.
+    A download may still be using its private connection or file workspace,
+    even if its queue row has since been deleted. Wait for it to finish.
+    """
+    worker = deps.acquisition_worker
+    if (worker is not None and worker.active) or deps.conn.execute(
+        "SELECT 1 FROM acquisition_jobs WHERE status = 'running' LIMIT 1"
+    ).fetchone():
+        raise ConflictError("Wait for the active acquisition before replacing application data")
+
+    deps.db_generation += 1
+    for current in (worker, deps.link_import_worker):
+        if current is not None:
+            _close_worker_db(current)
+    deps.conn.close()
+    try:
+        yield
+    finally:
+        deps.conn = appdb.open_app_db(deps.app_db_path)
+        deps.settings = Settings(deps.conn)
+        deps._cache = None
+        deps._cache_db = None
 
 
 def data_import(deps, request, body):
@@ -2571,20 +2829,8 @@ def data_import(deps, request, body):
     if deps.app_db_path is None:
         raise ValueError("all-data import needs a file-backed app DB")
     source = _body_path(body, must_exist=True)
-    if deps.conn.execute("SELECT 1 FROM acquisition_jobs WHERE status = 'running' LIMIT 1").fetchone():
-        raise ConflictError("Wait for the active acquisition before replacing application data")
-    # Invalidate metadata work before swapping DB files; workers reopen their own connection.
-    deps.db_generation += 1
-    deps.conn.close()
-    try:
+    with _replace_app_database(deps):
         backup = appdb.import_data(deps.app_db_path, source)
-    finally:
-        # always come back up on a live connection - on the imported DB, or
-        # on the untouched original if import_data refused the file
-        deps.conn = appdb.open_app_db(deps.app_db_path)
-        deps.settings = Settings(deps.conn)
-        deps._cache = None  # imported settings may point at another master.db
-        deps._cache_db = None
     return {"backup": str(backup) if backup else None}
 
 
@@ -2599,13 +2845,17 @@ def _performances_refresh(deps) -> dict:
             raise ValueError("configure rekordbox_db_path in Settings first")
         info = performances.refresh(deps.conn, deps.db_path, resolve_metadata=False)
         conn, generation, client = deps.conn, deps.db_generation, deps.spotify_client
+        session = _spotify_session(deps)
     # Concurrent live/list refreshes may ingest, but do not repeat the same
     # network batch. Reset/import can replace the DB while resolution runs.
     if deps.performance_metadata_lock.acquire(blocking=False):
         try:
             info['resolved_titles'] = performances.resolve_spotify_titles(
                 conn, client, lock=deps.lock,
-                current=lambda: deps.conn is conn and deps.db_generation == generation,
+                current=lambda: (
+                    deps.conn is conn and deps.db_generation == generation
+                    and client is deps.spotify_client and session == _spotify_session(deps)
+                ),
             )
         finally:
             deps.performance_metadata_lock.release()
@@ -2767,7 +3017,7 @@ def performances_export_playlist(deps, request, body):
 
 def doctor_backups(deps, request, body):
     _require_storage(deps)
-    return {"backups": list_backups(deps.backups_root)}
+    return {"backups": list_backups(deps.backups_root, verify_hashes=False)}
 
 
 def doctor_restore(deps, request, body):
@@ -2781,18 +3031,15 @@ def doctor_restore(deps, request, body):
             name, backups_root, db_path, journal_dir=deps.data_dir
         )
     else:
-        deps.conn.close()
-        try:
+        with _replace_app_database(deps):
             snapshot = restore_backup(
                 name,
                 backups_root,
                 db_path,
                 app_db_path=deps.app_db_path,
                 journal_dir=deps.data_dir,
+                validate_app=appdb.validate_restore_source,
             )
-        finally:
-            deps.conn = appdb.open_app_db(deps.app_db_path)
-            deps.settings = Settings(deps.conn)
     cache.invalidate()
     deps._cache = None
     deps._cache_db = None
@@ -2892,7 +3139,7 @@ def spotify_authorize(deps, request, body):
         return 503, {"error": "oauth not configured"}
     created = deps.oauth_listener.start(
         deps.spotify_auth.handle_callback,
-        oauth_lock=deps.lock,
+        oauth_lock=None,
         timeout=AUTHORIZATION_TIMEOUT_SECONDS,
     )
     try:
@@ -2916,6 +3163,7 @@ def spotify_disconnect(deps, request, body):
         return 503, {"error": "oauth not configured"}
     if deps.oauth_listener is not None:
         deps.oauth_listener.stop()
+    deps.playlist_reads = {}
     deps.spotify_auth.disconnect()
 
     counts = {
@@ -3008,7 +3256,7 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/events", events_create, ["POST"], owns_lock=True),
         r("/api/events/{event_id:int}", events_get, ["GET"]),
         r("/api/events/{event_id:int}", events_rename, ["PATCH"]),
-        r("/api/events/{event_id:int}/tracks", events_add_track, ["POST"]),
+        r("/api/events/{event_id:int}/tracks", events_add_track, ["POST"], owns_lock=True),
         r("/api/events/{event_id:int}/link-imports", events_link_import_start, ["POST"]),
         r("/api/events/{event_id:int}/link-imports", events_link_import_list, ["GET"]),
         r("/api/events/{event_id:int}/link-imports/{import_id:str}", events_link_import_get, ["GET"]),

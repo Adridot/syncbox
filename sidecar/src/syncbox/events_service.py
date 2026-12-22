@@ -16,21 +16,21 @@ import os
 import re
 import sqlite3
 import unicodedata
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from syncbox import event_delete, relink, source_identity
-from syncbox.matching import _isrc, find_recording, match
+from syncbox.matching import _isrc, find_recording, local_candidate, match
 from syncbox.rb_write import (
     audio_metadata,
     create_or_repair_smart_playlist,
     ensure_playlist_folder,
-    import_recording,
     find_or_create_mytag,
+    import_recording,
     open_rekordbox,
     tag_content,
 )
-from syncbox.safety.mutate import mutate
+from syncbox.safety.mutate import BackupRotation, mutate
 from syncbox.safety.paths import SYNC_DIR_NAME, resolve_stored_path
 from syncbox.staging import reclassify_stale_ready, staged_file_ok
 
@@ -60,7 +60,7 @@ _SLUG_JUNK = re.compile(r"[^a-z0-9]+")
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def slugify(name: str) -> str:
@@ -91,6 +91,21 @@ def list_event_tracks(conn, event_id) -> list[dict]:
 # --- creation (5.7: 3 modes - from playlist / empty / link or manual entry) ------
 
 
+def check_event_name(conn, name, event_id=None):
+    """Reserve both Rekordbox identities before claiming a staging directory."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("event name is required")
+    name = name.strip()
+    key = unicodedata.normalize("NFC", name).casefold()
+    for row in conn.execute("SELECT id, name, default_tag FROM events"):
+        if row["id"] != event_id and any(
+            unicodedata.normalize("NFC", (value or "").strip()).casefold() == key
+            for value in (row["name"], row["default_tag"])
+        ):
+            raise ValueError("event name or MyTag already in use")
+    return name
+
+
 def create_event(conn, storage_root, name, *, spotify_playlist_id=None, manual=False):
     """Create an event with its staging dir claimed ATOMICALLY.
 
@@ -102,6 +117,7 @@ def create_event(conn, storage_root, name, *, spotify_playlist_id=None, manual=F
     """
     if manual and spotify_playlist_id:
         raise ValueError("a manual event cannot also carry a spotify_playlist_id")
+    name = check_event_name(conn, name)
     events_root = (
         Path(os.path.expanduser(os.fspath(storage_root))) / SYNC_DIR_NAME / "events"
     )
@@ -335,7 +351,7 @@ def match_event_tracks(conn, event, cache, storage_root) -> list[dict]:
     """
     # streaming references can never be the local file a track needs
     candidates = [
-        r for r in cache.get(storage_root) if not r.get("spotify_track_id")
+        r for r in cache.get(storage_root) if local_candidate(r)
     ]
     known = {str(r["content_id"]) for r in candidates}
     now = _now()
@@ -360,11 +376,11 @@ def match_event_tracks(conn, event, cache, storage_root) -> list[dict]:
             )
             out.append({**track, **settled})
             continue
-        if source_identity.exact_source(track):
+        if source_identity.exact_source(track) or track.get("selected_local_path"):
             path = source_identity.known_file(conn, track)
             candidate = next((r for r in candidates if path and r.get("file_path") and
                               resolve_stored_path(r["file_path"], storage_root) == Path(path)), None)
-            if path is None:
+            if path is None and not track.get("selected_local_path"):
                 # Second identity proof after provenance: an equal ISRC under
                 # the matcher's duration guard. Fuzzy stays forbidden here, so
                 # a remix (its own ISRC) never lands on its original.
@@ -413,6 +429,7 @@ def choose_match(conn, track, content_id: str | None) -> None:
         raise ValueError(f"track {track['id']} is {track['status']!r}: nothing to choose")
     conn.execute(
         "UPDATE event_tracks SET status = ?, content_id = ?, confidence = ?,"
+        " selected_local_path = NULL, selected_local_sha256 = NULL,"
         " chosen_content_id = ?, updated_at = ? WHERE id = ?",
         (
             "matched" if content_id else "missing",
@@ -455,7 +472,9 @@ def claim_staged_files(conn, event) -> list[dict]:
     for track in tracks:
         if track["status"] not in CLAIMABLE_STATUSES:
             continue
-        if source_identity.exact_source(track):
+        if track.get("chosen_content_id"):
+            continue
+        if source_identity.exact_source(track) or track.get("selected_local_path"):
             path = source_identity.known_file(conn, track)
             if path:
                 conn.execute("UPDATE event_tracks SET status = 'ready', staging_file_path = ?, confidence = 100, updated_at = ? WHERE id = ?", (path, now, track["id"]))
@@ -618,20 +637,20 @@ def apply_event(
     wasted.
     """
     event = get_event(conn, event["id"])
+    check_event_name(conn, event["name"], event["id"])
+    if event["default_tag"] != event["name"]:
+        check_event_name(conn, event["default_tag"], event["id"])
     db_path = Path(db_path)
     tracks = list_event_tracks(conn, event["id"])
     applicable = [t for t in tracks if t["status"] in ("matched", "ready")]
-    direct_matches = [track for track in applicable if track["status"] == "matched" and source_identity.exact_source(track)]
     collection = list(cache.get(storage_root)) if applicable else []
     current = {str(row["content_id"]): row for row in collection}
     invalid_matches = []
-    for track in direct_matches:
-        content = current.get(str(track["content_id"]), {})
-        if _isrc(track["isrc"]) and _isrc(content.get("isrc")) == _isrc(track["isrc"]):
-            continue  # the ISRC identity proof still holds on the active content
-        stored_path = content.get("file_path")
-        path = resolve_stored_path(stored_path, storage_root) if stored_path else None
-        if not source_identity.eligible_file(conn, track, path):
+    for track in applicable:
+        if track["status"] != "matched":
+            continue
+        content = current.get(str(track["content_id"]))
+        if not source_identity.valid_link(conn, track, content, storage_root):
             conn.execute("UPDATE event_tracks SET status = 'missing', content_id = NULL, confidence = NULL WHERE id = ?", (track["id"],))
             track["status"] = "missing"
             invalid_matches.append(track["id"])
@@ -642,7 +661,7 @@ def apply_event(
     # pending (11.2).
     reclassified = invalid_matches + [t["id"] for t in reclassify_stale_ready(conn, "event_tracks", applicable)]
     applicable = [t for t in applicable if t["status"] in ("matched", "ready")]
-    if not applicable and (only_delta or event["status"] in APPLIED_EVENT_STATUSES):
+    if not applicable and (reclassified or only_delta or event["status"] in APPLIED_EVENT_STATUSES):
         return {
             "noop": True,
             "applied": 0,
@@ -652,6 +671,7 @@ def apply_event(
 
     xml_path, xml_bytes = _xml_snapshot(db_path, event["staging_dir"])
     applied: list[tuple[int, str]] = []
+    rotation = BackupRotation()
     with mutate(
         db_path,
         backups_root,
@@ -662,6 +682,7 @@ def apply_event(
         open_db=open_rekordbox,
         invalidate_cache=cache.invalidate,
         app_db_path=app_db_path,
+        rotation=rotation,
         backup_reason="event_reapply" if only_delta else "event_apply",
     ) as db:
         tag = find_or_create_mytag(db, event["default_tag"], SITUATION_CATEGORY)
@@ -670,6 +691,7 @@ def apply_event(
         playlist = create_or_repair_smart_playlist(db, event["name"], folder.ID, tag.ID)
         tag_id, playlist_id = str(tag.ID), str(playlist.ID)
         for track in applicable:
+            source_identity.require_current_audio(conn, track, current, storage_root)
             if track["status"] == "ready":
                 content_id = import_recording(db, track, collection, storage_root)
             else:
@@ -703,6 +725,7 @@ def apply_event(
     except BaseException:
         conn.execute("ROLLBACK")
         raise
+    rotation.finish()
     return {
         "noop": False,
         "applied": len(applied),
