@@ -29,6 +29,14 @@ class FakeSecrets(dict):
     def set(self, name, value):
         self[name] = value
 
+    def set_many(self, values):
+        for name, value in values.items():
+            self.set(name, value)
+
+    def delete_many(self, names):
+        for name in names:
+            self.delete(name)
+
     def delete(self, name):
         self.pop(name, None)
 
@@ -363,7 +371,7 @@ def test_429_exhausts_after_four_attempts():
         client.get("/x")
     assert info.value.status_code == 429
     assert len(transport.calls) == 4
-    assert sleeps == [1, 2, 3, 4]
+    assert sleeps == [1, 2, 3]
 
 
 def test_204_returns_empty_dict():
@@ -532,3 +540,82 @@ def test_metadata_rate_limit_never_sleeps_and_retains_retry_guidance():
     assert spotify.resolve_track_meta(["a", "b"], client, transport=fallback)["a"]["title"] == "Fallback"
     assert spotify.resolve_track_meta(["c"], client, transport=fallback)["c"]["title"] == "Fallback"
     assert len(transport.calls) == 1
+
+
+@pytest.mark.parametrize("interrupt", ["disconnect", "retry", "expiration", "settings", "none"])
+def test_callback_publishes_only_the_active_session(interrupt):
+    started, release = threading.Event(), threading.Event()
+    now = [0]
+    client = ["client-123"]
+    lock = threading.RLock()
+
+    def exchange(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return token_response()
+
+    secrets = FakeSecrets()
+    auth = SpotifyAuth(lambda: client[0], secrets, exchange, lambda: now[0], state_lock=lock)
+    auth.begin_authorization()
+    callback = {"code": "one", "state": auth._state}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(auth.handle_callback, callback)
+        try:
+            assert started.wait(3)
+            assert lock.acquire(timeout=1), "Spotify I/O blocked the API"
+            try:
+                assert auth.authorization_status() == {"pending": True, "result": None}
+                assert auth.handle_callback(callback)["error"] == "state_mismatch"
+                if interrupt == "disconnect":
+                    auth.disconnect()
+                elif interrupt == "retry":
+                    auth.begin_authorization()
+                elif interrupt == "expiration":
+                    now[0] += spotify.AUTHORIZATION_TIMEOUT_SECONDS
+                elif interrupt == "settings":
+                    client[0] = "different"
+            finally:
+                lock.release()
+        finally:
+            release.set()
+        assert result.result(timeout=3)["ok"] == (interrupt == "none")
+    assert auth.connected() == (interrupt == "none")
+    assert auth.session_generation == int(interrupt in ("none", "disconnect"))
+    assert auth.authorization_status()["pending"] == (interrupt == "retry")
+
+
+def test_quota_stops_the_ladder_and_cools_down_other_requests(monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr(spotify.time, "monotonic", lambda: now[0])
+    client, transport, waits = make_client(
+        (429, {"retry-after": "3600"}, b'{"error":{"reason":"QUOTA_EXCEEDED"}}'),
+        api_ok({"name": "recovered"}),
+    )
+    for retry in (True, False, True):
+        with pytest.raises(SpotifyApiError) as error:
+            client.get("/playlists/example", retry=retry)
+        assert error.value.error_code == "QUOTA_EXCEEDED"
+    assert len(transport.calls) == 1 and not waits
+    now[0] += 3600
+    assert client.get("/playlists/example") == {"name": "recovered"}
+
+
+def test_long_rate_limit_returns_immediately_and_malformed_header_uses_minimum():
+    client, transport, waits = make_client(
+        (429, {"Retry-After": "invalid"}, b"{"),
+        (429, {"Retry-After": "600"}, b""),
+    )
+    for _ in range(2):
+        with pytest.raises(SpotifyApiError) as error:
+            client.get("/playlists/example")
+        assert error.value.status_code == 429
+    assert len(transport.calls) == 2 and waits == [1]
+
+
+def test_exchange_without_refresh_token_never_mixes_two_accounts():
+    auth, _, secrets = make_auth(token_response(refresh=None))
+    secrets.set(spotify.ACCESS_TOKEN, "prior")
+    secrets.set(spotify.REFRESH_TOKEN, "prior-refresh")
+    auth.begin_authorization()
+    assert not auth.handle_callback({"state": auth._state, "code": "fixture"})["ok"]
+    assert secrets == {spotify.ACCESS_TOKEN: "prior", spotify.REFRESH_TOKEN: "prior-refresh"}

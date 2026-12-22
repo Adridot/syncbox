@@ -89,20 +89,23 @@ class SecretsStore:
             return row[0] if row else None
 
     def set(self, name: str, value: str) -> None:
-        with self._lock:
-            conn = self._connect()
-            conn.execute(
+        self.set_many({name: value})
+
+    def set_many(self, values: dict[str, str]) -> None:
+        """Publish related values in one transaction, including token rotation."""
+        with self._lock, self._connect() as conn:
+            conn.executemany(
                 "INSERT INTO secret (name, value) VALUES (?, ?) "
                 "ON CONFLICT(name) DO UPDATE SET value = excluded.value",
-                (name, value),
+                values.items(),
             )
-            conn.commit()
 
     def delete(self, name: str) -> None:
-        with self._lock:
-            conn = self._connect()
-            conn.execute("DELETE FROM secret WHERE name = ?", (name,))
-            conn.commit()
+        self.delete_many([name])
+
+    def delete_many(self, names: list[str]) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executemany("DELETE FROM secret WHERE name = ?", ((name,) for name in names))
 
     def close(self) -> None:
         with self._lock:
