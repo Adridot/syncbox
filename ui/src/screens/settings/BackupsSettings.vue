@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The points Rekordbox can go back to. One is made before every change, and
-// going back makes one too: nothing here is a one-way street.
+// The list describes the available files. The engine verifies their contents
+// before publishing a restore.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -86,10 +86,16 @@ async function restore(backup: BackupInfo) {
       <li v-for="backup in backups" :key="backup.name">
         <span class="cut">{{ capital(when(backup)) }}</span>
         <span class="cut soft">{{ why(backup) }}</span>
-        <button v-if="backup.coherent" class="btn-quiet" @click="restoring = backup">
-          {{ t('settings.goBack') }}
+        <button
+          v-if="backup.coherent && (backup.verification === 'unchecked' || backup.verification === 'verified')"
+          class="btn-quiet"
+          @click="restoring = backup"
+        >
+          {{ t(backup.verification === 'verified' ? 'settings.goBack' : 'settings.verifyAndRestore') }}
         </button>
-        <span v-else class="dim">{{ t('settings.oldBackup') }}</span>
+        <span v-else class="dim">
+          {{ t(backup.verification === 'invalid' ? 'settings.invalidBackup' : 'settings.backupUnavailable') }}
+        </span>
       </li>
     </ul>
   </template>

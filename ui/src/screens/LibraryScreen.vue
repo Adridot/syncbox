@@ -5,8 +5,8 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { api } from '../api/client'
-import type { LibraryTrack, MyTag, Source } from '../api/types'
+import { api, ApiError } from '../api/client'
+import type { LibraryTrack, MyTag, PlaylistSyncResult, Source } from '../api/types'
 import ApplyLibraryModal from '../components/ApplyLibraryModal.vue'
 import ChooseVersionModal from '../components/ChooseVersionModal.vue'
 import DownloadAll from '../components/DownloadAll.vue'
@@ -35,6 +35,7 @@ import {
 import { useLeads } from '../lib/leads'
 import { useRefreshOnReturn } from '../lib/refresh'
 import { namesake } from '../lib/tags'
+import { stateLabel } from '../lib/tracks'
 import { useVirtualRows } from '../lib/virtualRows'
 import { downloadKey, useDownloadsStore } from '../stores/downloads'
 import { useStatusStore } from '../stores/status'
@@ -109,31 +110,40 @@ function sync(source?: Source, asked = true) {
   if (source || !syncing.value) reading = reading.then(() => read(source, asked))
   return reading
 }
+
+function syncWarning({ results = [], summary }: Partial<PlaylistSyncResult>): Notice | null {
+  const name = (result: PlaylistSyncResult['results'][number]) =>
+    sources.value?.find((source) => source.id === result.source_id)?.name || `#${result.source_id}`
+  const failed = results.filter((row) => row.outcome === 'failed' || (!row.outcome && row.error))
+  const skipped = results.filter((row) => row.outcome === 'not_attempted')
+  if ((!summary || summary.status === 'completed') && !failed.length && !skipped.length) return null
+  const parts = [
+    summary && t('library.syncCount', { synced: summary.synced, total: summary.total }, summary.total),
+    failed.length && t('library.unreadable', { names: failed.map(name).join(', ') }, failed.length),
+    skipped.length && t('library.skipped', { names: skipped.map(name).join(', ') }),
+    failed.some((row) => row.error_code === 'QUOTA_EXCEEDED') && t('library.quota'),
+    failed.some((row) => row.error === 'provider_unreachable') && t('errors.provider_unreachable'),
+  ]
+  return { tone: 'error', text: parts.filter(Boolean).join(' ') }
+}
+
 async function read(source?: Source, asked = true) {
   syncing.value = true
   notice.value = null
   const known = tracks.value.length
   try {
     if (source) await api.post(`/api/sources/${source.id}/sync`)
-    else {
-      const { results } = await api.post<{ results: Array<{ source_id: number; error?: string }> }>(
-        '/api/sources/sync',
-      )
-      const failed = results
-        .filter((result) => result.error)
-        .map((result) => sources.value?.find((one) => one.id === result.source_id)?.name)
-      if (failed.length)
-        notice.value = {
-          tone: 'error',
-          text: t('library.unreadable', { names: failed.join(', ') }, failed.length),
-        }
-    }
+    else notice.value = syncWarning(await api.post<PlaylistSyncResult>('/api/sources/sync'))
     await load()
     const added = tracks.value.length - known
     if (added > 0 && !notice.value) say(t('library.newTracks', added))
   } catch (cause) {
     // the daily reading is nobody's request: offline, it waits for the next time
-    if (asked) complain(cause)
+    if (asked) {
+      const report = cause instanceof ApiError && syncWarning(cause.body)
+      if (report) notice.value = report
+      else complain(cause)
+    }
   } finally {
     syncing.value = false
   }
@@ -157,10 +167,11 @@ const counts = computed(() => {
 const countsOf = (id: number | null) => counts.value[id ?? 'all'] ?? countStatuses([])
 /** What is left to do in a playlist, empty when nothing is. */
 function work(id: number | null): string {
-  const { choose, find, ready } = countsOf(id)
+  const { choose, find, unchecked, ready } = countsOf(id)
   return [
     find && t('events.toFind', find),
     choose && t('events.toChoose', choose),
+    unchecked && t('library.unchecked', unchecked),
     ready && t('events.toApply', ready),
   ]
     .filter(Boolean)
@@ -216,9 +227,13 @@ async function onFollowed(source: Source) {
   openId.value = source.id
   await sync(source)
 }
-function onApplied(n: number) {
+function onApplied(imported: number, requested: number) {
   dialog.value = null
-  say(t('library.applied', n))
+  if (imported === requested) say(t('library.applied', imported))
+  else notice.value = {
+    tone: 'error',
+    text: t('library.appliedPartly', { imported, requested }, requested),
+  }
   void load()
 }
 function onTagged() {
@@ -338,7 +353,10 @@ function onTagged() {
                   <SpotifyAttributionLink kind="track" :spotify-id="row.spotify_track_id" />
                 </span>
                 <span class="cut soft" :title="row.artist ?? ''">{{ row.artist }}</span>
-                <span v-if="row.missing_tags.length" class="cut">+ {{ row.missing_tags.join(', ') }}</span>
+                <span v-if="groupOf(libraryStatus(row)) === 'unchecked'" class="cut">
+                  {{ stateLabel(libraryStatus(row)) }}
+                </span>
+                <span v-else-if="row.missing_tags.length" class="cut">+ {{ row.missing_tags.join(', ') }}</span>
                 <span v-else class="cut dim">{{ row.tags.join(', ') }}</span>
                 <span class="row-actions">
                   <template v-if="picked" />

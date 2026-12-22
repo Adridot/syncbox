@@ -11,7 +11,7 @@ import { useStatusStore } from '../stores/status'
 import ModalShell from './ModalShell.vue'
 
 const props = defineProps<{ tracks: LibraryTrack[] }>()
-const emit = defineEmits<{ close: []; applied: [n: number] }>()
+const emit = defineEmits<{ close: []; applied: [imported: number, requested: number] }>()
 const { t } = useI18n()
 const status = useStatusStore()
 
@@ -31,10 +31,11 @@ async function apply() {
   busy.value = true
   error.value = ''
   try {
+    const track_ids = props.tracks.map((track) => track.id)
     const { imported } = await api.post<{ imported: number }>('/api/library/apply', {
-      track_ids: props.tracks.map((track) => track.id),
+      track_ids,
     })
-    emit('applied', imported)
+    emit('applied', imported, track_ids.length)
   } catch (cause) {
     error.value = describeError(cause)
   } finally {

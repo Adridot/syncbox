@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// The same recording several times in the collection: one copy stays, and gets
-// the playlists and the tags of the others.
+// Merge Rekordbox entries while leaving every audio file where it is.
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -21,8 +20,19 @@ const groups = computed(() => check.data?.groups)
 const picked = reactive<Record<string, string>>({})
 const keptIn = (group: DuplicateGroup) => picked[group.key] ?? group.keeper.content_id
 
-const resolve = (group: DuplicateGroup) =>
-  check.run(async () => {
+function blocked(group: DuplicateGroup) {
+  // An older engine could send the other files to the trash.
+  if (group.blocked_reason === undefined || !check.data?.fingerprint) return 'unverified'
+  if (group.blocked_reason) return group.blocked_reason
+  const keeper = group.members.find((copy) => copy.content_id === keptIn(group))
+  if (!keeper || keeper.file_missing) return 'unavailable'
+  if (group.members.some((copy) => copy !== keeper && copy.cue_count > 0)) return 'cues'
+  return null
+}
+
+function resolve(group: DuplicateGroup) {
+  if (blocked(group) || check.busy || status.rbOpen) return
+  return check.run(async () => {
     const keeper = keptIn(group)
     const others = group.members.map((copy) => copy.content_id).filter((id) => id !== keeper)
     await api.post('/api/duplicates/resolve', {
@@ -30,8 +40,9 @@ const resolve = (group: DuplicateGroup) =>
       loser_content_ids: others,
       fingerprint: check.data?.fingerprint,
     })
-    return t('collection.duplicates.removed', others.length)
+    return t('collection.duplicates.merged', others.length)
   })
+}
 const dismiss = (group: DuplicateGroup) =>
   check.run(async () => {
     await api.post('/api/duplicates/dismiss', { group_key: group.key })
@@ -46,7 +57,9 @@ const dismiss = (group: DuplicateGroup) =>
         <header class="detail-head">
           <div>
             <h2 class="cut">{{ trackName(group.members[0]) }}</h2>
-            <p v-if="group.warning" class="cue">{{ t('collection.duplicates.namesDiffer') }}</p>
+            <p v-if="blocked(group)" class="cue" role="status">
+              {{ t(`errors.duplicate_${blocked(group)}`) }}
+            </p>
             <p v-else class="soft">
               {{ t(`collection.duplicates.reason.${group.keeper.reason}`) }}
             </p>
@@ -54,7 +67,11 @@ const dismiss = (group: DuplicateGroup) =>
           <button class="btn-secondary" :disabled="check.busy" @click="dismiss(group)">
             {{ t('collection.duplicates.dismiss') }}
           </button>
-          <button class="btn-play" :disabled="check.busy || status.rbOpen" @click="resolve(group)">
+          <button
+            class="btn-play"
+            :disabled="check.busy || status.rbOpen || !!blocked(group)"
+            @click="resolve(group)"
+          >
             {{
               status.rbOpen
                 ? t('status.closeFirst')
@@ -72,6 +89,7 @@ const dismiss = (group: DuplicateGroup) =>
             type="radio"
             :name="group.key"
             :checked="copy.content_id === keptIn(group)"
+            :disabled="check.busy || !!group.blocked_reason"
             @change="picked[group.key] = copy.content_id"
           />
           <span class="cut" :title="copy.file_path ?? ''">

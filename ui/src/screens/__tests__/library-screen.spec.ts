@@ -196,3 +196,72 @@ test('several tracks at once: set aside, or given other tags', async () => {
     remove: [],
   })
 })
+
+test('a partial sync names failed and unattempted playlists even when new tracks arrived', async () => {
+  const sources = [source(1, 'House'), source(2, 'Pop'), source(3, 'Party')]
+  let tracks = TRACKS
+  const { wrapper } = await open({
+    'GET /api/library/tracks': () => ({ tracks }),
+    'POST /api/sources/sync': () => {
+      tracks = [...TRACKS, libraryTrack({ id: 7, title: 'Added' })]
+      return {
+        summary: { status: 'partial', synced: 1, total: 3, failed: 1, not_attempted: 1 },
+        results: [
+          { source_id: 1, outcome: 'changed' },
+          { source_id: 2, outcome: 'failed', error: 'quota', error_code: 'QUOTA_EXCEEDED' },
+          { source_id: 3, outcome: 'not_attempted', error: 'spotify_api_error' },
+        ],
+      }
+    },
+  }, { sources })
+  await wrapper.get('[aria-label="Read all the playlists again"]').trigger('click')
+  await flushPromises()
+  const report = wrapper.get('[role="alert"]').text()
+  expect(report).toContain('Read 1 of 3 playlists.')
+  expect(report).toContain('could not read this playlist: Pop.')
+  expect(report).toContain('did not attempt to read Party.')
+  expect(report).toContain('quota')
+  expect(report).not.toContain('new track')
+  expect(titles(wrapper)).toContain('Added')
+})
+
+test('a failed batch retains its summary and the reason for stopping', async () => {
+  const { wrapper } = await open({
+    'POST /api/sources/sync': () => refuse(502, 'provider_unreachable', {
+      summary: { status: 'failed', synced: 0, total: 2, failed: 1, not_attempted: 1 },
+      results: [
+        { source_id: 1, outcome: 'failed', error: 'provider_unreachable' },
+        { source_id: 2, outcome: 'not_attempted', error: 'provider_unreachable' },
+      ],
+    }),
+  })
+  await wrapper.get('[aria-label="Read all the playlists again"]').trigger('click')
+  await flushPromises()
+  const report = wrapper.get('[role="alert"]').text()
+  expect(report).toContain('Read 0 of 2 playlists.')
+  expect(report).toContain('Check your internet connection')
+  expect(report).toContain('did not attempt to read Pop.')
+})
+
+test('unverified tags do not count as applied, ready or missing audio', async () => {
+  const tracks = [
+    libraryTrack({ id: 1, status: 'imported', tag_status: 'unavailable' }),
+    libraryTrack({ id: 2, tag_status: 'missing_link' }),
+  ]
+  const { wrapper, calls } = await open({}, { tracks })
+  expect(wrapper.get('.detail-head').text()).toContain('2 unverified')
+  expect(button(wrapper, 'Apply')).toBeUndefined()
+  expect(button(wrapper, 'In Rekordbox')).toBeUndefined()
+  expect(calls.some((call) => call.path === '/api/missing/library')).toBe(false)
+  expect(wrapper.findAll('.light').map((light) => light.attributes('data-tone'))).toEqual(['todo', 'todo'])
+  expect(wrapper.text()).toContain('Tags not verified')
+  expect(wrapper.text()).toContain('Rekordbox link unavailable')
+})
+
+test('a partial application reports the actual number written', async () => {
+  const { wrapper } = await open({ 'POST /api/library/apply': { imported: 1, reclassified_missing: [6] } })
+  await press(wrapper, 'Apply 2 to Rekordbox')
+  await wrapper.get('.modal .btn-play').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toContain('Applied 1 of 2 tracks.')
+})

@@ -94,9 +94,23 @@ test('428 refused by the user: the error propagates, no re-call', async () => {
     }),
   )
   vi.stubGlobal('fetch', fetchMock)
-  setConsentBroker(vi.fn().mockResolvedValue(false))
-  const error = (await api.post('/api/duplicates/resolve', {}).catch((e) => e)) as ApiError
+  const broker = vi.fn().mockResolvedValue(false)
+  setConsentBroker(broker)
+  const error = (await api.post('/api/events/1/delete', {}).catch((e) => e)) as ApiError
   expect(error.code).toBe('consent_required')
+  expect(broker).toHaveBeenCalledOnce()
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('a duplicate merge never asks for deletion consent or retries a legacy 428', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(
+    jsonResponse(428, { error: 'consent_required', consent: 'permanent_delete' }),
+  )
+  vi.stubGlobal('fetch', fetchMock)
+  const broker = vi.fn().mockResolvedValue(true)
+  setConsentBroker(broker)
+  await expect(api.post('/api/duplicates/resolve', {})).rejects.toMatchObject({ status: 428 })
+  expect(broker).not.toHaveBeenCalled()
   expect(fetchMock).toHaveBeenCalledTimes(1)
 })
 

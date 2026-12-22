@@ -30,7 +30,7 @@ const ids = (tracks: Array<{ id: number }>) => tracks.map((track) => track.id)
 
 test('every status falls in one group, and the total is what the event holds', () => {
   const counts = countStatuses(STATUSES)
-  expect(counts).toEqual({ choose: 1, find: 2, ready: 2, applied: 1, left: 1, ignored: 1 })
+  expect(counts).toEqual({ choose: 1, find: 2, unchecked: 0, ready: 2, applied: 1, left: 1, ignored: 1 })
   expect(sizeOf(counts)).toBe(6)
   // the list of events gets its figures from the engine, by status
   expect(countGroups(Object.fromEntries(STATUSES.map((status) => [status, 1])))).toEqual(counts)
@@ -64,4 +64,16 @@ test('a followed track is done once Rekordbox has its tags, not when it is found
   // what is left to do comes first, most of a library never needs a look
   expect(ids(libraryTracks([done, tagged, lost], 'all'))).toEqual([2, 3, 1])
   expect(ids(libraryTracks([done, tagged, lost], 'ready'))).toEqual([2])
+})
+
+test('only checked links count as applied or ready to tag', () => {
+  const tracks = [
+    libraryTrack({ id: 1, status: 'imported', tag_status: 'unavailable' }),
+    libraryTrack({ id: 2, status: 'matched', tag_status: 'missing_link' }),
+  ]
+  expect(tracks.map(libraryStatus)).toEqual(['tags_unchecked', 'missing_link'])
+  expect(ids(libraryTracks(tracks, 'unchecked'))).toEqual([1, 2])
+  for (const group of ['applied', 'ready', 'find'] as const)
+    expect(libraryTracks(tracks, group)).toHaveLength(0)
+  expect(sizeOf(countStatuses(tracks.map(libraryStatus)))).toBe(2)
 })

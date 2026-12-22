@@ -3,6 +3,8 @@
    open, 428 asks the user for consent and calls once more with it, and a
    failed connection is a NetworkError, so that "down" and "refused" differ. */
 
+import type { PlaylistSyncResult } from './types'
+
 export const BASE_URL = 'http://127.0.0.1:8766'
 
 export type ApiErrorCode =
@@ -19,7 +21,7 @@ export type ApiErrorCode =
   | 'not_found'
   | 'invalid_request'
 
-export interface ApiErrorBody {
+export interface ApiErrorBody extends Partial<PlaylistSyncResult> {
   error: ApiErrorCode
   message: string
   message_key?: string
@@ -114,6 +116,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   try {
     return await doFetch<T>(method, path, body)
   } catch (error) {
+    // A duplicate merge never authorizes file deletion, even on a legacy 428.
+    if (path === '/api/duplicates/resolve') throw error
     if (error instanceof ApiError && error.status === 428 && error.body.consent && consentBroker) {
       if (await consentBroker(error.body)) {
         const flag = CONSENT_FLAG[error.body.consent]

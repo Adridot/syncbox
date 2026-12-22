@@ -14,6 +14,24 @@ export interface Source {
   last_synced_at: string | null
 }
 
+export interface PlaylistSyncResult {
+  results: Array<{
+    source_id: number
+    outcome: 'changed' | 'unchanged' | 'failed' | 'not_attempted'
+    error?: string
+    error_code?: string
+  }>
+  summary: {
+    status: 'completed' | 'partial' | 'failed'
+    total: number
+    synced: number
+    changed: number
+    unchanged: number
+    failed: number
+    not_attempted: number
+  }
+}
+
 export interface LibraryTrack {
   id: number
   source_id: number
@@ -29,7 +47,8 @@ export interface LibraryTrack {
   staging_file_path: string | null
   tags: string[]
   prior_status: string | null
-  /** the tags its Rekordbox entry does not carry yet */
+  /** Only a checked link can confirm that no tag is missing. */
+  tag_status: 'checked' | 'unavailable' | 'missing_link' | 'not_applicable'
   missing_tags: string[]
 }
 
@@ -252,8 +271,14 @@ export interface DuplicateMember {
 
 export interface DuplicateGroup {
   key: string
-  /** same recording reference, but titles that differ */
+  /** Recording identity is uncertain even if the group shares an ISRC. */
   warning: boolean
+  blocked_reason:
+    | 'incompatible_metadata'
+    | 'multiple_cued_tracks'
+    | 'no_available_file'
+    | 'cued_file_unavailable'
+    | null
   members: DuplicateMember[]
   keeper: {
     content_id: string
@@ -382,8 +407,11 @@ export interface BackupInfo {
   size_bytes: number
   /** what Syncbox was about to do */
   reason: string | null
-  /** Rekordbox and Syncbox together: the only ones that can be restored */
+  /** Both databases are present. This alone does not verify their contents. */
   coherent: boolean
+  verification: 'unchecked' | 'verified' | 'invalid' | 'unavailable'
+  verified: boolean
+  pinned: boolean
 }
 
 interface AddOn {

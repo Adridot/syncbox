@@ -130,8 +130,8 @@ test('an add-on that cannot be had on this Mac offers no button', async () => {
 
 test('backups: what each one came before, how much they take, and the way back', async () => {
   const backups = [
-    { name: 'rekordbox-db-20261018-213000', size_bytes: 61e6, reason: 'event_apply', coherent: true },
-    { name: 'rekordbox-db-20260701-090000', size_bytes: 61e6, reason: null, coherent: false },
+    { name: 'rekordbox-db-20261018-213000', size_bytes: 61e6, reason: 'event_apply', coherent: true, verification: 'unchecked' },
+    { name: 'rekordbox-db-20260701-090000', size_bytes: 61e6, reason: null, coherent: false, verification: 'unavailable' },
   ]
   const { wrapper, calls } = await open('backups', {
     'GET /api/doctor/backups': { backups },
@@ -141,10 +141,12 @@ test('backups: what each one came before, how much they take, and the way back',
   const [recent, old] = wrapper.findAll('.form li')
   expect(recent.text()).toContain('Sunday, October 18')
   expect(recent.text()).toContain('Before applying an event')
-  expect(old.text()).toContain('From an old version')
+  expect(old.text()).toContain('Restore unavailable')
   expect(old.find('button').exists()).toBe(false)
+  expect(wrapper.get('#retention-help').text()).toContain('48 hours, 30 days, 12 weeks and 12 months that had backups')
 
-  await press(wrapper, 'Go back…')
+  await press(wrapper, 'Verify and restore…')
+  expect(wrapper.get('.modal').text()).toContain('verifies the backup before restoring it')
   useStatusStore().rbOpen = true
   await flushPromises()
   expect(wrapper.get('.modal .btn-play').attributes('disabled')).toBeDefined()
@@ -159,6 +161,23 @@ test('backups: what each one came before, how much they take, and the way back',
   await kept.setValue('0')
   await kept.trigger('change')
   expect(asked(calls, 'PUT', '/api/settings').at(-1)!.body).toEqual({ backup_retention: 0 })
+})
+
+test('only usable backup pairs offer a restore, even when both files are listed', async () => {
+  const backups = ['invalid', 'unavailable', 'verified'].map((verification, index) => ({
+    name: `rekordbox-db-20260701-09000${index}`,
+    size_bytes: 100,
+    reason: null,
+    coherent: true,
+    verification,
+    verified: verification === 'verified',
+  }))
+  const { wrapper } = await open('backups', { 'GET /api/doctor/backups': { backups } })
+  const [invalid, unavailable, verified] = wrapper.findAll('.form li')
+  expect(invalid.text()).toContain('Invalid backup')
+  expect(invalid.find('button').exists()).toBe(false)
+  expect(unavailable.find('button').exists()).toBe(false)
+  expect(verified.get('button').text()).toBe('Go back…')
 })
 
 test('the log opens on its last lines', async () => {

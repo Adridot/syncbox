@@ -4,7 +4,7 @@
 
 import type { EventSummary, EventTrack, LibraryTrack } from '../api/types'
 
-export const GROUPS = ['choose', 'find', 'ready', 'applied', 'left', 'ignored'] as const
+export const GROUPS = ['choose', 'find', 'unchecked', 'ready', 'applied', 'left', 'ignored'] as const
 export type Group = (typeof GROUPS)[number]
 export type Counts = Record<Group, number>
 export type GroupFilter = Group | 'all'
@@ -23,6 +23,9 @@ export function groupOf(status: string): Group | null {
     case 'ambiguous':
     case 'conflict':
       return 'choose'
+    case 'tags_unchecked':
+    case 'missing_link':
+      return 'unchecked'
     case 'removed_upstream':
     case 'removed_from_source':
       return 'left'
@@ -37,11 +40,15 @@ export function groupOf(status: string): Group | null {
 
 /** A followed track is done once its Rekordbox entry carries all its tags:
     being found in the collection is only half of the way. */
-export const libraryStatus = (track: LibraryTrack) =>
-  track.missing_tags.length ? 'to_tag' : track.status === 'matched' ? 'imported' : track.status
+export function libraryStatus(track: LibraryTrack): string {
+  if (track.status !== 'matched' && track.status !== 'imported') return track.status
+  if (track.tag_status === 'missing_link') return 'missing_link'
+  if (track.tag_status !== 'checked') return 'tags_unchecked'
+  return track.missing_tags.length ? 'to_tag' : 'imported'
+}
 
 export function countGroups(byStatus: Record<string, number>): Counts {
-  const counts = { choose: 0, find: 0, ready: 0, applied: 0, left: 0, ignored: 0 }
+  const counts = { choose: 0, find: 0, unchecked: 0, ready: 0, applied: 0, left: 0, ignored: 0 }
   for (const [status, n] of Object.entries(byStatus)) {
     const group = groupOf(status)
     if (group) counts[group] += n
@@ -56,7 +63,7 @@ export function countStatuses(statuses: string[]): Counts {
 
 /** What the list holds: neither set aside nor gone from the playlist. */
 export const sizeOf = (counts: Counts) =>
-  counts.choose + counts.find + counts.ready + counts.applied
+  counts.choose + counts.find + counts.unchecked + counts.ready + counts.applied
 
 export function inGroup(status: string, filter: GroupFilter): boolean {
   const group = groupOf(status)
@@ -69,7 +76,7 @@ export const eventTracks = (tracks: EventTrack[], filter: GroupFilter) =>
     .filter((track) => inGroup(track.status, filter))
     .sort((a, b) => b.added_after_apply - a.added_after_apply || a.id - b.id)
 
-const WORK = new Set<Group | null>(['choose', 'find', 'ready'])
+const WORK = new Set<Group | null>(['choose', 'find', 'unchecked', 'ready'])
 
 /** What is left to do first: most of a library never needs a look. */
 export const libraryTracks = (tracks: LibraryTrack[], filter: GroupFilter) =>

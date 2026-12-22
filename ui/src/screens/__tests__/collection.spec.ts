@@ -39,48 +39,109 @@ test('the screen opens on the first check that found something', async () => {
   expect((await open('', routes)).wrapper.get('.empty h2').text()).toBe('Nothing to fix')
 })
 
-test('duplicates: the suggested copy is ticked, the choice is the user’s', async () => {
-  const copy = (content_id: string, over: Partial<DuplicateMember> = {}): DuplicateMember => ({
-    content_id,
-    title: 'Song',
-    artist: 'Artist',
-    duration_ms: 200_000,
-    bit_rate: 320,
-    file_path: `/music/${content_id}.mp3`,
-    file_missing: false,
-    play_count: 0,
-    cue_count: 0,
-    tags: [],
-    ...over,
-  })
+const copy = (content_id: string, over: Partial<DuplicateMember> = {}): DuplicateMember => ({
+  content_id,
+  title: 'Song',
+  artist: 'Artist',
+  duration_ms: 200_000,
+  bit_rate: 320,
+  file_path: `/music/${content_id}.mp3`,
+  file_missing: false,
+  play_count: 0,
+  cue_count: 0,
+  tags: [],
+  ...over,
+})
+
+test('duplicates: the selected entry replaces the others without removing files', async () => {
   const { wrapper, calls } = await open('duplicates', {
     'GET /api/duplicates': {
-      fingerprint: 'f1',
+      fingerprint: [['1700000000000000000', '4096']],
       groups: [
         {
           key: 'k',
           warning: false,
-          members: [copy('a', { cue_count: 3 }), copy('b', { play_count: 2 }), copy('c')],
-          keeper: { content_id: 'a', reason: 'cues' },
+          blocked_reason: null,
+          members: [copy('a'), copy('b', { play_count: 2, bit_rate: 192 }), copy('c')],
+          keeper: { content_id: 'a', reason: 'quality' },
         },
       ],
     },
   })
-  expect(wrapper.text()).toContain('Suggested copy: the one with the most cue points.')
+  expect(wrapper.text()).toContain('All audio files stay on disk.')
+  expect(wrapper.text()).toContain('The suggested copy has a higher bitrate.')
   const copies = wrapper.findAll<HTMLInputElement>('input[type="radio"]')
   expect(copies.map(({ element }) => element.checked)).toEqual([true, false, false])
-  // what would be lost with a copy is written on it
   expect(wrapper.findAll('label.row')[1].text()).toContain('2 plays')
 
-  await copies[1].trigger('change')
+  await copies[1].setValue()
   await act(wrapper)
   expect(sent(calls, '/api/duplicates/resolve')).toEqual([
-    { keeper_content_id: 'b', loser_content_ids: ['a', 'c'], fingerprint: 'f1' },
+    {
+      keeper_content_id: 'b',
+      loser_content_ids: ['a', 'c'],
+      fingerprint: [['1700000000000000000', '4096']],
+    },
   ])
-  expect(wrapper.get('.notice').text()).toBe('2 copies removed.')
+  expect(wrapper.get('.notice').text()).toBe('2 duplicates merged. All audio files kept.')
 
   await press(wrapper, 'Not duplicates')
   expect(sent(calls, '/api/duplicates/dismiss')).toEqual([{ group_key: 'k' }])
+})
+
+test('only an available copy with the group’s cue points can be kept', async () => {
+  const { wrapper, calls } = await open('duplicates', {
+    'GET /api/duplicates': {
+      fingerprint: [['1', '4096']],
+      groups: [{
+        key: 'a|b|c',
+        warning: false,
+        blocked_reason: null,
+        members: [copy('a', { cue_count: 3 }), copy('b'), copy('c', { file_missing: true })],
+        keeper: { content_id: 'a', reason: 'cues' },
+      }],
+    },
+  })
+  const copies = wrapper.findAll<HTMLInputElement>('input[type="radio"]')
+  const merge = wrapper.get('.btn-play')
+  expect(wrapper.text()).toContain('Keep the copy with cue points.')
+  await copies[1].setValue()
+  expect(merge.attributes('disabled')).toBeDefined()
+  expect(wrapper.text()).toContain('Select the copy with cue points')
+  await copies[2].setValue()
+  expect(merge.attributes('disabled')).toBeDefined()
+  expect(wrapper.text()).toContain('The selected file is unavailable.')
+  await act(wrapper)
+  expect(sent(calls, '/api/duplicates/resolve')).toHaveLength(0)
+  await copies[0].setValue()
+  expect(merge.attributes('disabled')).toBeUndefined()
+  await act(wrapper)
+  expect(sent(calls, '/api/duplicates/resolve')).toHaveLength(1)
+})
+
+test.each([
+  ['incompatible_metadata', 'track details conflict'],
+  ['multiple_cued_tracks', 'Several copies have cue points'],
+  ['no_available_file', 'No audio file is available'],
+  ['cued_file_unavailable', 'copy with cue points is unavailable'],
+  [undefined, 'Restart Syncbox'],
+])('the merge is blocked with an explanation for %s', async (blocked_reason, message) => {
+  const { wrapper, calls } = await open('duplicates', {
+    'GET /api/duplicates': {
+      fingerprint: [['1', '4096']],
+      groups: [{
+        key: 'a|b',
+        warning: blocked_reason === 'incompatible_metadata',
+        blocked_reason,
+        members: [copy('a'), copy('b')],
+        keeper: { content_id: 'a', reason: 'date' },
+      }],
+    },
+  })
+  expect(wrapper.text()).toContain(message)
+  expect(wrapper.get('.btn-play').attributes('disabled')).toBeDefined()
+  await act(wrapper)
+  expect(sent(calls, '/api/duplicates/resolve')).toHaveLength(0)
 })
 
 test('tracks without a tag: only those given one are written', async () => {

@@ -114,6 +114,7 @@ export const libraryTrack = (over: Partial<LibraryTrack> = {}): LibraryTrack => 
   staging_file_path: null,
   tags: [],
   prior_status: null,
+  tag_status: ['matched', 'imported'].includes(over.status ?? 'matched') ? 'checked' : 'not_applicable',
   missing_tags: [],
   ...over,
 })
