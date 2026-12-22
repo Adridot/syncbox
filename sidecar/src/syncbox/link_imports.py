@@ -6,6 +6,7 @@ import uuid
 
 from syncbox import events_service
 from syncbox.music_links import LinkError, parse_link
+from syncbox.provider_http import artwork_url
 
 MAX_ITEMS = 1000
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
@@ -44,11 +45,13 @@ def get(conn, event_id, import_id):
 def list_imports(conn, event_id):
     _event(conn, event_id)
     # Full manifests are read individually; reopening never returns 50 large documents.
-    return [dict(row) for row in conn.execute(
+    # What is settled is left out, or it would push an unfinished link out of reach.
+    rows = [dict(row) for row in conn.execute(
         "SELECT id, state, source_provider, resource_type, canonical_url, error, created_at, updated_at "
-        "FROM event_link_imports WHERE event_id = ? AND state != 'dismissed' "
+        "FROM event_link_imports WHERE event_id = ? AND state NOT IN ('dismissed', 'committed') "
         "ORDER BY created_at DESC, rowid DESC LIMIT 50", (event_id,),
     )]
+    return rows[::-1]  # in the order they were pasted
 
 
 def start(conn, event_id, url, request_token, *, choice=None):
@@ -112,6 +115,7 @@ def normalized_manifest(manifest):
         for field in ("title", "artist", "isrc"):
             text = entry.get(field)
             value[field] = text[:1000] if isinstance(text, str) else None
+        value["cover_url"] = artwork_url(entry.get("cover_url"))
         duration = entry.get("duration_ms")
         if duration is None and isinstance(entry.get("duration_seconds"), (int, float)):
             duration = entry["duration_seconds"] * 1000

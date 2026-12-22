@@ -1,12 +1,15 @@
 <script setup lang="ts">
 // One track of an event: where it stands, and what can be done with it. Every
 // action a row used to carry is here, one click or Return away.
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import type { MissingEntry } from '../api/types'
+import { api } from '../api/client'
+import type { MissingEntry, TrackFacts } from '../api/types'
 import type { AcquisitionState } from '../lib/acquisition'
+import { explain } from '../lib/errors'
 import type { EventRow } from '../lib/eventWork'
-import { formatDuration, stateLabel } from '../lib/tracks'
+import { formatDuration } from '../lib/tracks'
 import { openExternal } from '../shell'
 import { useStatusStore } from '../stores/status'
 import FindActions from './FindActions.vue'
@@ -14,7 +17,7 @@ import SidePanel from './SidePanel.vue'
 import TrackStatus from './TrackStatus.vue'
 import TrackSleeve from './TrackSleeve.vue'
 
-defineProps<{
+const props = defineProps<{
   row: EventRow
   lead: MissingEntry
   download?: AcquisitionState
@@ -35,12 +38,47 @@ const emit = defineEmits<{
 }>()
 const { t } = useI18n()
 const status = useStatusStore()
+
+/** Checked when the panel opens and after each change; null = not known yet,
+    or it could not be checked. Nothing here is guessed from the state. */
+const facts = ref<TrackFacts | null>(null)
+watch(
+  () => [props.row.track.status, props.row.track.content_id, props.row.track.staging_file_path].join(),
+  async (_now, _before, onCleanup) => {
+    let stale = false
+    onCleanup(() => (stale = true))
+    facts.value = null
+    const { event_id, id } = props.row.track
+    const found = await api
+      .get<TrackFacts>(`/api/events/${event_id}/tracks/${id}/facts`)
+      .catch(() => null)
+    if (!stale) facts.value = found
+  },
+  { immediate: true },
+)
+const said = (fact?: boolean | null) => fact ?? 'unknown'
+const waiting = computed(() => ['get', 'failed', 'find', 'busy', 'choose'].includes(props.row.work))
+const source = computed(() => {
+  const { source_provider, spotify_track_id, adopted } = props.row.track
+  if (source_provider && source_provider !== 'spotify')
+    return t('trackPanel.exact', {
+      site: { deezer: 'Deezer', youtube: 'YouTube', soundcloud: 'SoundCloud' }[source_provider],
+    })
+  return spotify_track_id ? 'Spotify' : t(adopted ? 'trackPanel.dropped' : 'trackPanel.byHand')
+})
+const version = computed(() => props.row.track.matched_version ?? facts.value?.version)
+/** Something the settings solve, not the track. */
+const setup = computed(() => {
+  const { available, reason } = props.lead.acquisition ?? {}
+  if (available || !reason || reason === 'missing_isrc') return ''
+  return explain(reason) ?? t('trackPanel.deezerOff')
+})
 </script>
 
 <template>
   <SidePanel :title="t('trackPanel.title')" @close="emit('close')">
     <div class="identity">
-      <TrackSleeve :title="row.track.title" :artist="row.track.artist" />
+      <TrackSleeve :title="row.track.title" :artist="row.track.artist" :cover="row.track.cover_url" />
       <div>
         <h2>{{ row.track.title || t('track.untitled') }}</h2>
         <p class="dim">{{ row.track.artist }}</p>
@@ -55,18 +93,24 @@ const status = useStatusStore()
         <dt>{{ t('trackPanel.duration') }}</dt>
         <dd>{{ formatDuration(row.track.duration_ms) }}</dd>
       </template>
-      <!-- elsewhere the state says it already -->
-      <template v-if="row.work === 'ready'">
-        <dt>{{ t('trackPanel.file') }}</dt>
-        <dd>{{ stateLabel(row.track.status, download) }}</dd>
-      </template>
-      <template v-if="row.track.matched_version">
+      <dt>{{ t('trackPanel.source') }}</dt>
+      <dd>{{ source }}</dd>
+      <!-- each on its own: one never stands for another -->
+      <dt>{{ t('trackPanel.file') }}</dt>
+      <dd>{{ t(waiting ? 'trackPanel.notHere' : `trackPanel.files.${said(facts?.file)}`) }}</dd>
+      <template v-if="row.track.content_id && !waiting">
         <dt>{{ t('version.associated') }}</dt>
-        <dd>
-          {{ row.track.matched_version.title || t('track.untitled') }}
-          <div class="dim">{{ row.track.matched_version.artist }}
-            {{ formatDuration(row.track.matched_version.duration_ms) }}</div>
+        <dd v-if="version">
+          {{ version.title || t('track.untitled') }}
+          <div class="dim">{{ version.artist }} {{ formatDuration(version.duration_ms) }}</div>
         </dd>
+        <dd v-else>{{ t('trackPanel.unknown') }}</dd>
+        <dt>{{ t('trackPanel.analysis') }}</dt>
+        <dd>{{ t(`analysis.${said(facts?.analysed)}`) }}</dd>
+      </template>
+      <template v-if="row.work === 'applied'">
+        <dt>Rekordbox</dt>
+        <dd>{{ t(`trackPanel.applied.${said(facts?.tagged)}`) }}</dd>
       </template>
       <dt>{{ t('trackPanel.state') }}</dt>
       <dd>
@@ -81,10 +125,14 @@ const status = useStatusStore()
       </dd>
     </dl>
     <p v-if="note" class="note">{{ note }}</p>
+    <p v-if="setup && waiting && row.work !== 'choose'" class="note">
+      {{ setup }} <router-link class="link" to="/settings/accounts">{{ t('addTracks.settings') }}</router-link>
+    </p>
     <div v-if="['get', 'failed', 'find', 'busy'].includes(row.work)" class="find">
       <FindActions :entry="lead" accent @changed="emit('changed')" />
     </div>
-    <button v-if="row.track.status === 'matched'" class="btn-secondary" @click="emit('version')">
+    <!-- '' = marked as missing: the way back -->
+    <button v-if="row.track.status === 'matched' || (waiting && row.track.chosen_content_id === '')" class="btn-secondary" @click="emit('version')">
       {{ t('events.otherVersion') }}
     </button>
     <div v-if="row.work !== 'ignored'" class="rest">

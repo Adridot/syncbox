@@ -6,11 +6,19 @@ import { defineStore } from 'pinia'
 import type { EventSummary, EventTrack } from '../api/types'
 import type { WorkFilter } from '../lib/eventWork'
 
+/** A pasted link, until its tracks are in the event. `import` = the number the
+    engine gave it; without one, only this copy exists. */
+export interface PendingLink {
+  url: string
+  token: string
+  import?: string
+}
 interface Remembered {
   /** the engine may give the number of a deleted event to a new one */
   created_at: string
   name: string
   track: { id: number; source: string | null; title: string | null } | null
+  links?: PendingLink[]
 }
 interface Saved {
   last: number | null
@@ -60,8 +68,8 @@ export const usePlaceStore = defineStore('place', {
       const known = Object.fromEntries(events.map((one) => [one.id, one.created_at]))
       for (const [id, { created_at }] of Object.entries(this.events))
         if (known[Number(id)] !== created_at) this.forget(Number(id))
-      const track = this.events[event.id]?.track ?? null
-      this.events[event.id] = { created_at: event.created_at, name: event.name, track }
+      const { track = null, links } = this.events[event.id] ?? {}
+      this.events[event.id] = { created_at: event.created_at, name: event.name, track, links }
       this.last = event.id
       this.save()
     },
@@ -69,6 +77,12 @@ export const usePlaceStore = defineStore('place', {
       delete this.events[id]
       delete this.views[id]
       if (this.last === id) this.last = null
+      this.save()
+    },
+    keepLinks(eventId: number, links: PendingLink[]) {
+      const event = this.events[eventId]
+      if (!event) return
+      event.links = links
       this.save()
     },
     stay(eventId: number, track: EventTrack | null) {

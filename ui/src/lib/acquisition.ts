@@ -23,6 +23,12 @@ export interface AcquisitionJob {
   quality?: number | null
   event_track_id?: number | null
   library_track_id?: number | null
+  title?: string | null
+  artist?: string | null
+  event_id?: number | null
+  event_name?: string | null
+  /** where its track stands now, which can be further than the download */
+  owner_status?: string | null
   processing?: string | null
   source_properties?: string | null
   output_properties?: string | null
@@ -44,6 +50,21 @@ export function stateOf(job: AcquisitionJob): AcquisitionState {
     }),
   }
 }
+
+/** The downloads of the other lists that still say something: under way, failed
+    and not settled since, or there and not written to Rekordbox yet. */
+export const otherJobs = (jobs: AcquisitionJob[], eventId: number) =>
+  jobs
+    .filter((job) => {
+      if (job.scope === 'event' && job.event_id === eventId) return false
+      if (isActive(job)) return true
+      const { phase } = stateOf(job)
+      if (job.scope === 'collection') return phase === 'failed'
+      return phase === 'failed'
+        ? ['missing', 'acquisition_failed'].includes(job.owner_status ?? '')
+        : job.owner_status === 'ready'
+    })
+    .sort((a, b) => a.id - b.id)
 
 /** Why a download failed, in plain words. Unknown reasons pass through: they
     carry diagnostic detail. */

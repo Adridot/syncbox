@@ -166,7 +166,13 @@ def test_spotify_disconnect_preserves_direct_source_jobs_and_previews(env):
     event_id = env.conn.execute('SELECT event_id FROM event_tracks WHERE id = ?', (row,)).fetchone()[0]
     preview = link_imports.start(env.conn, event_id, 'https://www.youtube.com/watch?v=f7NwyBnIRTE', 'direct_source_request')
     spotify = link_imports.start(env.conn, event_id, 'https://open.spotify.com/track/' + 'A' * 22, 'spotify_request')
+    covers = {'https://i.scdn.co/image/a': None, 'https://cdn-images.dzcdn.net/a.jpg': 'https://cdn-images.dzcdn.net/a.jpg'}
+    event = events_service.get_event(env.conn, event_id)
+    tracks = {events_service.add_track(env.conn, event, title=url)['id']: kept for url, kept in covers.items()}
+    env.conn.executemany('UPDATE event_tracks SET cover_url = title WHERE id = ?', [(one,) for one in tracks])
     assert env.client.delete('/api/spotify/session').status_code == 200
+    for track_id, kept in tracks.items():
+        assert env.conn.execute('SELECT cover_url FROM event_tracks WHERE id = ?', (track_id,)).fetchone()[0] == kept
     assert api._job_row(env.conn, job['id'])['source_selector'] == job['source_selector']
     assert link_imports.get(env.conn, event_id, preview['id'])['state'] == 'queued'
     assert env.conn.execute('SELECT COUNT(*) FROM event_link_imports WHERE id = ?', (spotify['id'],)).fetchone()[0] == 0

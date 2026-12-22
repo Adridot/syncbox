@@ -2,6 +2,7 @@
 tests share with the engine."""
 
 import sys
+import time
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -106,6 +107,61 @@ def test_the_demo_nights_go_through_the_real_engine(tmp_path):
     counts = [event["counts"] for event in client.get("/api/events").json()["events"]]
     assert counts[0] == {"applied": 40, "matched": 1}
     assert counts[1] == {"ambiguous": 1, "applied": 54, "missing": 1}
+
+
+def test_two_links_two_downloads_and_only_the_failed_one_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(demo, "DOWNLOAD_SECONDS", 0)
+    monkeypatch.setattr(api.acquisition, "component_status", lambda data_dir: {
+        "installed": True, "capabilities": ["exact_deezer_item"],
+    })
+
+    def until(read, met):
+        deadline = time.monotonic() + 15
+        while not met(value := read()):
+            assert time.monotonic() < deadline, value
+            time.sleep(0.02)
+        return value
+
+    deps = demo.deps_in(tmp_path, downloads=True)
+    client = TestClient(api.build_app(deps))
+    workers = [api.LinkImportWorker(deps), api.AcquisitionWorker(deps)]
+    for worker in workers:
+        worker.start()
+    try:
+        before = client.get("/api/events/2").json()["tracks"]
+        root = "/api/events/1/link-imports"
+        for n in (1001, 1002):
+            link = {"url": f"https://www.deezer.com/track/{n}", "request_token": f"token-{n}"}
+            started = client.post(root, json=link).json()["id"]
+            ready = until(lambda: client.get(f"{root}/{started}").json(), lambda r: r["state"] == "ready")
+            keys = [entry["entry_key"] for entry in ready["manifest"]["entries"]]
+            commit = {"selected_keys": keys, "readd_keys": []}
+            assert client.post(f"{root}/{started}/commit", json=commit).json()["added"] == 1
+        added = client.get("/api/events/1").json()["tracks"][-2:]
+        assert [track["title"] for track in added] == ["Riviera", "Ondes"]
+
+        def download(tracks):
+            items = [{"scope": "event", "row_id": track["id"]} for track in tracks]
+            assert client.post("/api/acquisition/jobs/batch", json={"items": items}).status_code < 300
+            return until(
+                lambda: client.get("/api/acquisition/jobs").json(), lambda jobs: not jobs["active"]
+            )["recent"]
+
+        assert [job["status"] for job in download(added)] == ["failed", "downloaded"]
+        riviera = client.get("/api/events/1").json()["tracks"][-2]
+        assert client.get(f"/api/events/1/tracks/{riviera['id']}/facts").json()["file"] is True
+
+        jobs = download(added[1:])
+        assert [(job["title"], job["status"]) for job in jobs] == [
+            ("Ondes", "downloaded"), ("Ondes", "failed"), ("Riviera", "downloaded"),
+        ]
+        tracks = client.get("/api/events/1").json()["tracks"]
+        assert [track["status"] for track in tracks[-2:]] == ["ready", "ready"]
+        assert tracks[-2] == riviera
+        assert client.get("/api/events/2").json()["tracks"] == before
+    finally:
+        for worker in workers:
+            worker.stop()
 
 
 def test_manual_versions_keep_long_edits_and_the_current_pick_ahead_of_lookalikes(tmp_path):

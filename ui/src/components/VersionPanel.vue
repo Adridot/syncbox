@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { EventSummary, MatchCandidate } from '../api/types'
@@ -12,8 +12,14 @@ import MenuButton from './MenuButton.vue'
 import SidePanel from './SidePanel.vue'
 import TrackSleeve from './TrackSleeve.vue'
 
-const props = defineProps<{ event: EventSummary; row: EventRow; onLinked: (id: number) => void }>()
-const emit = defineEmits<{ close: []; remove: [] }>()
+const props = defineProps<{
+  event: EventSummary
+  row: EventRow
+  /** ticked earlier, before the panel was left */
+  ticked?: string
+  onLinked: (id: number) => void
+}>()
+const emit = defineEmits<{ close: []; remove: []; tick: [contentId: string | null] }>()
 const { t } = useI18n()
 const status = useStatusStore()
 
@@ -22,10 +28,11 @@ const track = props.row.track
 const current = track.status === 'matched' ? track.content_id : null
 const { candidates, otherRequests, selected, busy, error, choose, load } = useVersionChoice(
   `/api/events/${props.event.id}/tracks/${track.id}`,
-  () => current,
+  (found) => found.find((one) => one.content_id === props.ticked)?.content_id ?? current,
   // The user may already be inspecting another track when the write finishes.
   () => props.onLinked(track.id),
 )
+watch(selected, (contentId) => emit('tick', contentId))
 const locked = computed(() => busy.value || status.recoveryPending)
 // Always show the namesakes and the linked file. A low, nonzero score alone
 // used to expand a full page of unrelated tracks on large collections.
@@ -40,7 +47,7 @@ const picked = computed(() => candidates.value?.find((one) => one.content_id ===
 <template>
   <SidePanel :title="t('version.panel')" @close="emit('close')">
     <div class="request">
-      <TrackSleeve :title="track.title" :artist="track.artist" />
+      <TrackSleeve :title="track.title" :artist="track.artist" :cover="track.cover_url" />
       <div>
         <h2>{{ track.title || t('track.untitled') }}</h2>
         <p class="dim">
@@ -71,9 +78,9 @@ const picked = computed(() => candidates.value?.find((one) => one.content_id ===
             <span>
               <b>{{ one.title || t('track.untitled') }}</b>
               <span class="dim">
-                {{ one.artist }}
-                <template v-if="one.bit_rate">· {{ one.bit_rate }} kbps</template>
+                {{ [one.artist, one.format, one.bit_rate && `${one.bit_rate} kbps`].filter(Boolean).join(' · ') }}
               </span>
+              <span class="dim">{{ t(`analysis.${one.analysed ?? 'unknown'}`) }}</span>
             </span>
             <span class="duration">{{ formatDuration(one.duration_ms) }}</span>
           </label>

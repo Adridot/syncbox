@@ -845,6 +845,7 @@ def _track_resolver(client):
             "artist": meta.get("artist"),
             "duration_ms": meta.get("duration_ms"),
             "isrc": meta.get("isrc"),
+            "cover_url": meta.get("cover_url"),
         }
 
     return resolve
@@ -1135,6 +1136,14 @@ def status_get(deps, request, body):
 _CANDIDATE_LIMIT = 10  # ReMatchModal shows a shortlist, not the collection
 
 
+def _analysed(row) -> bool | None:
+    """Did Rekordbox analyse this entry? None = it does not say.
+
+    ponytail: any non-zero value counts. Rekordbox does not document the bits,
+    read them apart if a partial analysis ever has to be told."""
+    return None if row.get("analysed") is None else bool(row["analysed"])
+
+
 def _collection_candidates(deps, track: dict, *, event: bool = False) -> list[dict]:
     """Shortlist local files for a manual choice. The library uses score order."""
     scored = matching.score_candidates(
@@ -1176,7 +1185,15 @@ def _collection_candidates(deps, track: dict, *, event: bool = False) -> list[di
             "duration_ms": row["duration_ms"],
             "bit_rate": row["bit_rate"],
             "confidence": confidence,
-            **({"same_title_artist": same_title_artist(row)} if event else {}),
+            **(
+                {
+                    "same_title_artist": same_title_artist(row),
+                    "format": Path(row["file_path"] or "").suffix[1:].upper(),
+                    "analysed": _analysed(row),
+                }
+                if event
+                else {}
+            ),
         }
         for confidence, row in scored[:_CANDIDATE_LIMIT]
     ]
@@ -1545,6 +1562,36 @@ def events_track_candidates(deps, request, body):
     }
 
 
+def events_track_facts(deps, request, body):
+    """What can be checked right now about one track, each fact on its own:
+    is its file there, did Rekordbox analyse it, does its entry still carry the
+    tag of the event. None = could not be checked, and is shown as such.
+
+    Asked for one track at a time, when its panel opens: the list itself must
+    not need the whole collection."""
+    event = _get_event(deps, request.path_params["event_id"])
+    track = _get_event_track(deps, event, request.path_params["track_id"])
+    facts = {"file": None, "analysed": None, "tagged": None, "version": None}
+    if not track["content_id"] or track["status"] not in ("matched", "applied"):
+        if track["staging_file_path"]:
+            facts["file"] = staged_file_ok(track["staging_file_path"])
+        return facts
+    try:
+        rows = deps.cache().get(deps.storage_root)
+    except Exception as exc:  # noqa: BLE001 - unknown is an answer here
+        log.warning("Track facts unavailable (%s)", type(exc).__name__)
+        return facts
+    entry = next((r for r in rows if str(r["content_id"]) == str(track["content_id"])), None)
+    if entry is None:
+        return {**facts, "tagged": False}  # deleted in Rekordbox since
+    return {
+        "file": _duplicate_file_available(entry, deps.storage_root),
+        "analysed": _analysed(entry),
+        "tagged": event["default_tag"] in entry["tags"],
+        "version": {key: entry[key] for key in ("title", "artist", "duration_ms")},
+    }
+
+
 def events_track_match(deps, request, body):
     """The user says which collection entry an event track is; a null
     content_id means none of them, and the track goes back to missing."""
@@ -1690,7 +1737,16 @@ def events_claim(deps, request, body):
         for track in events_service.list_event_tracks(deps.conn, event["id"])
         if track["id"] in ids
     ]
-    return {"claimed": _event_tracks(deps, claimed)}
+    try:
+        collection = deps.cache().get(deps.storage_root)
+    except Exception:  # noqa: BLE001 - the matcher above already logged why
+        collection = None
+    return {
+        "claimed": _event_tracks(deps, claimed),
+        "unlisted": events_service.unlisted_files(
+            deps.conn, event, deps.storage_root, collection
+        ),
+    }
 
 
 def _events_apply(deps, request, body, *, only_delta: bool):
@@ -2537,18 +2593,24 @@ def acquisition_jobs_list(deps, request, body):
         limit = max(1, min(int(request.query_params.get("recent", 50)), 200))
     except ValueError:
         raise ValueError("recent must be an integer")
+    # With where the track stands now: a failure settled since then, or a file
+    # already applied, is no longer something to show.
+    jobs = (
+        "SELECT j.*, e.name AS event_name, COALESCE(t.status, l.status) AS owner_status "
+        "FROM acquisition_jobs j LEFT JOIN events e ON e.id = j.event_id "
+        "LEFT JOIN event_tracks t ON t.id = j.event_track_id "
+        "LEFT JOIN library_tracks l ON l.id = j.library_track_id "
+    )
     active = [
         dict(row)
         for row in deps.conn.execute(
-            "SELECT * FROM acquisition_jobs "
-            "WHERE status IN ('queued', 'running') ORDER BY id"
+            jobs + "WHERE j.status IN ('queued', 'running') ORDER BY j.id"
         )
     ]
     recent = [
         dict(row)
         for row in deps.conn.execute(
-            "SELECT * FROM acquisition_jobs "
-            "WHERE status NOT IN ('queued', 'running') ORDER BY id DESC LIMIT ?",
+            jobs + "WHERE j.status NOT IN ('queued', 'running') ORDER BY j.id DESC LIMIT ?",
             (limit,),
         )
     ]
@@ -3385,6 +3447,8 @@ def spotify_disconnect(deps, request, body):
             "DELETE FROM acquisition_jobs WHERE scope = 'library' OR (scope = 'event' AND (source_selector IS NULL OR json_extract(source_selector, '$.kind') != 'exact'))"
         )
         deps.conn.execute("UPDATE event_tracks SET source_provider = NULL, source_item_id = NULL, source_url = NULL, source_import_id = NULL, source_position = NULL WHERE source_provider = 'spotify'")
+        # by host: older rows do not say where they come from
+        deps.conn.execute("UPDATE event_tracks SET cover_url = NULL WHERE cover_url NOT LIKE 'https://%.dzcdn.net/%'")
         deps.conn.execute("DELETE FROM event_link_imports WHERE source_provider = 'spotify'")
         deps.conn.execute("COMMIT")
     except BaseException:
@@ -3456,6 +3520,11 @@ def routes(deps: Deps) -> list[Route]:
         r(
             "/api/events/{event_id:int}/tracks/{track_id:int}/candidates",
             events_track_candidates,
+            ["GET"],
+        ),
+        r(
+            "/api/events/{event_id:int}/tracks/{track_id:int}/facts",
+            events_track_facts,
             ["GET"],
         ),
         r(

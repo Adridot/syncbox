@@ -623,7 +623,7 @@ def test_event_add_track_auto_matches_without_a_button(tmp_path):
     tracks = env.client.get(f"/api/events/{event['id']}").json()["tracks"]
     assert tracks[0]["status"] == "matched"
     # claim also re-matches any still-missing row (no button anywhere)
-    assert env.client.post(f"/api/events/{event['id']}/claim").json() == {"claimed": []}
+    assert env.client.post(f"/api/events/{event['id']}/claim").json()["claimed"] == []
 
 
 # --- staged-file adoption (event-staged-file-adoption) ------------------------------
@@ -688,7 +688,7 @@ def test_event_claim_reports_a_dropped_file_already_in_the_collection(
     assert (track["status"], track["content_id"]) == ("matched", "7")
     assert track["duplicates_collection"] is True
     # the matched row keeps the staged path, so a second claim adopts nothing
-    assert env.client.post(f"/api/events/{event['id']}/claim").json() == {"claimed": []}
+    assert env.client.post(f"/api/events/{event['id']}/claim").json()["claimed"] == []
     tracks = env.client.get(f"/api/events/{event['id']}").json()["tracks"]
     assert len(tracks) == 1 and tracks[0]["staging_file_path"] == str(dropped)
 
@@ -746,7 +746,7 @@ def test_event_remove_of_an_adopted_track_ignores_it_for_good(tmp_path):
     # the row survives with its staged path: THAT is what makes the rejection
     # stick, since an unreferenced file is adopted again on the next claim
     assert (row["status"], row["staging_file_path"]) == ("ignored", str(dropped))
-    assert env.client.post(f"/api/events/{event['id']}/claim").json() == {"claimed": []}
+    assert env.client.post(f"/api/events/{event['id']}/claim").json()["claimed"] == []
     tracks = env.client.get(f"/api/events/{event['id']}").json()["tracks"]
     assert len(tracks) == 1 and tracks[0]["status"] == "ignored"
 
@@ -767,7 +767,7 @@ def test_event_remove_of_a_downloaded_track_does_not_bring_it_back(tmp_path):
 
     env.client.delete(f"/api/events/{event['id']}/tracks/{track['id']}")
 
-    assert env.client.post(f"/api/events/{event['id']}/claim").json() == {"claimed": []}
+    assert env.client.post(f"/api/events/{event['id']}/claim").json()["claimed"] == []
     tracks = env.client.get(f"/api/events/{event['id']}").json()["tracks"]
     assert [t["status"] for t in tracks] == ["ignored"]
 

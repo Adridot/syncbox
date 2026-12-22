@@ -60,6 +60,8 @@ const itemKey = (item: DownloadItem) => downloadKey(item.scope, item.row_id ?? i
 export const useDownloadsStore = defineStore('downloads', {
   state: () => ({
     states: {} as Record<string, AcquisitionState>,
+    /** the last job of each track, with what the engine says of it */
+    jobs: {} as Record<string, AcquisitionJob>,
     /** jobs being followed: how many are over, out of how many */
     done: 0,
     total: 0,
@@ -69,6 +71,23 @@ export const useDownloadsStore = defineStore('downloads', {
     running: (state) => state.total > 0,
   },
   actions: {
+    /** An older job never hides the one that replaced it. */
+    keep(job: AcquisitionJob) {
+      const known = this.jobs[jobKey(job)]
+      if (known && known.id > job.id) return
+      this.jobs[jobKey(job)] = { ...known, ...job }
+    },
+    /** Where every download stands now. Reads, and starts nothing. */
+    async look() {
+      try {
+        const { active = [], recent = [] } = await api.get<JobList>(
+          '/api/acquisition/jobs?recent=200',
+        )
+        for (const job of [...recent, ...active]) this.keep(job)
+      } catch {
+        /* what is known stays on screen */
+      }
+    },
     /** ONE transactional POST: the whole batch is durable in the engine
         before its worker claims anything, so quitting the app mid-way never
         truncates the queue. */
@@ -99,8 +118,13 @@ export const useDownloadsStore = defineStore('downloads', {
     /** App start: show the last results and follow what is still running. */
     async resume() {
       try {
-        const { active = [], recent = [] } = await api.get<JobList>('/api/acquisition/jobs')
-        for (const job of [...recent].reverse()) this.states[jobKey(job)] = stateOf(job)
+        const { active = [], recent = [] } = await api.get<JobList>(
+          '/api/acquisition/jobs?recent=200',
+        )
+        for (const job of [...recent].reverse()) {
+          this.states[jobKey(job)] = stateOf(job)
+          this.keep(job)
+        }
         await this.follow(active)
       } catch {
         /* engine unreachable: nothing to follow */
@@ -113,6 +137,7 @@ export const useDownloadsStore = defineStore('downloads', {
         if (!waiting.has(job.id)) return
         const state = stateOf(job)
         this.states[jobKey(job)] = state
+        this.keep(job)
         if (isActive(job)) return
         waiting.delete(job.id)
         this.done += 1
@@ -137,6 +162,7 @@ export const useDownloadsStore = defineStore('downloads', {
           for (const job of jobs)
             if (!known.has(job.id) && waiting.delete(job.id)) {
               delete this.states[jobKey(job)]
+              delete this.jobs[jobKey(job)]
               this.done += 1
               this.finished += 1
             }

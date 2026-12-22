@@ -704,3 +704,114 @@ test('a track download panel keeps the separate batch action reachable', async (
   expect(wrapper.findAll('.btn-primary')).toHaveLength(1)
   wrapper.unmount()
 })
+
+test('two downloads, one fails: it alone starts again, and the version ticked meanwhile is still there', async () => {
+  const lead = (id: number) => ({ id, purchase_links: [], acquisition: { available: true, provider: 'deezer' } })
+  const job = (id: number, track: number, status: string, more = {}) => ({
+    id, scope: 'event', ref: String(track), event_id: 1, event_track_id: track, status, ...more,
+  })
+  let jobs = [job(1, 1, 'running'), job(2, 2, 'queued')]
+  const { wrapper, calls, state } = await open([
+    eventTrack({ id: 1, title: 'Riviera', status: 'missing' }),
+    eventTrack({ id: 2, title: 'Ondes', status: 'missing' }),
+    eventTrack({ id: 3, title: 'Mirage', status: 'ambiguous' }),
+  ], {}, (state) => ({
+    'GET /api/missing/event': { entries: [lead(1), lead(2)] },
+    'POST /api/acquisition/jobs/batch': ({ items }) => ({
+      jobs: jobs.filter((one) => items.some((item: { row_id: number }) => item.row_id === one.event_track_id)),
+    }),
+    'GET /api/acquisition/jobs': () => ({
+      active: jobs.filter((one) => ['queued', 'running'].includes(one.status)),
+      recent: [
+        ...jobs.filter((one) => !['queued', 'running'].includes(one.status)),
+        { ...job(9, 90, 'failed'), event_id: 2, event_name: 'Club Atlas', title: 'Sillage', owner_status: 'missing' },
+        { ...job(8, 91, 'failed'), event_id: 2, event_name: 'Club Atlas', title: 'Settled', owner_status: 'applied' },
+      ],
+    }),
+    'GET /api/events/1/tracks/3/candidates': {
+      candidates: [
+        { content_id: 'radio', title: 'Radio Edit', confidence: 99, format: 'MP3', analysed: true },
+        { content_id: 'long', title: 'Extended Mix', confidence: 98, analysed: null },
+      ],
+    },
+    'POST /api/events/1/tracks/3/match': () => setStatus(state, 3, 'matched'),
+  }))
+  const panel = () => wrapper.get('.side-panel')
+  await press(wrapper, 'Download 2 tracks via Deezer')
+  expect(panel().get('h2').text()).toBe('0 of 2 downloaded')
+  // the other event is told apart, and what was settled there is not told at all
+  expect(panel().get('details').text()).toContain('Sillage')
+  expect(panel().get('details').text()).not.toContain('Settled')
+
+  // the choice goes on while the files come in
+  await press(wrapper, 'Compare Mirage')
+  expect(panel().text()).toContain('MP3')
+  expect(panel().text()).toContain('Analysis unknown')
+  await panel().findAll('[type="radio"]')[1].setValue(true)
+  jobs = [job(1, 1, 'downloaded', { quality: 1 }), job(2, 2, 'failed', { error: 'provider_timeout' })]
+  setStatus(state, 1, 'ready')
+  setStatus(state, 2, 'acquisition_failed')
+  await vi.waitFor(() => expect(button(wrapper, 'Retry Ondes')).toBeDefined(), 2000)
+
+  await press(wrapper, 'Downloads')
+  expect(panel().get('h2').text()).toBe('1 of 2 downloaded')
+  expect(wrapper.findAll('.btn-primary')).toHaveLength(1)
+  jobs = [job(1, 1, 'downloaded', { quality: 1 }), job(3, 2, 'downloaded', { quality: 1 })]
+  setStatus(state, 2, 'ready')
+  await panel().get('.btn-primary').trigger('click')
+  await flushPromises()
+  const asked = calls.filter((call) => call.path.endsWith('/jobs/batch')).map((call) => call.body.items)
+  expect(asked.map((items) => items.map((item: { row_id: number }) => item.row_id))).toEqual([[1, 2], [2]])
+  expect(panel().get('h2').text()).toBe('2 of 2 downloaded')
+
+  await press(wrapper, 'Back to the comparison')
+  expect(panel().findAll<HTMLInputElement>('[type="radio"]').map(({ element }) => element.checked)).toEqual([false, true])
+  await press(wrapper, 'Use it in Summer Set')
+  expect(calls).toContainEqual({ method: 'POST', path: '/api/events/1/tracks/3/match', body: { content_id: 'long' } })
+  wrapper.unmount()
+})
+
+test('a track says file, analysis and tag apart, and what is not known stays unknown', async () => {
+  const facts: Record<string, unknown> = { file: true, analysed: null, tagged: false, version: null }
+  const { wrapper } = await open([
+    eventTrack({ status: 'applied', title: 'Falaise', content_id: '7', source_provider: 'deezer', cover_url: 'https://cdn-images.dzcdn.net/a.jpg' }),
+  ], {}, () => ({ 'GET /api/events/1/tracks/1/facts': () => facts }))
+  await look(wrapper, 'Falaise')
+  const said = () => wrapper.findAll('.side-panel dd').map((one) => one.text())
+  expect(said()).toEqual(expect.arrayContaining([
+    'Exact link, Deezer', 'Present', 'Unknown', 'Analysis unknown', 'The tag is no longer there',
+  ]))
+  // artwork that does not load gives way to the drawing
+  const art = wrapper.get('.side-panel img.sleeve')
+  expect(art.attributes('src')).toContain('dzcdn.net')
+  await art.trigger('error')
+  expect(wrapper.find('.side-panel svg.sleeve').exists()).toBe(true)
+  wrapper.unmount()
+})
+
+test('“mark as missing” can be undone, and a download turned off says where to turn it on', async () => {
+  const { wrapper } = await open([
+    eventTrack({ status: 'missing', title: 'Mirage', chosen_content_id: '' }),
+  ], {}, () => ({
+    'GET /api/missing/event': { entries: [{ id: 1, purchase_links: [], acquisition: { available: false, provider: 'deezer', reason: 'disabled' } }] },
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+  }))
+  await look(wrapper, 'Mirage')
+  expect(wrapper.get('.side-panel').text()).toContain('Deezer downloads are not turned on.')
+  expect(wrapper.get('.side-panel a').attributes('href')).toContain('/settings/accounts')
+  await press(wrapper, 'Pick another version')
+  expect(wrapper.get('.side-panel').text()).toContain('Extended')
+  wrapper.unmount()
+})
+
+test('a file no track uses is named, and one click from its folder', async () => {
+  const { wrapper } = await open([eventTrack({ status: 'applied' })], {}, () => ({
+    'POST /api/events/1/claim': { claimed: [], unlisted: ['/Music/a/Mirage.mp3'] },
+  }))
+  const chip = button(wrapper, '1 file outside the list')!
+  expect(chip.attributes('title')).toBe('Mirage.mp3')
+  openedFolder.mockClear()
+  await chip.trigger('click')
+  expect(openedFolder).toHaveBeenCalled()
+  wrapper.unmount()
+})

@@ -85,6 +85,8 @@ def resolve(url, *, spotify_client=None, web_runner=None, cancelled=lambda: Fals
             if not isinstance(page, dict):
                 raise LinkError("collection_items_inaccessible")
             pages = [page]
+        # the tracks of an album come without it: the cover is on the album
+        album = first if kind == "album" else {}
         seen = set()
         for page in pages:
             check()
@@ -98,12 +100,14 @@ def resolve(url, *, spotify_client=None, web_runner=None, cancelled=lambda: Fals
                     available = bool(mapped and not track.get("is_local") and track.get("is_playable") is not False)
                     entry = {**(mapped or {}), "item_id": mapped["spotify_track_id"] if mapped else None, "available": available}
                     entry["url"] = f"https://open.spotify.com/track/{entry['item_id']}" if available else None
+                    entry["cover_url"] = entry.get("cover_url") or spotify.cover_of(album)
                 else:
                     item = item if isinstance(item, dict) else {}
                     identity = str(item.get("id") or "")
                     entry = {"item_id": identity, "available": bool(identity and item.get("readable") is not False),
                              "url": f"https://www.deezer.com/track/{identity}", "title": item.get("title"),
-                             "artist": (item.get("artist") or {}).get("name"), "duration_seconds": item.get("duration"), "isrc": item.get("isrc")}
+                             "artist": (item.get("artist") or {}).get("name"), "duration_seconds": item.get("duration"), "isrc": item.get("isrc"),
+                             "cover_url": (item.get("album") or album).get("cover_small")}
                 entries.append(entry)
                 if len(entries) > MAX_ITEMS:
                     raise LinkError("collection_item_limit")

@@ -99,6 +99,8 @@ export interface EventTrack {
   artist: string | null
   duration_ms: number | null
   isrc: string | null
+  /** artwork at Spotify or Deezer, when the source gives one */
+  cover_url?: string | null
   status: string
   content_id: string | null
   confidence: number | null
@@ -250,6 +252,18 @@ export interface MatchCandidate {
   duration_ms: number | null
   bit_rate: number | null
   confidence: number
+  format?: string
+  /** null = Rekordbox does not say */
+  analysed?: boolean | null
+}
+
+/** What was checked just now about one track; null = could not be. */
+export interface TrackFacts {
+  file: boolean | null
+  analysed: boolean | null
+  /** its entry carries the tag of the event */
+  tagged: boolean | null
+  version: Pick<MatchCandidate, 'title' | 'artist' | 'duration_ms'> | null
 }
 
 /** mutate() freshness fingerprint — echoed back VERBATIM (JSON arrays). */

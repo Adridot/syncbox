@@ -1,7 +1,7 @@
 {
   "collection": [
-    {"content_id":"mirage-radio","title":"Mirage (Radio Edit)","artist":"Nora Venn","duration_ms":268000,"bit_rate":1411},
-    {"content_id":"mirage-club","title":"Mirage (Club Mix)","artist":"Nora Venn","duration_ms":276000,"bit_rate":1411},
+    {"content_id":"mirage-radio","title":"Mirage (Radio Edit)","artist":"Nora Venn","duration_ms":268000,"bit_rate":1411,"analysed":105},
+    {"content_id":"mirage-club","title":"Mirage (Club Mix)","artist":"Nora Venn","duration_ms":276000,"bit_rate":1411,"analysed":0},
     {"content_id":"mirage-long","title":"Mirage (Extended Mix)","artist":"Nora Venn","duration_ms":375000,"bit_rate":1411}
   ],
   "events": [

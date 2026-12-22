@@ -1,9 +1,19 @@
 <script setup lang="ts">
-// A local visual cue for a recording without artwork. Use the same sleeve
-// across events and filters, even if the track has a different row number.
-import { computed } from 'vue'
+// The artwork of a track when its source gives one. Without it, or when it does
+// not load, a drawing made here: the same one for the same recording across
+// events and filters, even if the track has a different row number.
+import { computed, ref, watch } from 'vue'
 
-const props = defineProps<{ title: string | null; artist: string | null }>()
+const props = defineProps<{
+  title: string | null
+  artist: string | null
+  cover?: string | null
+}>()
+const broken = ref(false)
+watch(
+  () => props.cover,
+  () => (broken.value = false),
+)
 const inks = [
   ['#453668', '#f09778'],
   ['#244957', '#7edbc7'],
@@ -23,7 +33,19 @@ const sleeve = computed(() => {
 </script>
 
 <template>
-  <svg class="sleeve" viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+  <img
+    v-if="cover && !broken"
+    class="sleeve"
+    :src="cover"
+    width="30"
+    height="30"
+    alt=""
+    loading="lazy"
+    decoding="async"
+    referrerpolicy="no-referrer"
+    @error="broken = true"
+  />
+  <svg v-else class="sleeve" viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
     <rect width="32" height="32" :fill="sleeve.paper" />
     <g :fill="sleeve.ink" :transform="sleeve.flipped ? 'translate(32 0) scale(-1 1)' : undefined">
       <g v-if="sleeve.pattern === 0">

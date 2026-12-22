@@ -82,14 +82,28 @@ such as **#38**. Tab moves to the list. Use the arrow keys to move, Return
 to open a track and Escape to close the panel. In a narrow window the arrow
 beside the event name opens the event list.
 
-Paste links to tracks, albums or playlists in the link field. Open a missing
+Paste one or several links to tracks, albums or playlists in the link field.
+Tracks enter the event in the order of their links. A link Syncbox cannot use
+stays under the field, even after you leave the event: correct it and try again.
+
+**Downloads**, beside the event name, shows what waits, runs, worked or failed
+for this event, then the downloads of your other lists. Trying again takes the
+failed tracks only. Opening or closing the panel starts nothing. You can compare
+versions meanwhile: a version you ticked is still ticked when you come back.
+
+The panel of a track tells its source, its file, its audio analysis and its tag
+in Rekordbox apart. **Unknown** or **Not checked** means Syncbox could not
+verify it. If a file in the event folder is not used by any track, the event
+says so. Syncbox leaves it there until you clean up.
+
+Open a missing
 track to buy it on Beatport or Bandcamp, use a file you have or download it
 with the optional add-on. Check the version before buying. **Add files from
 a folder…** opens the event folder. Syncbox checks it when you return.
 
 Compare the requested length with the available recordings. Picking a version
 affects only this track in this event. **Mark as missing** lets you look for
-another file. Other requests shown in the panel are read-only.
+another file; **Pick another version…** undoes it. Other requests shown in the panel are read-only.
 
 Review the listed tracks, versions and My Tag before you apply. A search or
 filter can hide tracks included in the batch. If the selection changes,

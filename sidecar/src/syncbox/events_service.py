@@ -21,6 +21,7 @@ from pathlib import Path
 
 from syncbox import event_delete, link_recovery, relink, source_identity
 from syncbox.matching import _isrc, find_recording, local_candidate, match
+from syncbox.provider_http import artwork_url
 from syncbox.rb_write import (
     audio_metadata,
     create_or_repair_smart_playlist,
@@ -225,8 +226,9 @@ def add_track(
     cur = conn.execute(
         "INSERT INTO event_tracks (event_id, spotify_track_id, title, artist,"
         " duration_ms, isrc, status, added_after_apply, origin, updated_at,"
-        " source_provider, source_item_id, source_url, source_import_id, source_position)"
-        " VALUES (?, ?, ?, ?, ?, ?, 'missing', ?, ?, ?, ?, ?, ?, ?, ?)",
+        " source_provider, source_item_id, source_url, source_import_id, source_position,"
+        " cover_url)"
+        " VALUES (?, ?, ?, ?, ?, ?, 'missing', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             event["id"],
             spotify_track_id,
@@ -242,6 +244,7 @@ def add_track(
             source.get("url"),
             source.get("import_id"),
             source.get("position"),
+            artwork_url(meta.get("cover_url")),
         ),
     )
     row = conn.execute(
@@ -325,6 +328,12 @@ def refresh_from_playlist(conn, event, fetched: list[dict]) -> dict:
             came_back = True
         else:
             came_back = False
+        cover = artwork_url(meta.get("cover_url"))
+        if cover and cover != track["cover_url"]:
+            # never counted: the user is told of the music, not of its picture
+            conn.execute(
+                "UPDATE event_tracks SET cover_url = ? WHERE id = ?", (cover, track["id"])
+            )
         changed = {c: meta.get(c) for c in _REFRESHED_COLUMNS if meta.get(c) != track[c]}
         if not changed:
             updated += came_back  # a return alone is still a change to report
@@ -478,11 +487,13 @@ def claim_staged_files(conn, event) -> list[dict]:
     if staging is None or not staging.is_dir():
         return []
     tracks = list_event_tracks(conn, event["id"])
-    # path -> ISRC of the claiming track ('' = unshareable claim).
+    # real path -> ISRC of the claiming track ('' = unshareable claim). Real: a
+    # download is recorded with its links followed, a scan is not, and one file
+    # under two names would be taken twice.
     claims: dict[str, str] = {}
     for track in tracks:
         if track["staging_file_path"]:
-            claims.setdefault(track["staging_file_path"], _isrc(track["isrc"]))
+            claims.setdefault(str(Path(track["staging_file_path"]).resolve()), _isrc(track["isrc"]))
     files = sorted(relink.iter_audio_files([staging]))
     now = _now()
     claimed = []
@@ -518,10 +529,11 @@ def claim_staged_files(conn, event) -> list[dict]:
         for score, path in scored:
             if score <= 0:
                 break  # sorted desc: nothing scorable remains
-            holder = claims.get(path)
+            real = str(Path(path).resolve())
+            holder = claims.get(real)
             if holder is not None and not (isrc and holder == isrc):
                 continue  # held by a different/empty-ISRC track: not shareable
-            claims.setdefault(path, isrc)
+            claims.setdefault(real, isrc)
             conn.execute(
                 "UPDATE event_tracks SET staging_file_path = ?, status = 'ready',"
                 " confidence = ?, updated_at = ? WHERE id = ?",
@@ -563,14 +575,14 @@ def adopt_staged_files(conn, event) -> list[dict]:
     # An 'ignored' row keeps its staged path for exactly this reason: a file
     # the user rejected stays referenced, so it is never re-adopted.
     referenced = {
-        track["staging_file_path"]
+        Path(track["staging_file_path"]).resolve()
         for track in list_event_tracks(conn, event["id"])
         if track["staging_file_path"]
     }
     now = _now()
     adopted = []
     for path in sorted(relink.iter_audio_files([staging])):
-        if str(path) in referenced:
+        if path.resolve() in referenced:
             continue
         meta = audio_metadata(path)  # {} on an unreadable file: name fallback
         title = meta.get("title")
@@ -596,6 +608,35 @@ def adopt_staged_files(conn, event) -> list[dict]:
             )
         )
     return adopted
+
+
+def unlisted_files(conn, event, storage_root, collection) -> list[str]:
+    """Audio files of the event folder that no track of the list uses: the
+    download of a track taken out, or replaced by another version. They stay
+    until the user cleans up, so they are named instead of forgotten.
+
+    ``collection`` is the snapshot, or None when it cannot be read: a matched
+    track then keeps its own file, since nobody can tell which one it uses."""
+    staging = Path(event["staging_dir"]) if event["staging_dir"] else None
+    if staging is None or not staging.is_dir():
+        return []
+    tracks = [t for t in list_event_tracks(conn, event["id"]) if t["status"] != "removed"]
+    linked = {str(t["content_id"]) for t in tracks if t["content_id"]}
+    entries = {
+        str(row["content_id"]): row["file_path"]
+        for row in collection or ()
+        if str(row["content_id"]) in linked and row.get("file_path")
+    }
+    used = set()
+    for track in tracks:
+        entry = entries.get(str(track["content_id"]))
+        if entry:
+            used.add(resolve_stored_path(entry, storage_root))
+        # an adopted duplicate says itself, under its row, what becomes of it
+        if not entry or track["status"] != "matched" or track["origin"] == "adopted":
+            used.update(track[key] for key in ("staging_file_path", "selected_local_path") if track[key])
+    used = {Path(path).resolve() for path in used}
+    return sorted(str(p) for p in relink.iter_audio_files([staging]) if p.resolve() not in used)
 
 
 # --- apply (5.7 + 11.2 delta reapply) ----------------------------------------------

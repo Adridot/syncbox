@@ -1,11 +1,15 @@
 """Run the real engine on three made-up nights, away from any real data.
 
-    uv run --locked python tests/demo/server.py [--reset]
+    uv run --locked python tests/demo/server.py [--reset] [--no-downloads]
 
 then `pnpm --dir ui dev` and http://localhost:5173. The databases live in a
 temporary folder of their own, the collection is the short list of nights.json
 and the "Rekordbox database" is a text file: nothing here can reach a real
 Rekordbox, Spotify or the settings of an installed Syncbox.
+
+Links and downloads are played by this file, without any network: paste the
+addresses of LINKS. A download takes a few seconds and writes a silent file;
+Ondes fails the first time. --no-downloads leaves the add-on out.
 """
 
 import asyncio
@@ -14,14 +18,62 @@ import json
 import shutil
 import sys
 import tempfile
+import time
+import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "src"))  # run as a script, outside pytest
 
-from syncbox import api, appdb, server  # noqa: E402
+from syncbox import acquisition, api, appdb, server  # noqa: E402
+from syncbox.music_links import LinkError, parse_link  # noqa: E402
 
 NIGHTS = json.loads((Path(__file__).parent / "nights.json").read_text(encoding="utf-8"))
 HOME = Path(tempfile.gettempdir()) / "syncbox-demo"
+
+LINKS = {
+    "https://www.deezer.com/track/1001": [("1001", "Riviera", "Lumen", 479)],
+    "https://www.deezer.com/track/1002": [("1002", "Ondes", "Ilo & Sato", 175)],
+    "https://www.deezer.com/album/100": [
+        ("1001", "Riviera", "Lumen", 479),
+        ("1002", "Ondes", "Ilo & Sato", 175),
+        ("1003", "Contre-jour", "Lumen", 254),
+    ],
+}
+DOWNLOAD_SECONDS = 4
+
+
+def resolve_link(url, **_):
+    source = parse_link(url)
+    if source["url"] not in LINKS:
+        raise LinkError("provider_item_unavailable")
+    return {
+        **source, "title": "Demo",
+        "entries": [
+            {"item_id": item, "url": f"https://www.deezer.com/track/{item}", "available": True,
+             "title": title, "artist": artist, "duration_seconds": seconds}
+            for item, title, artist, seconds in LINKS[source["url"]]
+        ],
+    }
+
+
+class Downloads:
+    """A silent file after a few seconds; Ondes needs a second attempt."""
+
+    def __init__(self):
+        self.failed = False
+
+    def __call__(self, data_dir, arl, isrc, work_dir, *, track_id=None, exact_item=False):
+        time.sleep(DOWNLOAD_SECONDS)
+        if track_id == 1002 and not self.failed:
+            self.failed = True
+            raise ConnectionError("provider_unreachable")
+        output = Path(work_dir) / f"{track_id or isrc}.wav"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(output), "wb") as audio:
+            audio.setparams((1, 2, 44100, 0, "NONE", ""))
+            audio.writeframes(bytes(88200))
+        return {"output_path": str(output), "effective_deezer_track_id": track_id, "quality": 1}
 
 
 class Collection:
@@ -63,7 +115,7 @@ def seed(conn, storage: Path) -> None:
         )
 
 
-def deps_in(home: Path) -> api.Deps:
+def deps_in(home: Path, *, downloads: bool = False) -> api.Deps:
     storage = home / "music"
     storage.mkdir(parents=True, exist_ok=True)
     collection = home / "not-a-rekordbox-database.txt"
@@ -71,8 +123,14 @@ def deps_in(home: Path) -> api.Deps:
     conn = appdb.open_app_db(home / "syncbox.db")
     if not conn.execute("SELECT 1 FROM events").fetchone():
         seed(conn, storage)
-    deps = api.Deps(conn, cache=Collection(), app_db_path=home / "syncbox.db")
-    deps.settings.update({"rekordbox_db_path": str(collection), "storage_root": str(storage)})
+    deps = api.Deps(
+        conn, cache=Collection(), app_db_path=home / "syncbox.db", link_resolver=resolve_link,
+        acquisition_runner=Downloads(), secrets=SimpleNamespace(get=lambda name: "demo"),
+    )
+    deps.settings.update({
+        "rekordbox_db_path": str(collection), "storage_root": str(storage),
+        "deezer_acquisition_enabled": downloads,
+    })
     return deps
 
 
@@ -81,4 +139,12 @@ if __name__ == "__main__":
         if "--reset" in sys.argv:
             shutil.rmtree(HOME, ignore_errors=True)
         print(f"Demo nights in {HOME}, on http://{server.HOST}:{server.PORT}")
-        asyncio.run(server.serve(api.build_app(deps_in(HOME)), sockets=[sock]))
+        downloads = "--no-downloads" not in sys.argv
+        if downloads:
+            acquisition.component_status = lambda data_dir: {
+                "installed": True, "capabilities": ["exact_deezer_item"],
+            }
+        deps = deps_in(HOME, downloads=downloads)
+        api.LinkImportWorker(deps).start()
+        api.AcquisitionWorker(deps).start()
+        asyncio.run(server.serve(api.build_app(deps), sockets=[sock]))

@@ -59,6 +59,15 @@ export function shownAs(track: EventTrack): Pick<EventTrack, 'title' | 'artist' 
   }
 }
 
+/** The downloads of an event, in the order of the set, until they are written
+    to Rekordbox or settled another way. */
+export const downloadsOf = (rows: EventRow[], stateOf: (track: EventTrack) => AcquisitionState | undefined) =>
+  rows.filter(({ track, work }) => {
+    const phase = stateOf(track)?.phase
+    if (track.status === 'ready') return phase === 'downloaded'
+    return work === 'busy' || work === 'failed' || (work === 'find' && phase === 'failed')
+  })
+
 export const inSet = ({ work }: EventRow) => work !== 'left' && work !== 'ignored'
 
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()

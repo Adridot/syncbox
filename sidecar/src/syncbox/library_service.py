@@ -32,6 +32,7 @@ from syncbox.rb_write import (
     open_rekordbox,
 )
 from syncbox.safety.mutate import BackupRotation, mutate
+from syncbox.spotify import cover_of
 from syncbox.staging import reclassify_stale_ready
 from syncbox.sync import sync_source
 
@@ -71,6 +72,7 @@ def _spotify_track(item: dict) -> dict | None:
         "duration_ms": track.get("duration_ms"),
         # D20: only the isrc field - NEVER the barcode tag as an ISRC stand-in.
         "isrc": (track.get("external_ids") or {}).get("isrc"),
+        "cover_url": cover_of(track.get("album")),
     }
 
 

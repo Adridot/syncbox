@@ -39,6 +39,10 @@ recovery and integrity. Explicit local-file selection records a path and hash.
 Disabling a component leaves these local operational records intact. Deleting
 an event removes its preview snapshots; normal event file-ownership rules apply.
 
+## Artwork
+
+For event tracks that come from Spotify or Deezer, Syncbox stores the address of the cover given with the track, not the image. The interface loads it directly from the image servers of Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address, as for any image. No other address is accepted. Disconnecting Spotify removes the Spotify addresses.
+
 ## Disconnect and deletion
 
 Use **Settings → Music services → Disconnect** at any time. Syncbox immediately deletes its stored Spotify access and refresh tokens and cancels any pending PKCE exchange. It also deletes followed Spotify sources, their local track rows and synchronization history, deletes Spotify-related library/event acquisition job history and Spotify preview snapshots, and replaces Spotify identifiers on retained local events with local identifiers.
@@ -53,7 +57,7 @@ Syncbox writes a log on your Mac (`~/Library/Application Support/Syncbox/logs`),
 
 ## Network access
 
-When Spotify is connected, Syncbox communicates directly with Spotify's authorization and Web API HTTPS endpoints. The system browser may open Spotify, purchase-store, project-documentation, or optional-component links only after an explicit user action. Optional Deezer or web-audio network access occurs only after its feature is separately enabled and invoked. Deezer catalogue metadata for an explicitly submitted event link does not require acquisition enablement.
+When Spotify is connected, Syncbox communicates directly with Spotify's authorization and Web API HTTPS endpoints. The system browser may open Spotify, purchase-store, project-documentation, or optional-component links only after an explicit user action. Optional Deezer or web-audio network access occurs only after its feature is separately enabled and invoked. Deezer catalogue metadata for an explicitly submitted event link does not require acquisition enablement. Displaying an event loads its covers as described under Artwork.
 
 ## Contact
 

@@ -48,6 +48,27 @@ def validate_url(url, hosts):
         raise ValueError("unsupported_network_destination") from None
 
 
+ARTWORK_HOSTS = (".scdn.co", ".spotifycdn.com", ".dzcdn.net")
+
+
+def artwork_url(value):
+    """The address when it is a cover on a catalogue's own image host, or None.
+    The interface loads it: nothing else may choose what it contacts."""
+    try:
+        parsed = urlsplit(value)
+        if (
+            len(value) <= 500
+            and parsed.scheme == "https"
+            and parsed.port in (None, 443)
+            and not parsed.username
+            and (parsed.hostname or "").endswith(ARTWORK_HOSTS)
+        ):
+            return value
+    except (AttributeError, TypeError, ValueError):
+        pass
+    return None
+
+
 # Per-address connect budget. A network with broken IPv6 resolves AAAA first;
 # without a cap the first dead address eats the whole deadline and the working
 # IPv4 address is never tried (browsers survive this via Happy Eyeballs).

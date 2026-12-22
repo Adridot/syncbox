@@ -450,6 +450,7 @@ def test_resolve_track_meta_uses_bounded_individual_requests():
         "artist": "A, B",
         "duration_ms": 111_000,
         "isrc": "ISRCid0",
+        "cover_url": None,
     }
 
 

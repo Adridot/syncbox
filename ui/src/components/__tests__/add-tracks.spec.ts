@@ -1,11 +1,15 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { type Shown, button, press, refuse, show, stubEngine } from '../../__tests__/engine'
+import { type Shown, button, event, press, refuse, show, stubEngine } from '../../__tests__/engine'
 import type { EventLinkImport, LinkImportEntry } from '../../api/types'
+import { usePlaceStore } from '../../stores/place'
 import AddTracks from '../AddTracks.vue'
 
-beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }))
+beforeEach(() => {
+  localStorage.clear()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+})
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -164,4 +168,58 @@ test('links pasted before leaving are shown again, never added without a click',
   expect(wrapper.findAll('.link')).toHaveLength(1)
   await press(wrapper, 'Add 1 track')
   expect(wrapper.emitted('added')).toEqual([[1]])
+})
+
+test('a refused link stays, even after leaving, until it is corrected in place', async () => {
+  const night = event()
+  const routes = {
+    [`GET ${ROOT}`]: { imports: [] },
+    [`POST ${ROOT}`]: ({ url }: { url: string }) =>
+      url.endsWith('track/')
+        ? refuse(400, 'invalid_request', { message: 'unsupported_music_resource' })
+        : { id: url.split('/').pop(), state: 'queued' },
+    ...Object.fromEntries(['a', 'b'].flatMap((id) => [
+      [`GET ${ROOT}/${id}`, ready(id, [entry(id)])],
+      [`POST ${ROOT}/${id}/commit`, { added: 1 }],
+    ])),
+  }
+  const mountIt = () => show(AddTracks, { eventId: 1 }, () => usePlaceStore().visit(night, [night]))
+  stubEngine(routes)
+  const first = await mountIt()
+  await paste(first, 'https://link/track/ https://link/a')
+  expect(first.emitted('added')).toEqual([[1]]) // the good one did not wait
+  expect(first.get('[role="alert"]').text()).toContain('Paste a link to a track')
+  first.unmount()
+
+  const calls = stubEngine(routes)
+  const second = await mountIt()
+  await settle()
+  const field = second.get<HTMLInputElement>('[role="alert"] input')
+  expect(field.element.value).toBe('https://link/track/')
+  await field.setValue('https://link/b')
+  await press(second, 'Try again')
+  await settle()
+  expect(calls.filter((call) => call.path.endsWith('/commit')).map((call) => call.path)).toEqual([`${ROOT}/b/commit`])
+  expect(second.findAll('.link')).toHaveLength(0)
+  second.unmount()
+
+  const third = await mountIt()
+  await settle()
+  expect(third.findAll('.link')).toHaveLength(0)
+})
+
+test('two pastes in a row keep the order of the links, and an addition already made is not made twice', async () => {
+  const { wrapper, calls } = await open({ a: [entry('a')], b: [entry('b')], c: [entry('c')] }, {
+    // the confirmation of an earlier attempt never reached the screen
+    [`GET ${ROOT}/c`]: ready('c', [entry('c')], { state: 'committed', result: { added: 1 } }),
+  })
+  await wrapper.get('form input').setValue('https://link/a')
+  await wrapper.get('form').trigger('submit')
+  await paste(wrapper, 'https://link/b https://link/c')
+  await settle()
+  expect(calls.filter((call) => call.path.endsWith('/commit')).map((call) => call.path)).toEqual([
+    `${ROOT}/a/commit`, `${ROOT}/b/commit`,
+  ])
+  expect(wrapper.emitted('added')).toEqual([[1], [1], [1]])
+  expect(wrapper.findAll('.link')).toHaveLength(0)
 })

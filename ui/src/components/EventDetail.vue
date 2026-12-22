@@ -15,7 +15,7 @@ import { useI18n } from 'vue-i18n'
 
 import { api } from '../api/client'
 import type { EventSummary, EventTrack } from '../api/types'
-import { acquisitionDetails, acquisitionError } from '../lib/acquisition'
+import { acquisitionDetails, acquisitionError, otherJobs } from '../lib/acquisition'
 import { formatNight, fromDay } from '../lib/dates'
 import { describeError } from '../lib/errors'
 import {
@@ -24,6 +24,7 @@ import {
   WORKS,
   type Work,
   type WorkFilter,
+  downloadsOf,
   inSet,
   nextAction,
   shownAs,
@@ -33,7 +34,7 @@ import {
 import { countStatuses, eventTracks, followsPlaylist, groupOf } from '../lib/groups'
 import { useLeads } from '../lib/leads'
 import { useRefreshOnReturn } from '../lib/refresh'
-import { formatDuration, trackName } from '../lib/tracks'
+import { fileName, formatDuration, trackName } from '../lib/tracks'
 import { useVirtualRows } from '../lib/virtualRows'
 import { revealInFolder } from '../shell'
 import { downloadItem, downloadKey, useDownloadsStore } from '../stores/downloads'
@@ -45,6 +46,7 @@ import EventList from './EventList.vue'
 import Icon, { type IconName } from './Icon.vue'
 import MenuButton from './MenuButton.vue'
 import NoticeBar, { type Notice } from './NoticeBar.vue'
+import QueuePanel from './QueuePanel.vue'
 import RemoveTracksModal from './RemoveTracksModal.vue'
 import SidePanel from './SidePanel.vue'
 import SpotifyAttributionLink from './SpotifyAttributionLink.vue'
@@ -108,6 +110,7 @@ async function act(request: () => Promise<unknown>) {
   notice.value = null
   await request().catch(complain)
   await refresh()
+  await pickUpFiles() // the file it leaves behind is named
 }
 
 /** Matching needs no button. It reads the collection with Rekordbox closed, so
@@ -241,7 +244,27 @@ onBeforeUnmount(() => {
 })
 
 // --- the panel beside the list ----------------------------------------------
-const panel = ref<'track' | 'version' | 'events' | null>(null)
+const panel = ref<'track' | 'version' | 'events' | 'queue' | null>(null)
+/** the panels that are not about one track */
+const apart = computed(() => panel.value === 'events' || panel.value === 'queue')
+/** the comparison left to look at the queue: closing it goes back there */
+const back = ref<number | null>(null)
+/** versions ticked and not linked yet, by track. Gone with the event: a choice
+    is never carried further than where it was made. */
+const ticked = new Map<number, string>()
+function tick(trackId: number, contentId: string | null) {
+  if (contentId) ticked.set(trackId, contentId)
+  else ticked.delete(trackId)
+}
+const queued = computed(() => downloadsOf(rows.value, stateOf))
+const hasQueue = computed(
+  () => queued.value.length > 0 || otherJobs(Object.values(downloads.jobs), id).length > 0,
+)
+function openQueue() {
+  if (panel.value !== 'queue') back.value = panel.value === 'version' ? activeId.value : null
+  panel.value = 'queue'
+  void focusPanel()
+}
 async function focusPanel() {
   await nextTick()
   stage.value?.querySelector<HTMLElement>('.side-panel')?.focus({ preventScroll: true })
@@ -266,6 +289,10 @@ function open(row: EventRow, keyboard = true) {
 }
 function closePanel() {
   const inside = document.activeElement?.closest('.side-panel')
+  if (panel.value === 'queue' && back.value !== null && back.value === activeId.value) {
+    panel.value = 'version'
+    return void focusPanel()
+  }
   panel.value = null
   // Disabling the submit button during a write can move focus to the body.
   if (inside || (document.activeElement === document.body && stage.value?.isConnected))
@@ -277,10 +304,10 @@ watch(active, (row, previous) => {
   if (previous && (!row || (row.id === previous.id && place.trackIn(id, [row.track]).gone))) {
     activeId.value = null
     place.stay(id, null)
-    closePanel()
+    if (!apart.value) closePanel()
     return
   }
-  if (panel.value === 'events') return
+  if (apart.value) return
   if (panel.value === 'version' && row && previous?.id === row.id &&
     (row.track.status !== previous.track.status || row.track.content_id !== previous.track.content_id))
     closePanel()
@@ -302,7 +329,7 @@ function onListKey(event: KeyboardEvent) {
   if (event.metaKey || event.ctrlKey || event.altKey || last < 0) return
   if (to !== undefined) {
     event.preventDefault()
-    panel.value = null
+    if (panel.value !== 'queue') panel.value = null
     go(visible.value[to])
     void focusRow()
   } else if (event.key === 'Enter' && !(event.target as Element).closest('button')) {
@@ -359,6 +386,8 @@ const hiddenReady = computed(() => hiddenOf(ready.value))
 /** The panel already offers it: one button for one thing. */
 const inPanel = computed(() => {
   const action = next.value
+  if (panel.value === 'queue')
+    return action?.kind === 'failed' || (back.value !== null && action?.rows[0].id === back.value)
   if (!action || !panel.value || panel.value === 'events') return false
   if (panel.value === 'track' && action.kind !== 'ready' && action.rows.length > 1) return false
   return action.rows.some((row) => row.id === activeId.value)
@@ -372,6 +401,8 @@ function doNext() {
 }
 async function download(batch: EventRow[]) {
   notice.value = null
+  // where one follows it, unless something else is being looked at
+  if (!panel.value || panel.value === 'queue') openQueue()
   const { ok, failed } = await downloads.run(batch.map((row) => downloadItem(leadFor(row.track))))
   if (failed) notice.value = { tone: 'error', text: t('find.failed', { ok, failed }) }
   else if (ok) say(t('find.downloaded', ok))
@@ -397,9 +428,10 @@ async function onAdded(n: number) {
   list.goTo(added.id)
 }
 function onChosen(trackId: number) {
+  ticked.delete(trackId)
   if (!stage.value) return
   if (panel.value === 'version' && activeId.value === trackId) closePanel()
-  void refresh()
+  void refresh().then(pickUpFiles)
 }
 function remove({ track }: EventRow) {
   // once written to Rekordbox, taking it out is planned and confirmed first
@@ -433,10 +465,16 @@ const pin = () => act(() => api.patch(root, { pinned: !props.event.pinned }))
 async function openFolder() {
   if (props.event.staging_dir) await revealInFolder(`${props.event.staging_dir}/audio`)
 }
+/** files of the folder that no track uses any more: kept, and never hidden */
+const unlisted = ref<string[]>([])
 async function pickUpFiles() {
   if (!props.event.staging_dir || status.recoveryPending) return
   try {
-    const { claimed } = await api.post<{ claimed: EventTrack[] }>(`${root}/claim`)
+    const { claimed, unlisted: files = [] } = await api.post<{
+      claimed: EventTrack[]
+      unlisted?: string[]
+    }>(`${root}/claim`)
+    unlisted.value = files
     if (claimed.length) await refresh(t('events.filesAdded', claimed.length))
   } catch (cause) {
     complain(cause)
@@ -478,6 +516,9 @@ onBeforeUnmount(unlisten)
             {{ t(followsPlaylist(event) ? 'events.fromSpotify' : 'events.byHand') }}
           </p>
         </div>
+        <button v-if="hasQueue" class="btn-quiet queue" :aria-pressed="panel === 'queue'" @click="openQueue">
+          <Icon name="download" />{{ t('queue.title') }}
+        </button>
         <MenuButton :label="t('common.more')">
           <button role="menuitem" :disabled="status.recoveryPending" @click="pin">
             {{ t(event.pinned ? 'events.unpin' : 'events.pin') }}
@@ -504,7 +545,7 @@ onBeforeUnmount(unlisten)
         </MenuButton>
       </header>
 
-      <div v-if="size || rows.length" class="meter" role="group" :aria-label="t('work.label')">
+      <div v-if="rows.length || unlisted.length" class="meter" role="group" :aria-label="t('work.label')">
         <button
           v-if="size"
           class="filter figures dim"
@@ -530,6 +571,9 @@ onBeforeUnmount(unlisten)
         </template>
         <button v-if="filter !== 'all'" class="filter" @click="filter = 'all'">
           <Icon name="close" />{{ t('work.all') }}
+        </button>
+        <button v-if="unlisted.length" class="filter dim" :title="unlisted.map(fileName).join('\n')" @click="openFolder">
+          <Icon name="alert" />{{ t('events.unlisted', unlisted.length) }}
         </button>
         <template v-if="filter === 'left'">
           <span class="spacer" />
@@ -599,7 +643,7 @@ onBeforeUnmount(unlisten)
             >
               <span role="gridcell" class="n dim">{{ row.n }}</span>
               <span role="gridcell" class="track">
-                <TrackSleeve :title="row.track.title" :artist="row.track.artist" />
+                <TrackSleeve :title="row.track.title" :artist="row.track.artist" :cover="row.track.cover_url" />
                 <span class="names">
                   <span class="title-line">
                     <span class="cut name" :title="shownAs(row.track).title ?? ''">
@@ -677,11 +721,23 @@ onBeforeUnmount(unlisten)
     <SidePanel v-if="panel === 'events'" :title="t('events.mine')" @close="closePanel">
       <EventList :events="events" :selected-id="event.id" @select="chooseEvent" />
     </SidePanel>
+    <QueuePanel
+      v-else-if="panel === 'queue'"
+      :event-id="event.id"
+      :rows="queued"
+      :back="back !== null && back === activeId"
+      @close="closePanel"
+      @open="open"
+      @retry="download"
+      @select="chooseEvent"
+    />
     <VersionPanel
       v-else-if="panel === 'version' && active"
       :key="`version-${active.id}`"
       :event="event"
       :row="active"
+      :ticked="ticked.get(active.id)"
+      @tick="tick(active.id, $event)"
       @close="closePanel"
       :on-linked="onChosen"
       @remove="remove(active)"
@@ -855,6 +911,7 @@ h1 {
 }
 .row-note {
   grid-column: 2 / -1;
+  padding-left: 40px; /* under the title, clear of the sleeve */
   white-space: pre-line;
 }
 .none {

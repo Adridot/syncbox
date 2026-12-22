@@ -378,6 +378,13 @@ class SpotifyClient:
         raise SpotifyApiError(429, "rate limited after retries")
 
 
+def cover_of(album):
+    """The smallest artwork of an album payload (rows are 30 px high).
+    Spotify lists the widest first."""
+    images = (album or {}).get("images") or []
+    return provider_http.artwork_url(images[-1].get("url")) if images else None
+
+
 def resolve_track_meta(ids, client, transport=None, *, on_attempt=None) -> dict:
     """Spotify track ids -> {id: {"title", "artist", ...}}, the one shared
     resolution ladder (Prestations history, event track additions):
@@ -408,6 +415,7 @@ def resolve_track_meta(ids, client, transport=None, *, on_attempt=None) -> dict:
                         "artist": ", ".join(a.get("name", "") for a in track.get("artists", [])) or None,
                         "duration_ms": track.get("duration_ms"),
                         "isrc": (track.get("external_ids") or {}).get("isrc"),
+                        "cover_url": cover_of(track.get("album")),
                     }
             except SpotifyApiError as exc:
                 if exc.status_code in {400, 404}:
