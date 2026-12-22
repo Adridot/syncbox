@@ -38,7 +38,12 @@ NEW_ROW_STATUS = {
 
 def open_rekordbox(db_path) -> Rekordbox6Database:
     """The open_db callable to inject into safety.mutate()."""
-    return Rekordbox6Database(path=db_path, unlock=True)
+    db = Rekordbox6Database(path=db_path, unlock=True)
+    # pyrekordbox 0.4.4 can leave process-wide USN tracking disabled
+    # when a flush fails. Each serialized writer starts a fresh sequence.
+    db.registry.clear_buffer()
+    db.registry.enable_tracking()
+    return db
 
 
 def signed32(value: int) -> int:

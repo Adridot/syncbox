@@ -19,7 +19,7 @@ import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 
-from syncbox import event_delete, relink, source_identity
+from syncbox import event_delete, link_recovery, relink, source_identity
 from syncbox.matching import _isrc, find_recording, local_candidate, match
 from syncbox.rb_write import (
     audio_metadata,
@@ -594,11 +594,9 @@ def recompute_event_status(statuses) -> str:
 def _xml_snapshot(db_path: Path, staging_dir):
     """Snapshot masterPlaylists6.xml (next to master.db) BEFORE mutating.
 
-    pyrekordbox rewrites the xml at commit; Rekordbox itself reconciles it
-    from the db (POC 05: real-world fixture drift proves it is not
-    load-bearing), so the byte-identical restore after commit is safe. The
-    on-disk .bak inside the staging dir only covers the crash window
-    between commit and restore; event delete cleans it up (T8/T12).
+    LinkWrite disables the optional post-commit XML writer. Preserve the
+    staging copy for compatibility and the recovery backup. Rekordbox
+    reconciles the playlists from the database (POC 05).
     """
     xml_path = Path(db_path).with_name(XML_NAME)
     if not xml_path.exists():
@@ -672,59 +670,46 @@ def apply_event(
     xml_path, xml_bytes = _xml_snapshot(db_path, event["staging_dir"])
     applied: list[tuple[int, str]] = []
     rotation = BackupRotation()
-    with mutate(
-        db_path,
-        backups_root,
-        retention=retention,
-        # Freshness guard when the snapshot that produced the matches is
-        # known; None (cache never read / invalidated) skips the guard.
-        expected_fingerprint=cache.current_fingerprint,
-        open_db=open_rekordbox,
-        invalidate_cache=cache.invalidate,
-        app_db_path=app_db_path,
-        rotation=rotation,
-        backup_reason="event_reapply" if only_delta else "event_apply",
-    ) as db:
-        tag = find_or_create_mytag(db, event["default_tag"], SITUATION_CATEGORY)
-        folder = ensure_playlist_folder(db, EVENT_FOLDER_NAME)
-        # REPAIR path on reapply - never a duplicate (5.7/11.2).
-        playlist = create_or_repair_smart_playlist(db, event["name"], folder.ID, tag.ID)
-        tag_id, playlist_id = str(tag.ID), str(playlist.ID)
-        for track in applicable:
-            source_identity.require_current_audio(conn, track, current, storage_root)
-            if track["status"] == "ready":
-                content_id = import_recording(db, track, collection, storage_root)
-            else:
-                content_id = str(track["content_id"])
-            tag_content(db, content_id, tag_id)  # the event tag - nothing else (5.7)
-            applied.append((track["id"], content_id))
-    if xml_bytes is not None:
-        xml_path.write_bytes(xml_bytes)  # byte-identical restore (SPEC-01 1.6)
+    event_status = recompute_event_status(
+        track["status"] for track in tracks if track["status"] not in ("matched", "ready")
+    )
+    with link_recovery.LinkWrite(
+        conn, storage_root, kind="event", event=event["id"], status=event_status,
+        now=_now(), links=applied,
+    ) as change:
+        with mutate(
+            db_path,
+            backups_root,
+            retention=retention,
+            # Freshness guard when the snapshot that produced the matches is
+            # known; None (cache never read / invalidated) skips the guard.
+            expected_fingerprint=cache.current_fingerprint,
+            open_db=open_rekordbox,
+            invalidate_cache=cache.invalidate,
+            app_db_path=app_db_path,
+            rotation=rotation,
+            link_write=change,
+            backup_files=[xml_path] if xml_bytes is not None else (),
+            backup_reason="event_reapply" if only_delta else "event_apply",
+        ) as db:
+            tag = find_or_create_mytag(db, event["default_tag"], SITUATION_CATEGORY)
+            folder = ensure_playlist_folder(db, EVENT_FOLDER_NAME)
+            # REPAIR path on reapply - never a duplicate (5.7/11.2).
+            playlist = create_or_repair_smart_playlist(db, event["name"], folder.ID, tag.ID)
+            tag_id, playlist_id = str(tag.ID), str(playlist.ID)
+            change.plan["playlist"] = playlist_id
+            change.plan["tag"] = tag_id
+            for track in applicable:
+                source_identity.require_current_audio(conn, track, current, storage_root)
+                if track["status"] == "ready":
+                    content_id = import_recording(db, track, collection, storage_root)
+                else:
+                    content_id = str(track["content_id"])
+                tag_content(db, content_id, tag_id)  # the event tag - nothing else (5.7)
+                applied.append((track["id"], content_id))
+        if xml_bytes is not None and xml_path.read_bytes() != xml_bytes:
+            xml_path.write_bytes(xml_bytes)  # byte-identical restore (SPEC-01 1.6)
 
-    now = _now()
-    conn.execute("BEGIN")
-    try:
-        for track_id, content_id in applied:
-            conn.execute(
-                "UPDATE event_tracks SET status = 'applied', content_id = ?,"
-                " added_after_apply = 0, updated_at = ? WHERE id = ?",
-                (content_id, now, track_id),
-            )
-        statuses = [
-            row["status"]
-            for row in conn.execute(
-                "SELECT status FROM event_tracks WHERE event_id = ?", (event["id"],)
-            )
-        ]
-        event_status = recompute_event_status(statuses)
-        conn.execute(
-            "UPDATE events SET status = ?, applied_at = ? WHERE id = ?",
-            (event_status, now, event["id"]),
-        )
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
     rotation.finish()
     return {
         "noop": False,

@@ -24,7 +24,7 @@ apply_to_rekordbox() is the ONLY bridge from library rows into master.db:
 from contextlib import nullcontext
 from datetime import datetime
 
-from syncbox import repos, source_identity
+from syncbox import link_recovery, repos, source_identity
 from syncbox.rb import open_readonly
 from syncbox.rb_write import (
     apply_tag_delta,
@@ -305,7 +305,11 @@ def apply_to_rekordbox(
     tag_ids = library_tag_ids(db_path, {name for t in tracks for name in t["tags"]})
     imported: list[tuple[int, str]] = []
     rotation = BackupRotation()
-    with mutate(
+    memberships: list[tuple[str, str]] = []
+    change = link_recovery.LinkWrite(
+        conn, storage_root, kind="library", links=imported, memberships=memberships
+    )
+    with change, mutate(
         db_path,
         backups_root,
         retention=retention,
@@ -314,6 +318,7 @@ def apply_to_rekordbox(
         invalidate_cache=cache.invalidate,
         app_db_path=app_db_path,
         rotation=rotation,
+        link_write=change,
         backup_reason="library_apply",
     ) as db:
         for track in tracks:
@@ -322,23 +327,10 @@ def apply_to_rekordbox(
             if track["status"] == "ready":
                 content_id = import_recording(db, track, collection, storage_root)
             # D16: tag edits are add/remove deltas, never a union overwrite.
-            apply_tag_delta(
-                db, content_id, add_tag_ids=[tag_ids[name] for name in track["tags"]]
-            )
+            assigned = [tag_ids[name] for name in track["tags"]]
+            apply_tag_delta(db, content_id, add_tag_ids=assigned)
+            memberships.extend((str(content_id), str(tag)) for tag in assigned)
             imported.append((track["id"], str(content_id)))
 
-    # Only after the durable master.db commit; a retry reuses the content row.
-    conn.execute("BEGIN")
-    try:
-        for track_id, content_id in imported:
-            conn.execute(
-                "UPDATE library_tracks SET status = 'imported', content_id = ?, "
-                "updated_at = datetime('now') WHERE id = ?",
-                (content_id, track_id),
-            )
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
     rotation.finish()
     return {"imported": len(tracks), "reclassified_missing": reclassified}

@@ -29,6 +29,41 @@ needs_fixture = pytest.mark.skipif(
 )
 
 
+def test_open_rekordbox_restarts_tracking_after_a_failed_usn_flush(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from pyrekordbox.db6.registry import RekordboxAgentRegistry
+
+    from syncbox import rb_write
+
+    # Isolate pyrekordbox's process-wide tracking state from other tests.
+    monkeypatch.setattr(RekordboxAgentRegistry, "__update_sequence__", [])
+    monkeypatch.setattr(RekordboxAgentRegistry, "__update_history__", [])
+    monkeypatch.setattr(RekordboxAgentRegistry, "__enabled__", True)
+    previous = Mock()
+    previous.get_agent_registry.return_value = SimpleNamespace(int_1=40)
+    previous.flush.side_effect = OSError("flush failed")
+    registry = RekordboxAgentRegistry(previous)
+    abandoned = rb_write.tables.DjmdSongPlaylist.create(rb_local_usn=10)
+    abandoned.rb_local_deleted = 1
+    with pytest.raises(OSError, match="flush failed"):
+        registry.autoincrement_local_update_count()
+
+    writer = Mock()
+    writer.registry = RekordboxAgentRegistry(writer)
+    writer.get_agent_registry.return_value = SimpleNamespace(int_1=40)
+    writer.no_autoflush = nullcontext()
+    monkeypatch.setattr(rb_write, "Rekordbox6Database", Mock(return_value=writer))
+    db = rb_write.open_rekordbox(tmp_path / "master.db")
+    current = rb_write.tables.DjmdSongPlaylist.create(rb_local_usn=20)
+    current.rb_local_deleted = 1
+    assert db.registry.autoincrement_local_update_count() == 41
+    assert current.rb_local_usn == 41
+    assert abandoned.rb_local_usn == 10
+
+
 # --- pure: the OWNED conditional signed-32 conversion ---------------------------
 
 

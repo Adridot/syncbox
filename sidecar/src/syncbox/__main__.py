@@ -170,6 +170,8 @@ def main(argv=None) -> int:
 def _serve(app, api_socket) -> int:
     deps = app.state.deps
     try:
+        if api.recover_links(deps) == "blocked":
+            log.warning("Pending Rekordbox links could not be verified. Writes are paused.")
         deps.acquisition_worker = api.AcquisitionWorker(deps)
         deps.acquisition_worker.start()
         deps.link_import_worker = api.LinkImportWorker(deps)

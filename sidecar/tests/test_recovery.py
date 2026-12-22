@@ -37,7 +37,7 @@ def deps(tmp_path, monkeypatch):
         state.conn.close()
 
 
-@pytest.mark.parametrize("old_version", [12, 14])
+@pytest.mark.parametrize("old_version", [12, 14, 15])
 def test_retrying_the_upgrade_keeps_the_latest_state(tmp_path, monkeypatch, old_version):
     """A user may roll back, edit the old database and upgrade a second time."""
     path = tmp_path / "syncbox.db"

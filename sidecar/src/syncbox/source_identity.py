@@ -1,11 +1,45 @@
 """Shared eligibility for automatically associating exact linked recordings."""
 
 import hashlib
+import os
 from pathlib import Path
 
 from syncbox import matching
 from syncbox.safety.mutate import StaleSnapshotError
 from syncbox.safety.paths import resolve_stored_path
+
+
+def file_identity(path):
+    """Return the identity of the readable file still present at this path."""
+    try:
+        if path is not None and path.is_file():
+            with path.open("rb") as audio:
+                if audio.read(1):
+                    info = os.fstat(audio.fileno())
+                    if os.path.samestat(info, path.stat()):
+                        return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+    except OSError:
+        pass
+    return None
+
+
+def preserves_selections(conn, losers, keeper, storage_root):
+    """Keep local file choices and provider-specific recording constraints intact."""
+    removed = set(losers)
+    for query in (
+        "SELECT * FROM library_tracks WHERE selected_local_path IS NOT NULL",
+        ("SELECT * FROM event_tracks WHERE selected_local_path IS NOT NULL "
+         "OR source_provider IN ('deezer','youtube','soundcloud')"),
+    ):
+        for row in conn.execute(query):
+            track = dict(row)
+            if track["content_id"] not in removed and track.get("chosen_content_id") not in removed:
+                continue
+            if track.get("chosen_content_id") in removed:
+                track["chosen_content_id"] = keeper["content_id"]
+            if not valid_link(conn, track, keeper, storage_root):
+                return False
+    return True
 
 
 def available_path(row, storage_root):

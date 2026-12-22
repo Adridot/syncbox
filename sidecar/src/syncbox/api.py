@@ -56,6 +56,7 @@ from syncbox import (
     events_service,
     library_service,
     link_imports,
+    link_recovery,
     link_resolution,
     matching,
     missing_service,
@@ -212,6 +213,40 @@ class Deps:
         return self._cache
 
 
+def recover_links(deps: Deps) -> str:
+    """Reconcile a previous write before allowing new writes to either database."""
+    with deps.lock:
+        if not link_recovery.pending(deps.conn):
+            return "clean"
+        # A provider response obtained before the repair is no longer current.
+        # Workers reopen their handles and reclaim interrupted jobs on resume.
+        deps.db_generation += 1
+        deps.cache().invalidate()
+        try:
+            return link_recovery.recover(deps.conn, deps.db_path, deps.storage_root)
+        except Exception as exc:  # noqa: BLE001 - keep explicit restore available if verification fails
+            # A verifier failure must leave the restore endpoint reachable.
+            log.error("Could not verify interrupted links (%s)", type(exc).__name__)
+            return "blocked"
+
+
+def _require_recovered_links(deps: Deps) -> None:
+    if recover_links(deps) == "blocked":
+        raise link_recovery.LinkRecoveryRequired(
+            "Close Rekordbox, reconnect the original drive and restart Syncbox. "
+            "If the links still cannot be verified, review the paired backups in Settings."
+        )
+
+
+def _worker_ready(worker) -> bool:
+    """Called under deps.lock. Even reconnecting would rewrite orphaned claims."""
+    if link_recovery.pending(worker.deps.conn):
+        return False
+    if worker._conn is None or worker._generation != worker.deps.db_generation:
+        worker._reconnect()
+    return True
+
+
 def _close_worker_db(worker) -> None:
     """Release a worker's SQLite handle while paused or stopped."""
     if worker._conn is not None:
@@ -248,7 +283,7 @@ class AcquisitionWorker:
 
     def start(self) -> None:
         with self.deps.lock:
-            self._reconnect()
+            _worker_ready(self)
         self._thread.start()
 
     def _reconnect(self) -> None:
@@ -304,14 +339,13 @@ class AcquisitionWorker:
         while not self._stop.is_set():
             try:
                 with self.deps.lock:
-                    if self._generation != self.deps.db_generation:
-                        self._reconnect()
-                    job_id = self._claim()
+                    job_id = self._claim() if _worker_ready(self) else None
                     self.active = job_id is not None
                 if job_id is not None:
                     try:
                         _run_acquisition_job(
-                            self.deps, job_id, conn=self._conn, cancelled=self._stop.is_set
+                            self.deps, job_id, conn=self._conn, cancelled=self._stop.is_set,
+                            generation=self._generation,
                         )
                     finally:
                         with self.deps.lock:
@@ -336,7 +370,7 @@ class LinkImportWorker:
 
     def start(self):
         with self.deps.lock:
-            self._reconnect()
+            _worker_ready(self)
         self._thread.start()
 
     def _reconnect(self):
@@ -361,7 +395,7 @@ class LinkImportWorker:
         if self._stop.is_set():
             return True
         with self.deps.lock:
-            if generation != self.deps.db_generation:
+            if generation != self.deps.db_generation or link_recovery.pending(self.deps.conn):
                 return True
             current = self._conn.execute(
                 "SELECT 1 FROM event_link_imports i JOIN events e ON e.id = i.event_id "
@@ -374,9 +408,7 @@ class LinkImportWorker:
         while not self._stop.is_set():
             try:
                 with self.deps.lock:
-                    if self._generation != self.deps.db_generation:
-                        self._reconnect()
-                    row = link_imports.claim(self._conn, self.claimant)
+                    row = link_imports.claim(self._conn, self.claimant) if _worker_ready(self) else None
                     generation = self._generation
                     client = self.deps.spotify_client
                     session = _spotify_session(self.deps) if row and row["source_provider"] == "spotify" else None
@@ -409,7 +441,7 @@ class LinkImportWorker:
                         text = str(exc)
                         error = text if isinstance(exc, ValueError) and re.fullmatch(r"[a-z_]{1,100}", text) else "provider_metadata_unavailable"
                 with self.deps.lock:
-                    if generation == self.deps.db_generation:
+                    if generation == self.deps.db_generation and not link_recovery.pending(self.deps.conn):
                         if row["source_provider"] == "spotify" and session != _spotify_session(self.deps):
                             manifest, error = None, "spotify_authentication_required"
                         link_imports.finish(self._conn, row["id"], self.claimant, manifest=manifest, error=error)
@@ -434,6 +466,10 @@ def build_app(deps: Deps):
 
 def _error_response(exc) -> JSONResponse | None:
     """Map domain errors to clean JSON responses; None -> a real bug, re-raise."""
+    if isinstance(exc, link_recovery.LinkRecoveryRequired):
+        return JSONResponse(
+            {"error": "link_recovery_required", "message": str(exc)}, status_code=409
+        )
     if isinstance(exc, LinkError):
         code = str(exc)
         status = 409 if any(part in code for part in ("conflict", "immutable", "not_ready", "not_retryable", "choice_required")) else 400
@@ -566,10 +602,34 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
                     )
 
         def work():
+            preview = handler in (events_delete, events_tracks_remove) and body.get("dry_run", True)
+            writes = (
+                request.method not in ("GET", "HEAD")
+                and handler not in (doctor_links_recover, doctor_restore, settings_export, data_export)
+                and not preview
+            )
             if owns_lock:
+                if writes:
+                    with deps.lock:
+                        _require_recovered_links(deps)
                 return handler(deps, request, body)
             with deps.lock:
-                return handler(deps, request, body)
+                if writes:
+                    _require_recovered_links(deps)
+                try:
+                    return handler(deps, request, body)
+                except Exception as exc:
+                    # The collection commit may already be durable. Report
+                    # the pending verification instead of inviting a replay.
+                    if (
+                        handler in (duplicates_resolve, library_apply, events_apply, events_reapply)
+                        and link_recovery.pending(deps.conn)
+                    ):
+                        log.warning("Interrupted %s (%s)", path, type(exc).__name__)
+                        raise link_recovery.LinkRecoveryRequired(
+                            "The collection write was interrupted. Verify the pending links."
+                        ) from exc
+                    raise
 
         try:
             result = await run_in_threadpool(work)
@@ -871,6 +931,9 @@ def _playlist_guard(deps, targets=()):
     @contextmanager
     def guard(target=None):
         with deps.lock:
+            # A different request can leave a pending commit while Spotify
+            # is responding. A successful repair also invalidates this ticket.
+            _require_recovered_links(deps)
             if (
                 reads is not deps.playlist_reads
                 or conn is not deps.conn
@@ -1041,8 +1104,11 @@ def status_get(deps, request, body):
         if deps.spotify_auth is not None
         else {"pending": False, "result": None}
     )
+    with deps.lock:
+        pending = link_recovery.pending(deps.conn)
     return {
         "rb_open": process_guard.is_rekordbox_running(),
+        **({"link_recovery_pending": True} if pending else {}),
         "spotify_connected": connected,
         "spotify_authorization_pending": authorization["pending"],
         "spotify_authorization_result": authorization["result"],
@@ -1988,7 +2054,9 @@ def _twin_file(conn, job: dict):
     ), None)
 
 
-def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancelled=None) -> dict:
+def _run_acquisition_job(
+    deps, job_id: int, progress=None, *, conn=None, cancelled=None, generation=None
+) -> dict:
     """Execute one claimed job.
 
     ``conn`` is the executing thread's own app-DB connection (the persistent
@@ -2006,11 +2074,20 @@ def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancell
         storage_root = deps.storage_root
     work_dir = acquisition.acquisition_output_dir(storage_root, job_id)
     selector = _job_selector(job)
-    generation = deps.db_generation
+    if generation is None:
+        generation = deps.db_generation
+
+    def paused():
+        # Leave the claim intact. The next generation will resume this job
+        # using its original ownership and publication checks.
+        return generation != deps.db_generation or link_recovery.pending(deps.conn)
+
     def web_cancelled():
-        if (cancelled and cancelled()) or generation != deps.db_generation:
+        if cancelled and cancelled():
             return True
         with deps.lock:
+            if paused():
+                return True
             try:
                 current = _acquisition_entry(deps, scope, ref, require_isrc=False, conn=conn)
                 return _source_selector(current, job["deezer_track_id"]) != selector
@@ -2026,6 +2103,8 @@ def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancell
         if resumed_output and selector["kind"] == "exact" and job.get("effective_source_item_id") != selector["item_id"]:
             raise ConflictError("published_source_identity_mismatch")
         with deps.lock:
+            if paused():
+                return job
             twin = _twin_file(conn, job) if resumed_output is None else None
             if twin:
                 resumed_output, job = twin["path"], {**job, "quality": twin["quality"]}
@@ -2048,6 +2127,8 @@ def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancell
                     options["exact_item"] = True
                 result = deps.acquisition_runner(deps.data_dir, arl, entry["isrc"] if not options else None, work_dir, **options)
         with deps.lock:
+            if paused():
+                return job
             current_job = _job_row(conn, job_id)
             if current_job["claimed_by"] != job["claimed_by"] or _job_selector(current_job) != selector:
                 raise ConflictError("job_ownership_changed")
@@ -2172,6 +2253,8 @@ def _run_acquisition_job(deps, job_id: int, progress=None, *, conn=None, cancell
         if cancelled and cancelled():
             return _job_row(conn, job_id)  # A restarted worker resumes the interrupted claim.
         with deps.lock:
+            if paused():
+                return job
             remaining_job = conn.execute("SELECT * FROM acquisition_jobs WHERE id = ?", (job_id,)).fetchone()
             if remaining_job is None or remaining_job["claimed_by"] != job["claimed_by"] or _job_selector(dict(remaining_job)) != selector:
                 return {"id": job_id, "status": "cancelled", "event_track_id": job["event_track_id"]}
@@ -2448,25 +2531,6 @@ def collection_summary(deps, request, body):
     }
 
 
-def _duplicate_keeper_identity(path):
-    import os
-
-    # A missing mount, an unreadable cloud placeholder and an empty file
-    # are all unsafe replacements, even with an unchanged database.
-    try:
-        if path is not None and path.is_file():
-            with path.open("rb") as audio:
-                if audio.read(1):
-                    # The pathname can be replaced while the original file
-                    # is open. Only accept the file that was actually read.
-                    info = os.fstat(audio.fileno())
-                    if os.path.samestat(info, path.stat()):
-                        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
-    except OSError:
-        pass
-    raise ConflictError("duplicate_unavailable")
-
-
 def duplicates_resolve(deps, request, body):
     """Replace one complete reviewed group. All physical audio stays in place."""
     _require_rekordbox(deps)
@@ -2490,7 +2554,13 @@ def duplicates_resolve(deps, request, body):
         raise ConflictError("duplicate_cues")
 
     kept_path = _duplicate_path(by_id[keeper], deps.storage_root)
-    identity = _duplicate_keeper_identity(kept_path)
+    identity = source_identity.file_identity(kept_path)
+    if not identity:
+        raise ConflictError("duplicate_unavailable")
+    if not source_identity.preserves_selections(deps.conn, losers, by_id[keeper], deps.storage_root):
+        raise ConflictError(
+            "This merge would replace a selected recording. Keep that copy or review the selection first."
+        )
     files = []
     for loser in losers:
         path = _duplicate_path(by_id[loser], deps.storage_root)
@@ -2501,10 +2571,12 @@ def duplicates_resolve(deps, request, body):
                 "result": "kept_keeper_file" if path == kept_path else "kept",
             })
 
-    # Stage all app links before Rekordbox commits. Any failed UPDATE aborts
-    # both writes, and a failed Rekordbox commit rolls all app links back.
     rotation = BackupRotation()
-    with repos.transaction(deps.conn), mutate(
+    change = link_recovery.LinkWrite(
+        deps.conn, deps.storage_root, kind="duplicate", keeper=keeper, losers=losers,
+        keeper_identity=identity,
+    )
+    with change, mutate(
         deps.db_path,
         deps.backups_root,
         retention=deps.retention,
@@ -2513,23 +2585,14 @@ def duplicates_resolve(deps, request, body):
         invalidate_cache=cache.invalidate,
         app_db_path=deps.app_db_path,
         rotation=rotation,
+        link_write=change,
         backup_reason="duplicate_resolve",
     ) as db:
         for loser in losers:
             reassign_memberships(db, loser, keeper)
             soft_delete_content(db, loser)
-        placeholders = ", ".join("?" for _ in losers)
-        for table, column in (
-            ("library_tracks", "content_id"),
-            ("event_tracks", "content_id"),
-            ("event_tracks", "chosen_content_id"),
-        ):
-            deps.conn.execute(
-                f"UPDATE {table} SET {column} = ? WHERE {column} IN ({placeholders})",
-                (keeper, *losers),
-            )
         current_path = _duplicate_path(by_id[keeper], deps.storage_root)
-        if current_path != kept_path or _duplicate_keeper_identity(current_path) != identity:
+        if current_path != kept_path or source_identity.file_identity(current_path) != identity:
             raise ConflictError("duplicate_unavailable")
 
     rotation.finish()
@@ -2802,9 +2865,14 @@ def _replace_app_database(deps):
     even if its queue row has since been deleted. Wait for it to finish.
     """
     worker = deps.acquisition_worker
-    if (worker is not None and worker.active) or deps.conn.execute(
-        "SELECT 1 FROM acquisition_jobs WHERE status = 'running' LIMIT 1"
-    ).fetchone():
+    # While recovery is pending the worker cannot requeue an orphan from
+    # a previous run. Only a genuinely active worker can own it then.
+    if (worker is not None and worker.active) or (
+        not link_recovery.pending(deps.conn)
+        and deps.conn.execute(
+            "SELECT 1 FROM acquisition_jobs WHERE status = 'running' LIMIT 1"
+        ).fetchone()
+    ):
         raise ConflictError("Wait for the active acquisition before replacing application data")
 
     deps.db_generation += 1
@@ -2841,6 +2909,8 @@ def _performances_refresh(deps) -> dict:
     """Read-only ingest from master.db - deliberately NOT process-guarded:
     running while Rekordbox plays is the point (crash-proof live view)."""
     with deps.lock:
+        if link_recovery.pending(deps.conn):
+            return {"ingested": 0, "resolved_titles": 0}
         if not deps.db_path:
             raise ValueError("configure rekordbox_db_path in Settings first")
         info = performances.refresh(deps.conn, deps.db_path, resolve_metadata=False)
@@ -2854,6 +2924,7 @@ def _performances_refresh(deps) -> dict:
                 conn, client, lock=deps.lock,
                 current=lambda: (
                     deps.conn is conn and deps.db_generation == generation
+                    and not link_recovery.pending(conn)
                     and client is deps.spotify_client and session == _spotify_session(deps)
                 ),
             )
@@ -3013,6 +3084,10 @@ def performances_export_playlist(deps, request, body):
 
 
 # --- doctor (5.10/F9) ----------------------------------------------------------------
+
+
+def doctor_links_recover(deps, request, body):
+    return {"status": recover_links(deps)}
 
 
 def doctor_backups(deps, request, body):
@@ -3342,6 +3417,7 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/settings/import", settings_import, ["POST"]),
         r("/api/data/export", data_export, ["POST"]),
         r("/api/data/import", data_import, ["POST"]),
+        r("/api/doctor/links/recover", doctor_links_recover, ["POST"]),
         r("/api/doctor/backups", doctor_backups, ["GET"]),
         r("/api/doctor/backups/{name}/restore", doctor_restore, ["POST"]),
         r("/api/doctor/logs", doctor_logs, ["GET"]),

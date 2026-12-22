@@ -28,7 +28,7 @@ def rekordbox_key() -> str:
 
 
 def open_readonly(db_path) -> sqlcipher3.Connection:
-    conn = sqlcipher3.connect(f"file:{Path(db_path)}?mode=ro", uri=True)
+    conn = sqlcipher3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
     # Text-passphrase form - pyrekordbox applies the key the same way.
     conn.execute(f"PRAGMA key = '{rekordbox_key()}'")
     return conn

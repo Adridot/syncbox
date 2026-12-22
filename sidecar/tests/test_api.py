@@ -1314,6 +1314,7 @@ def duplicate_review(tmp_path, monkeypatch):
         calls.append(("start", expected_fingerprint))
         try:
             yield "db"
+            kwargs["link_write"].stage()
         except BaseException:
             calls.append("rollback")
             raise

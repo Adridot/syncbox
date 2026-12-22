@@ -97,6 +97,7 @@ def mutate(
     backup_files=(),
     backup_observer=None,
     rotation: BackupRotation | None = None,
+    link_write=None,
     app_db_path=None,
     backup_reason: str = "rekordbox_mutation",
 ):
@@ -109,7 +110,7 @@ def mutate(
         explicitly supplied Rekordbox support files;
     (c) ``handle = open_db(db_path)``;
     (d) yield the handle to the mutation body;
-    (e) commit, then ``invalidate_cache()`` when provided;
+    (e) install the optional link journal hook, commit, then invalidate the cache;
     (f) apply retention only after successful completion;
     on exception BEFORE the commit: rollback and re-raise; after a durable
     commit nothing is ever rolled back; finally: close (a close failure
@@ -150,8 +151,12 @@ def mutate(
     failing = False
     try:
         yield handle
+        if link_write is not None:
+            link_write.observe(handle, db_path)
         handle.commit()
         committed = True
+        if link_write is not None and not link_write.observed:
+            raise RuntimeError("Collection commit did not report its link evidence")
         # After a durable commit there is nothing to roll back: an exception
         # from here on (invalidate_cache, a late KeyboardInterrupt) must
         # propagate WITHOUT taking the rollback path — the caller must never
