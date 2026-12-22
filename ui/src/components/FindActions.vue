@@ -12,7 +12,11 @@ import DeezerSearchModal from './DeezerSearchModal.vue'
 import MenuButton from './MenuButton.vue'
 import UseFileModal from './UseFileModal.vue'
 
-const props = defineProps<{ entry: MissingEntry }>()
+const props = defineProps<{
+  entry: MissingEntry
+  /** the download is the one thing to do here */
+  accent?: boolean
+}>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
 const downloads = useDownloadsStore()
@@ -42,7 +46,7 @@ function onFileChosen() {
 <template>
   <button
     v-if="entry.acquisition?.available && !busy"
-    class="btn-secondary"
+    :class="accent ? 'btn-primary' : 'btn-secondary'"
     @click="download()"
   >
     {{ t('find.download') }}

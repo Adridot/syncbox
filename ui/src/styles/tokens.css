@@ -1,23 +1,28 @@
-/* Syncbox design tokens: neutral greys of a DJ booth, plus the two lights a DJ
-   already reads on a player. PLAY green = in Rekordbox (or about to be written
-   there). CUE orange = waiting for you. Red is kept for deletions and errors. */
+/* Syncbox design tokens: graphite, and one mint accent for the next thing to do
+   and what is already in Rekordbox. CUE amber = waiting for you, FETCH blue =
+   Syncbox can download it. Red is kept for deletions and errors. A colour never
+   comes alone: an icon and a word say the same. */
 
 :root {
-  --bg-base: #1d1d1d; /* window; same value as backgroundColor in tauri.conf.json */
-  --bg-side: #171717;
-  --bg-raised: #292929;
-  --bg-high: #383838;
-  --line: #313131;
-  --line-strong: #6e6e6e; /* 3:1 on the window: field and checkbox outlines */
+  --bg-base: #1a1b1f; /* window; same value as backgroundColor in tauri.conf.json */
+  --bg-side: #1f2025;
+  --bg-raised: #222429;
+  --bg-well: #15161a; /* what one types in */
+  --bg-active: #283735; /* the line one works on */
+  --bg-high: #36383f;
+  --line: #35373e;
+  --line-soft: #2a2c31; /* between two rows */
+  --line-strong: #72757f; /* 3:1 on the window: field and checkbox outlines */
 
-  --text: #f3f3f1;
-  --text-soft: #bdbdb9;
-  --text-dim: #a3a39f; /* 4.5:1 on every background above */
+  --text: #f4f4f6;
+  --text-soft: #ced0d7;
+  --text-dim: #b0b4bf; /* 4.5:1 on every background above */
 
-  --play: #4cd07d;
-  --play-ink: #06210f;
-  --cue: #ffa640;
-  --stop: #ff8a7e;
+  --play: #88e7c7;
+  --play-ink: #102a24;
+  --cue: #ffce85;
+  --fetch: #a7d2fa;
+  --stop: #ff9e9e;
   --stop-fill: #c2362b;
 
   --font-ui: system-ui, -apple-system, sans-serif;
@@ -30,7 +35,7 @@
   --radius: 6px;
   --radius-modal: 12px;
   --control: 28px;
-  --row: 34px;
+  --row: 44px; /* ROW_HEIGHT in lib/virtualRows.ts */
   --top-chrome-height: 52px;
   --traffic-light-clearance: 80px;
   --shadow: 0 10px 34px rgb(0 0 0 / 0.5);

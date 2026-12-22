@@ -73,14 +73,20 @@ test('leaving and coming back: same place, same ticks, not one change on screen'
   expect(wrapper.text()).toContain('Set 1 aside')
 })
 
-test('an event works the same way', async () => {
-  const tracks = Array.from({ length: 500 }, (_, i) => eventTrack({ id: i + 1, title: `Set ${i + 1}` }))
+test('an event works the same way, and its active row is there wherever the list is', async () => {
+  const tracks = Array.from({ length: 10_000 }, (_, i) =>
+    eventTrack({ id: i + 1, title: `Set ${i + 1}`, status: i === 7000 ? 'ready' : 'applied' }),
+  )
   stubEngine({
-    'GET /api/events': { events: [event({ counts: { ready: 500 } })] },
+    'GET /api/events': { events: [event({ counts: { ready: 1, applied: 9999 } })] },
     'GET /api/events/1': { tracks },
     'GET /api/events/1/link-imports': { imports: [] },
+    'POST /api/events/1/claim': { claimed: [] },
   })
-  const rows = (await show(EventsScreen)).findAll('.v-rows .row')
+  const wrapper = await show(EventsScreen)
+  const rows = wrapper.findAll('.v-rows .row')
   expect(rows.length).toBeGreaterThan(0)
   expect(rows.length).toBeLessThan(100)
+  // Tab goes to it, even though the page on screen is the first one
+  expect(wrapper.get('.row[tabindex="0"]').text()).toContain('Set 7001')
 })

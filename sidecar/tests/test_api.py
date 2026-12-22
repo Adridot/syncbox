@@ -2086,6 +2086,7 @@ def test_status_reports_rb_and_spotify_truthfully(tmp_path, monkeypatch):
     monkeypatch.setattr(process_guard, "is_rekordbox_running", lambda: True)
     assert env.client.get("/api/status").json() == {
         "rb_open": True,
+        "unavailable_paths": [],
         "spotify_connected": True,
         "spotify_authorization_pending": True,
         "spotify_authorization_result": None,
@@ -2094,6 +2095,7 @@ def test_status_reports_rb_and_spotify_truthfully(tmp_path, monkeypatch):
     bare = make_env(tmp_path / "bare")  # no spotify_auth wired
     assert bare.client.get("/api/status").json() == {
         "rb_open": False,
+        "unavailable_paths": [],
         "spotify_connected": False,
         "spotify_authorization_pending": False,
         "spotify_authorization_result": None,

@@ -4,6 +4,7 @@
 import { onMounted, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { ApiError } from '../api/client'
 import { describeError } from '../lib/errors'
 import { hasShell, pickDirectory, pickFile } from '../shell'
 import { useSettingsStore } from '../stores/settings'
@@ -27,7 +28,11 @@ async function save(name: Name) {
     await settings.update({ [name]: field.value.trim() })
     field.found = true
   } catch (cause) {
-    field.error = describeError(cause)
+    // the engine refuses a place with nothing there: which one, and what to do
+    field.error =
+      cause instanceof ApiError && cause.status === 400
+        ? t(`folders.missing.${name}`)
+        : describeError(cause)
   }
 }
 async function browse(name: Name) {

@@ -3,6 +3,7 @@ import { expect, test } from 'vitest'
 import { eventTrack, libraryTrack } from '../../__tests__/engine'
 import {
   GROUPS,
+  type GroupFilter,
   countGroups,
   countStatuses,
   eventTracks,
@@ -25,7 +26,6 @@ const STATUSES = [
   // withdrawn: the engine alone still needs the row
   'removed',
 ]
-const TRACKS = STATUSES.map((status, index) => eventTrack({ id: index + 1, status }))
 const ids = (tracks: Array<{ id: number }>) => tracks.map((track) => track.id)
 
 test('every status falls in one group, and the total is what the event holds', () => {
@@ -39,21 +39,23 @@ test('every status falls in one group, and the total is what the event holds', (
 })
 
 test('a filter shows its group and nothing else; "all" leaves out what was decided', () => {
-  expect(ids(eventTracks(TRACKS, 'all'))).toEqual([1, 2, 3, 4, 5, 6])
-  expect(ids(eventTracks(TRACKS, 'find'))).toEqual([4, 5])
-  expect(ids(eventTracks(TRACKS, 'ignored'))).toEqual([7])
-  expect(ids(eventTracks(TRACKS, 'left'))).toEqual([8])
+  const shown = (filter: GroupFilter) => STATUSES.filter((status) => inGroup(status, filter))
+  expect(shown('all')).toEqual(STATUSES.slice(0, 6))
+  expect(shown('find')).toEqual(['missing', 'acquisition_failed'])
+  expect(shown('ignored')).toEqual(['ignored'])
+  expect(shown('left')).toEqual(['removed_upstream'])
   for (const filter of [...GROUPS, 'all' as const])
     expect(inGroup('removed', filter), filter).toBe(false)
 })
 
-test('tracks added after an apply come first, then the order of the playlist', () => {
+test('the set keeps its order, whatever was added or applied since', () => {
   const tracks = [
-    eventTrack({ id: 1, status: 'applied' }),
-    eventTrack({ id: 2, added_after_apply: 1 }),
     eventTrack({ id: 3 }),
+    eventTrack({ id: 2, added_after_apply: 1 }),
+    eventTrack({ id: 1, status: 'applied' }),
+    eventTrack({ id: 4, status: 'removed' }),
   ]
-  expect(ids(eventTracks(tracks, 'all'))).toEqual([2, 1, 3])
+  expect(ids(eventTracks(tracks))).toEqual([1, 2, 3])
 })
 
 test('a followed track is done once Rekordbox has its tags, not when it is found', () => {

@@ -78,6 +78,9 @@ export interface EventSummary {
   status: string
   applied_at: string | null
   created_at: string
+  /** the day of the gig, 'YYYY-MM-DD'; null as long as nobody gave it */
+  held_on: string | null
+  pinned: number
   /** how many tracks in each status */
   counts: Record<string, number>
 }

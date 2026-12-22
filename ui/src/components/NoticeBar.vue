@@ -5,7 +5,8 @@ import { useI18n } from 'vue-i18n'
 import Icon from './Icon.vue'
 
 export interface Notice {
-  tone: 'success' | 'error'
+  /** info: something to know, that nobody did wrong */
+  tone: 'success' | 'info' | 'error'
   text: string
 }
 defineProps<{ notice: Notice | null }>()
@@ -32,6 +33,9 @@ const { t } = useI18n()
   padding: 3px 4px 3px 12px;
   border-left: 3px solid var(--play);
   background: var(--bg-raised);
+}
+.notice[data-tone='info'] {
+  border-color: var(--cue);
 }
 .notice[data-tone='error'] {
   border-color: var(--stop);

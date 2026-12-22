@@ -73,6 +73,8 @@ export const event = (over: Partial<EventSummary> = {}): EventSummary => ({
   status: 'pending',
   applied_at: null,
   created_at: '2026-08-01 10:00:00',
+  held_on: null,
+  pinned: 0,
   counts: {},
   ...over,
 })

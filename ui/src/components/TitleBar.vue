@@ -29,9 +29,19 @@ const progress = computed(() => {
 <template>
   <!-- "deep": the bar drags the window from anywhere but its controls -->
   <header class="titlebar" data-tauri-drag-region="deep">
+    <span class="brand" aria-hidden="true">
+      <!-- the bars of the app's own icon -->
+      <svg viewBox="0 0 30 30" width="24" height="24">
+        <path
+          transform="skewX(-11) translate(4.5 0)"
+          d="M2.6 11v8M7.6 6.5v17M12.6 2.5v25M17.6 8v14M22.6 4.5v21M27.6 10v10"
+        />
+      </svg>
+      Syncbox
+    </span>
     <nav class="places" :aria-label="t('nav.label')">
       <router-link v-for="place in PLACES" :key="place" class="place" :to="{ name: place }">
-        {{ t(`nav.${place}`) }}
+        <Icon :name="place" />{{ t(`nav.${place}`) }}
       </router-link>
     </nav>
     <div class="state" role="status">
@@ -69,14 +79,31 @@ const progress = computed(() => {
   height: var(--top-chrome-height);
   padding: 0 12px 0 var(--traffic-light-clearance);
   border-bottom: 1px solid var(--line);
-  background: var(--bg-side);
+  background: var(--bg-raised);
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+.brand svg {
+  fill: none;
+  stroke: var(--play);
+  stroke-width: 3.2;
+  stroke-linecap: round;
 }
 .places {
   display: flex;
   gap: 2px;
 }
 .place {
-  padding: 6px 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
   border-radius: var(--radius);
   color: var(--text-soft);
   font-weight: 500;
@@ -89,6 +116,9 @@ const progress = computed(() => {
 .btn-icon.router-link-active {
   background: var(--bg-high);
   color: var(--text);
+}
+.place.router-link-active .icon {
+  color: var(--play);
 }
 .state {
   flex: 1;

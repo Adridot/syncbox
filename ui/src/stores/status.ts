@@ -13,7 +13,10 @@ interface StatusPayload {
   spotify_connected: boolean
   spotify_authorization_pending?: boolean
   spotify_authorization_result?: 'ok' | 'error' | 'expired' | null
+  unavailable_paths?: UnavailablePath[]
 }
+/** A folder or a file the settings name, that is not there any more. */
+export type UnavailablePath = 'storage_root' | 'rekordbox_db_path'
 
 export const POLL_INTERVAL_MS = 30_000
 /** The frozen sidecar measured 8.2 s on its first cold start. Quick retries
@@ -28,6 +31,7 @@ export const useStatusStore = defineStore('status', {
     spotifyConnected: false,
     spotifyAuthorizationPending: false,
     spotifyAuthorizationResult: null as 'ok' | 'error' | 'expired' | null,
+    unavailablePaths: [] as UnavailablePath[],
     /** true once the supervisor exhausted its restarts (shell event) or the
         sidecar stops answering; the backend-down overlay reads this */
     backendDown: false,
@@ -43,6 +47,7 @@ export const useStatusStore = defineStore('status', {
         this.spotifyConnected = status.spotify_connected
         this.spotifyAuthorizationPending = Boolean(status.spotify_authorization_pending)
         this.spotifyAuthorizationResult = status.spotify_authorization_result ?? null
+        this.unavailablePaths = status.unavailable_paths ?? []
         this.backendDown = false
         this.backendDownReason = null
         this.failures = 0

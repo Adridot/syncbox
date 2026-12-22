@@ -70,11 +70,10 @@ export function inGroup(status: string, filter: GroupFilter): boolean {
   return filter === 'all' ? group !== null && group !== 'left' && group !== 'ignored' : group === filter
 }
 
-/** 11.2: additions made after an apply come first, then playlist order. */
-export const eventTracks = (tracks: EventTrack[], filter: GroupFilter) =>
-  tracks
-    .filter((track) => inGroup(track.status, filter))
-    .sort((a, b) => b.added_after_apply - a.added_after_apply || a.id - b.id)
+/** The order of the set, whatever happened since: a track keeps its place.
+    Those withdrawn from the event are not in it. */
+export const eventTracks = (tracks: EventTrack[]) =>
+  tracks.filter((track) => groupOf(track.status)).sort((a, b) => a.id - b.id)
 
 const WORK = new Set<Group | null>(['choose', 'find', 'unchecked', 'ready'])
 

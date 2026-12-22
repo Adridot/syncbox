@@ -1,0 +1,92 @@
+/* Where the user was: the event, the track they were on, and, until the app
+   quits, what they were searching for. Never what they were about to write. */
+
+import { defineStore } from 'pinia'
+
+import type { EventSummary, EventTrack } from '../api/types'
+import type { WorkFilter } from '../lib/eventWork'
+
+interface Remembered {
+  /** the engine may give the number of a deleted event to a new one */
+  created_at: string
+  name: string
+  track: { id: number; source: string | null; title: string | null } | null
+}
+interface Saved {
+  last: number | null
+  events: Record<number, Remembered>
+}
+export interface View {
+  filter: WorkFilter
+  query: string
+  scroll: { id: number; delta: number } | null
+}
+
+const KEY = 'syncbox.place'
+const sourceOf = (track: EventTrack) => track.source_url ?? track.spotify_track_id
+
+function read(): Saved {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? '')
+    if (saved?.events) return saved
+  } catch {
+    /* nothing kept yet, or not readable: start from the first event */
+  }
+  return { last: null, events: {} }
+}
+
+export const usePlaceStore = defineStore('place', {
+  state: () => ({ ...read(), views: {} as Record<number, View> }),
+  actions: {
+    save() {
+      try {
+        localStorage.setItem(KEY, JSON.stringify({ last: this.last, events: this.events }))
+      } catch {
+        /* full or refused: the place is lost at the next launch, nothing else */
+      }
+    },
+    /** The event to reopen among those that exist, or the name of the one that
+        is gone: another one is never opened in its stead. */
+    reopen(events: EventSummary[]): { id: number | null; gone: string } {
+      const was = this.last === null ? undefined : this.events[this.last]
+      if (!was) return { id: events[0]?.id ?? null, gone: '' }
+      const found = events.some(
+        (event) => event.id === this.last && event.created_at === was.created_at,
+      )
+      return found ? { id: this.last, gone: '' } : { id: null, gone: was.name }
+    },
+    /** `event` is on screen; what is known of the events that left goes. */
+    visit(event: EventSummary, events: EventSummary[]) {
+      const known = Object.fromEntries(events.map((one) => [one.id, one.created_at]))
+      for (const [id, { created_at }] of Object.entries(this.events))
+        if (known[Number(id)] !== created_at) this.forget(Number(id))
+      const track = this.events[event.id]?.track ?? null
+      this.events[event.id] = { created_at: event.created_at, name: event.name, track }
+      this.last = event.id
+      this.save()
+    },
+    forget(id: number) {
+      delete this.events[id]
+      delete this.views[id]
+      if (this.last === id) this.last = null
+      this.save()
+    },
+    stay(eventId: number, track: EventTrack) {
+      const event = this.events[eventId]
+      if (!event) return
+      event.track = { id: track.id, source: sourceOf(track), title: track.title }
+      this.save()
+    },
+    /** The track the user was on, or the title of the one that is gone. */
+    trackIn(eventId: number, tracks: EventTrack[]): { id: number | null; gone: string } {
+      const was = this.events[eventId]?.track
+      if (!was) return { id: null, gone: '' }
+      const same = tracks.find(
+        (track) =>
+          track.id === was.id &&
+          (was.source ? sourceOf(track) === was.source : track.title === was.title),
+      )
+      return same ? { id: same.id, gone: '' } : { id: null, gone: was.title || '…' }
+    },
+  },
+})

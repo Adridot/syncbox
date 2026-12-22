@@ -550,6 +550,10 @@ def _error_response(exc) -> JSONResponse | None:
         return JSONResponse(
             {"error": "not_found", "message": str(exc)}, status_code=404
         )
+    if isinstance(exc, events_service.EventNameTaken):
+        return JSONResponse(
+            {"error": "event_name_taken", "message": str(exc)}, status_code=400
+        )
     if isinstance(exc, (ValueError, TypeError, re.error)):
         return JSONResponse(
             {"error": "invalid_request", "message": str(exc)}, status_code=400
@@ -1106,8 +1110,13 @@ def status_get(deps, request, body):
     )
     with deps.lock:
         pending = link_recovery.pending(deps.conn)
+        paths = {key: deps.settings.get(key) for key in _PATH_SETTINGS}
     return {
         "rb_open": process_guard.is_rekordbox_running(),
+        # configured, but gone since: an unplugged disk, a folder that moved
+        "unavailable_paths": [
+            key for key, path in paths.items() if path and _path_setting_error(key, path)
+        ],
         **({"link_recovery_pending": True} if pending else {}),
         "spotify_connected": connected,
         "spotify_authorization_pending": authorization["pending"],
@@ -1267,8 +1276,11 @@ def events_create(deps, request, body):
     fetched BEFORE the event row is created so a Spotify failure (409/502)
     leaves no dead event behind. Same D20 mapper as the library sync."""
     name = _require(body, "name")
+    held_on = events_service.event_day(body.get("held_on"))
     playlist_id = body.get("spotify_playlist_id")
     with deps.lock:
+        # said before the playlist is read, and again under the final lock
+        events_service.check_event_name(deps.conn, name)
         _require_storage(deps)
         conn = deps.conn
         client = _sync_client(deps) if playlist_id else None
@@ -1284,6 +1296,7 @@ def events_create(deps, request, body):
                     name,
                     spotify_playlist_id=playlist_id,
                     manual=bool(body.get("manual")),
+                    held_on=held_on,
                 )
                 for meta in imported:
                     events_service.add_track(
@@ -1317,20 +1330,33 @@ def events_get(deps, request, body):
     return {**event, "tracks": _event_tracks(deps, tracks)}
 
 
-def events_rename(deps, request, body):
+def events_update(deps, request, body):
+    """The day and the pin are Syncbox's own and change at any time; the name
+    is also a MyTag and a playlist, so it settles with the first apply."""
     event = _get_event(deps, request.path_params["event_id"])
-    name = _require(body, "name")
-    if event["status"] != "pending" or event.get("applied_at"):
-        raise ConflictError(
-            "an applied event cannot be renamed: its Rekordbox MyTag and "
-            "smart playlist carry the current name"
-        )
-    name = events_service.check_event_name(deps.conn, name, event["id"])
-    # Pending event: no Rekordbox footprint yet, so name and default_tag
-    # (the future 'Situation' MyTag, 5.7) move together.
+    updates = {}
+    if "name" in body:
+        name = _require(body, "name")
+        if event["status"] != "pending" or event.get("applied_at"):
+            raise ConflictError(
+                "an applied event cannot be renamed: its Rekordbox MyTag and "
+                "smart playlist carry the current name"
+            )
+        name = events_service.check_event_name(deps.conn, name, event["id"])
+        # Pending event: no Rekordbox footprint yet, so name and default_tag
+        # (the future 'Situation' MyTag, 5.7) move together.
+        updates |= {"name": name, "default_tag": name}
+    if "held_on" in body:
+        updates["held_on"] = events_service.event_day(body["held_on"])
+    if "pinned" in body:
+        if not isinstance(body["pinned"], bool):
+            raise TypeError("pinned must be true or false")
+        updates["pinned"] = int(body["pinned"])
+    if not updates:
+        raise ValueError("nothing to update: send name, held_on and/or pinned")
     deps.conn.execute(
-        "UPDATE events SET name = ?, default_tag = ? WHERE id = ?",
-        (name, name, event["id"]),
+        f"UPDATE events SET {', '.join(f'{column} = ?' for column in updates)} WHERE id = ?",
+        (*updates.values(), event["id"]),
     )
     return events_service.get_event(deps.conn, event["id"])
 
@@ -2733,6 +2759,9 @@ def settings_get(deps, request, body):
     return deps.settings.all()
 
 
+_PATH_SETTINGS = ("storage_root", "rekordbox_db_path")
+
+
 def _path_setting_error(key: str, value: str) -> str | None:
     """F15 path checks, shared by PUT /api/settings and the settings import."""
     if key == "storage_root":
@@ -2751,7 +2780,7 @@ def _path_setting_error(key: str, value: str) -> str | None:
 def settings_update(deps, request, body):
     # F15: validate BOTH configured paths before persisting anything; an
     # empty value stays allowed (it means 'not configured yet').
-    for key in ("storage_root", "rekordbox_db_path"):
+    for key in _PATH_SETTINGS:
         value = body.get(key)
         if value:
             why = _path_setting_error(key, value)
@@ -2833,7 +2862,7 @@ def settings_import(deps, request, body):
         raise TypeError("settings export carries no settings object")
     skipped = {key: "unknown setting" for key in values if key not in SETTINGS_DEFAULTS}
     incoming = {key: value for key, value in values.items() if key in SETTINGS_DEFAULTS}
-    for key in ("storage_root", "rekordbox_db_path"):
+    for key in _PATH_SETTINGS:
         value = incoming.get(key)
         if value:
             why = _path_setting_error(key, value)
@@ -3330,7 +3359,7 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/events", events_list, ["GET"]),
         r("/api/events", events_create, ["POST"], owns_lock=True),
         r("/api/events/{event_id:int}", events_get, ["GET"]),
-        r("/api/events/{event_id:int}", events_rename, ["PATCH"]),
+        r("/api/events/{event_id:int}", events_update, ["PATCH"]),
         r("/api/events/{event_id:int}/tracks", events_add_track, ["POST"], owns_lock=True),
         r("/api/events/{event_id:int}/link-imports", events_link_import_start, ["POST"]),
         r("/api/events/{event_id:int}/link-imports", events_link_import_list, ["GET"]),

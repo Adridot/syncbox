@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// A name, and the playlist the client sent if there is one. The rest (links,
-// files) is added in the event itself.
+// A name, a day if it is known, and the playlist the client sent if there is
+// one. The rest (links, files) is added in the event itself. The same dialog
+// corrects the name and the day of an event that exists.
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -11,12 +12,16 @@ import { usePlaylistLink } from '../lib/playlistLink'
 import { useStatusStore } from '../stores/status'
 import ModalShell from './ModalShell.vue'
 
-const emit = defineEmits<{ close: []; created: [event: EventSummary] }>()
+const props = defineProps<{ event?: EventSummary }>()
+const emit = defineEmits<{ close: []; saved: [event: EventSummary] }>()
 const { t } = useI18n()
 const status = useStatusStore()
 
 const { link, playlistId, preview, checking, linkError } = usePlaylistLink()
-const name = ref('')
+const name = ref(props.event?.name ?? '')
+const day = ref(props.event?.held_on ?? '')
+/** Rekordbox has a playlist and a tag of this name: it does not move any more. */
+const locked = props.event !== undefined && props.event.status !== 'pending'
 const busy = ref(false)
 const failure = ref('')
 const error = computed(
@@ -27,17 +32,22 @@ const error = computed(
 )
 watch(preview, (found) => (name.value ||= found?.name ?? ''))
 
-async function create() {
+const create = () =>
+  api.post<EventSummary>('/api/events', {
+    name: name.value.trim(),
+    ...(day.value && { held_on: day.value }),
+    ...(playlistId.value ? { spotify_playlist_id: playlistId.value } : { manual: true }),
+  })
+const change = (event: EventSummary) =>
+  api.patch<EventSummary>(`/api/events/${event.id}`, {
+    ...(name.value.trim() !== event.name && { name: name.value.trim() }),
+    held_on: day.value,
+  })
+async function save() {
   busy.value = true
   failure.value = ''
   try {
-    emit(
-      'created',
-      await api.post<EventSummary>('/api/events', {
-        name: name.value.trim(),
-        ...(playlistId.value ? { spotify_playlist_id: playlistId.value } : { manual: true }),
-      }),
-    )
+    emit('saved', await (props.event ? change(props.event) : create()))
   } catch (cause) {
     failure.value = describeError(cause)
   } finally {
@@ -47,9 +57,38 @@ async function create() {
 </script>
 
 <template>
-  <ModalShell :title="t('newEvent.title')" :busy="busy" @close="emit('close')">
-    <form id="new-event" class="fields" @submit.prevent="create">
+  <ModalShell
+    :title="t(event ? 'newEvent.editTitle' : 'newEvent.title')"
+    :busy="busy"
+    @close="emit('close')"
+  >
+    <form id="new-event" class="fields" @submit.prevent="save">
       <div class="field">
+        <label for="event-name">{{ t('newEvent.name') }}</label>
+        <input
+          id="event-name"
+          v-model="name"
+          autocomplete="off"
+          required
+          :readonly="locked"
+          aria-describedby="event-name-help"
+        />
+        <span id="event-name-help" class="field-help">
+          {{ t(locked ? 'newEvent.nameLocked' : 'newEvent.nameHelp') }}
+        </span>
+      </div>
+      <div class="field">
+        <label for="event-day">{{ t('newEvent.day') }}</label>
+        <input
+          id="event-day"
+          v-model="day"
+          class="day"
+          type="date"
+          aria-describedby="event-day-help"
+        />
+        <span id="event-day-help" class="field-help">{{ t('newEvent.dayHelp') }}</span>
+      </div>
+      <div v-if="!event" class="field">
         <label for="event-link">{{ t('newEvent.link') }}</label>
         <input
           id="event-link"
@@ -69,11 +108,6 @@ async function create() {
           <template v-else>{{ t('newEvent.linkHelp') }}</template>
         </span>
       </div>
-      <div class="field">
-        <label for="event-name">{{ t('newEvent.name') }}</label>
-        <input id="event-name" v-model="name" autocomplete="off" required />
-        <span class="field-help">{{ t('newEvent.nameHelp') }}</span>
-      </div>
       <p v-if="error" class="field-error" role="alert">{{ error }}</p>
     </form>
     <template #foot>
@@ -84,7 +118,7 @@ async function create() {
         form="new-event"
         :disabled="busy || checking || !name.trim()"
       >
-        {{ t(busy ? 'newEvent.creating' : 'newEvent.create') }}
+        {{ t(event ? 'common.save' : busy ? 'newEvent.creating' : 'newEvent.create') }}
       </button>
     </template>
   </ModalShell>
@@ -95,5 +129,8 @@ async function create() {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+.day {
+  align-self: flex-start;
 }
 </style>

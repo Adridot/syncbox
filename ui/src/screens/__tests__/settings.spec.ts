@@ -51,7 +51,7 @@ test('a folder is only "found" once the engine has opened it', async () => {
   const music = wrapper.get('#storage_root-help')
   expect(database.text()).toContain('Found.')
   // stored, and gone since: a tick would be a lie
-  expect(music.text()).toContain('not found')
+  expect(music.text()).toContain('No folder at this place. Plug its disk back in')
   expect(music.text()).not.toContain('Found.')
   expect(wrapper.get('#storage_root').attributes('aria-invalid')).toBe('true')
 })

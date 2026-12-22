@@ -165,18 +165,25 @@ onUnmounted(() => (gone = true))
 
 <template>
   <section class="add">
-    <form @submit.prevent="submit">
-      <input
-        v-model="text"
-        :placeholder="t('addTracks.placeholder')"
-        :aria-label="t('addTracks.label')"
-        autocomplete="off"
-        :spellcheck="false"
-      />
-      <button class="btn-secondary" type="submit" :disabled="!text.trim()">
-        {{ t('addTracks.add') }}
-      </button>
-    </form>
+    <div class="line">
+      <form @submit.prevent="submit">
+        <span class="icon-field">
+          <Icon name="link" />
+          <input
+            v-model="text"
+            :placeholder="t('addTracks.placeholder')"
+            :aria-label="t('addTracks.label')"
+            autocomplete="off"
+            :spellcheck="false"
+          />
+        </span>
+        <button v-if="text.trim()" class="btn-secondary" type="submit">
+          {{ t('addTracks.add') }}
+        </button>
+      </form>
+      <!-- the search of the list, a field of its own on the same line -->
+      <slot />
+    </div>
 
     <div v-if="waiting" class="link dim" role="status">{{ t('addTracks.waiting', waiting) }}</div>
 
@@ -222,7 +229,7 @@ onUnmounted(() => (gone = true))
             <label v-if="entriesOf(link).length > 1 && entriesOf(link).some(wasRemoved)" class="check">
               <input v-model="link.readd" type="checkbox" />{{ t('addTracks.readd') }}
             </label>
-            <button class="btn-primary" :disabled="!toAdd(link).length" @click="add(link)">
+            <button class="btn-secondary" :disabled="!toAdd(link).length" @click="add(link)">
               {{ t('addTracks.addSelected', toAdd(link).length) }}
             </button>
           </template>
@@ -256,12 +263,15 @@ onUnmounted(() => (gone = true))
 .add {
   padding: 0 20px 10px;
 }
+.line,
 form {
   display: flex;
   gap: 8px;
 }
-form input {
+form,
+form .icon-field {
   flex: 1;
+  min-width: 0;
 }
 .link {
   display: flex;

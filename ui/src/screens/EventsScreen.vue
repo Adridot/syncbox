@@ -1,36 +1,49 @@
 <script setup lang="ts">
-// The home screen: every event with what is left to do in it, newest first,
-// and the open one beside it.
-import { computed, ref } from 'vue'
+// The home screen: every event, the pinned and the nearest first, and beside
+// them the one the user was working on.
+import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { api } from '../api/client'
 import type { EventSummary } from '../api/types'
 import DeleteEventsModal from '../components/DeleteEventsModal.vue'
 import EventDetail from '../components/EventDetail.vue'
+import EventList from '../components/EventList.vue'
 import Icon from '../components/Icon.vue'
+import MenuButton from '../components/MenuButton.vue'
 import NewEventModal from '../components/NewEventModal.vue'
 import NoticeBar, { type Notice } from '../components/NoticeBar.vue'
 import { describeError } from '../lib/errors'
-import { countGroups, sizeOf } from '../lib/groups'
+import { orderEvents } from '../lib/eventList'
 import { useRefreshOnReturn } from '../lib/refresh'
+import { usePlaceStore } from '../stores/place'
 
 const { t } = useI18n()
+const place = usePlaceStore()
 
 const events = ref<EventSummary[] | null>(null)
 const selectedId = ref<number | null>(null)
 const loadError = ref('')
 const notice = ref<Notice | null>(null)
-const creating = ref(false)
+/** the event whose name and day are edited; 'new' = one to create */
+const editing = ref<EventSummary | 'new' | null>(null)
 /** events ticked for deletion; null = not choosing */
 const picked = ref<number[] | null>(null)
 const deleting = ref<EventSummary[] | null>(null)
 
 async function load() {
   try {
-    const list = (await api.get<{ events: EventSummary[] }>('/api/events')).events
-    events.value = list.sort((a, b) => b.id - a.id)
-    if (!list.some((event) => event.id === selectedId.value)) selectedId.value = list[0]?.id ?? null
+    const list = orderEvents((await api.get<{ events: EventSummary[] }>('/api/events')).events)
+    // no selection yet, or the event on screen is gone
+    if (!list.some((event) => event.id === selectedId.value)) {
+      const { id, gone } = place.reopen(list)
+      if (gone) notice.value = { tone: 'info', text: t('events.gone', { name: gone }) }
+      // told once; the choice is the user's from here
+      if (gone && place.last !== null) place.forget(place.last)
+      selectedId.value = events.value || gone ? null : id
+    }
+    events.value = list
+    if (selected.value) place.visit(selected.value, list)
     loadError.value = ''
   } catch (cause) {
     loadError.value = describeError(cause)
@@ -39,27 +52,27 @@ async function load() {
 useRefreshOnReturn(load)
 
 const selected = computed(() => events.value?.find((event) => event.id === selectedId.value))
-
-/** One line per event: what is left to do, or that nothing is. */
-function state(event: EventSummary): { text: string; todo: boolean } {
-  const counts = countGroups(event.counts)
-  const todo = [
-    counts.find && t('events.toFind', counts.find),
-    counts.choose && t('events.toChoose', counts.choose),
-    counts.ready && t('events.toApply', counts.ready),
-    counts.left && t('events.leftPlaylist', counts.left),
-  ].filter(Boolean)
-  if (todo.length) return { text: todo.join(', '), todo: true }
-  const size = sizeOf(counts)
-  return { text: size ? t('events.allInRekordbox', size) : t('events.noTracks'), todo: false }
+function select(id: number) {
+  selectedId.value = id
+  notice.value = null
+  if (selected.value) place.visit(selected.value, events.value ?? [])
+}
+const column = ref<HTMLElement | null>(null)
+/** From the panel, that closes with it: the keyboard goes on in the column. */
+async function selectFromPanel(id: number) {
+  select(id)
+  await nextTick()
+  column.value?.querySelector<HTMLElement>('[aria-current="true"]')?.focus()
 }
 
-function onCreated(event: EventSummary) {
-  creating.value = false
-  selectedId.value = event.id
-  void load()
+async function onSaved(event: EventSummary) {
+  const created = editing.value === 'new'
+  editing.value = null
+  await load()
+  if (created) select(event.id)
 }
 function onDeleted(n: number) {
+  for (const { id } of deleting.value ?? []) place.forget(id)
   deleting.value = null
   picked.value = null
   notice.value = { tone: 'success', text: t('deleteEvents.done', n) }
@@ -72,41 +85,34 @@ const pickedEvents = computed(
 
 <template>
   <div class="split">
-    <aside class="split-list">
+    <aside ref="column" class="split-list" :aria-label="t('events.mine')">
       <div class="split-head">
-        <button class="btn-secondary" @click="creating = true">
-          <Icon name="plus" />{{ t('events.new') }}
-        </button>
+        <h2 class="dim">{{ t('events.mine') }}</h2>
         <span class="spacer" />
-        <button
-          v-if="events && events.length > 1"
-          class="btn-quiet"
-          :aria-pressed="picked !== null"
-          @click="picked = picked ? null : []"
-        >
-          {{ t(picked ? 'common.done' : 'common.select') }}
+        <button v-if="picked" class="btn-quiet" @click="picked = null">
+          {{ t('common.done') }}
         </button>
-      </div>
-      <ul class="split-items">
-        <li v-for="event in events ?? []" :key="event.id">
-          <label v-if="picked" class="split-item pick">
-            <input v-model="picked" type="checkbox" :value="event.id" />
-            <span class="cut">
-              <span class="name cut">{{ event.name }}</span>
-              <span class="state cut">{{ state(event).text }}</span>
-            </span>
-          </label>
+        <template v-else>
+          <MenuButton v-if="events && events.length > 1" :label="t('common.more')">
+            <button role="menuitem" @click="picked = []">{{ t('events.pickToDelete') }}</button>
+          </MenuButton>
           <button
-            v-else
-            class="split-item"
-            :aria-current="event.id === selectedId"
-            @click="selectedId = event.id"
+            class="btn-icon"
+            :aria-label="t('newEvent.title')"
+            :title="t('newEvent.title')"
+            @click="editing = 'new'"
           >
-            <span class="name cut">{{ event.name }}</span>
-            <span class="state cut" :class="{ cue: state(event).todo }">{{ state(event).text }}</span>
+            <Icon name="plus" />
           </button>
-        </li>
-      </ul>
+        </template>
+      </div>
+      <EventList
+        v-model:picked="picked"
+        class="split-items"
+        :events="events ?? []"
+        :selected-id="selectedId"
+        @select="select"
+      />
       <div v-if="picked" class="split-foot">
         <button
           class="btn-danger"
@@ -124,21 +130,32 @@ const pickedEvents = computed(
         <p role="alert">{{ loadError }}</p>
         <button class="btn-secondary" @click="load">{{ t('common.retry') }}</button>
       </div>
+      <p v-else-if="!events" class="empty" role="status">{{ t('common.loading') }}</p>
       <EventDetail
         v-else-if="selected"
         :key="selected.id"
+        class="detail"
         :event="selected"
+        :events="events"
         @changed="load"
+        @edit="editing = selected"
         @delete="deleting = [selected]"
+        @select="selectFromPanel"
       />
-      <div v-else-if="events" class="empty">
+      <p v-else-if="events.length" class="empty">{{ t('events.pickOne') }}</p>
+      <div v-else class="empty">
         <h2>{{ t('events.noneTitle') }}</h2>
         <p>{{ t('events.noneBody') }}</p>
-        <button class="btn-primary" @click="creating = true">{{ t('newEvent.title') }}</button>
+        <button class="btn-primary" @click="editing = 'new'">{{ t('newEvent.title') }}</button>
       </div>
     </div>
 
-    <NewEventModal v-if="creating" @close="creating = false" @created="onCreated" />
+    <NewEventModal
+      v-if="editing"
+      :event="editing === 'new' ? undefined : editing"
+      @close="editing = null"
+      @saved="onSaved"
+    />
     <DeleteEventsModal
       v-if="deleting"
       :events="deleting"
@@ -149,15 +166,29 @@ const pickedEvents = computed(
 </template>
 
 <style scoped>
-.pick {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.split:not(:has(.side-panel)) {
+  grid-template-columns: 190px minmax(0, 1fr);
+}
+@media (min-width: 1101px) {
+  .split {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+}
+.split-head {
+  gap: 0;
+  padding: 10px 6px 6px 14px;
+}
+.split-head h2 {
+  font-size: var(--size-body);
+  font-weight: 500;
+}
+.split-items {
+  padding: 0 6px 12px;
 }
 .top {
   margin-top: 10px;
 }
-.split-detail > :deep(.split-detail) {
+.detail {
   flex: 1;
 }
 </style>

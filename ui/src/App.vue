@@ -55,6 +55,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         {{ t('status.notConfigured') }}
         <router-link class="link" to="/settings/folders">{{ t('status.chooseFolders') }}</router-link>
       </p>
+      <p v-for="path in status.unavailablePaths" :key="path" class="no-folders" role="status">
+        {{ t(`status.unavailable.${path}`) }}
+        <router-link class="link" to="/settings/folders">{{ t('status.correctPath') }}</router-link>.
+      </p>
       <!-- keep-alive: a screen reopens on its last state, then refreshes
            silently (useRefreshOnReturn) -->
       <router-view v-if="status.loaded" v-slot="{ Component }">

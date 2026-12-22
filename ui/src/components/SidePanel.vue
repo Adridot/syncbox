@@ -1,0 +1,78 @@
+<script setup lang="ts">
+// What one looks at beside the list, without leaving it: nothing is covered,
+// the list stays usable. Only one is open at a time; Escape closes it.
+import { useI18n } from 'vue-i18n'
+
+import Icon from './Icon.vue'
+
+defineProps<{ title: string }>()
+const emit = defineEmits<{ close: [] }>()
+const { t } = useI18n()
+
+function onEscape(event: KeyboardEvent) {
+  // a menu opened from here closes first
+  if (!(event.target as Element).closest('[popover]')) emit('close')
+}
+</script>
+
+<template>
+  <aside class="side-panel" tabindex="-1" :aria-label="title" @keydown.esc.stop="onEscape">
+    <header>
+      <span class="cut">{{ title }}</span>
+      <button
+        class="btn-icon"
+        :aria-label="t('common.closePanel')"
+        :title="t('common.closePanel')"
+        @click="emit('close')"
+      >
+        <Icon name="close" />
+      </button>
+    </header>
+    <div class="content"><slot /></div>
+    <footer v-if="$slots.foot"><slot name="foot" /></footer>
+  </aside>
+</template>
+
+<style scoped>
+.side-panel {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: clamp(314px, 33vw, 380px);
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--bg-raised);
+}
+.side-panel:focus-visible {
+  outline-offset: -2px;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 8px 18px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+}
+.content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 14px 18px 18px;
+  overflow-y: auto;
+}
+footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 18px 16px;
+  border-top: 1px solid var(--line);
+}
+footer :slotted(.btn-primary),
+footer :slotted(.btn-secondary) {
+  min-height: 36px;
+  white-space: normal;
+}
+</style>

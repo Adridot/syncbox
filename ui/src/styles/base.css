@@ -96,6 +96,9 @@ select,
 .play {
   color: var(--play);
 }
+.fetch {
+  color: var(--fetch);
+}
 .stop {
   color: var(--stop);
 }
@@ -114,6 +117,15 @@ select,
 }
 .spacer {
   flex: 1;
+}
+/* read out, never drawn */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* --- buttons ------------------------------------------------------------- */
@@ -138,28 +150,23 @@ select,
   text-decoration: none;
   cursor: pointer;
 }
-.btn-primary {
-  background: var(--text);
-  color: var(--bg-side);
+/* the accent: at most one on screen, on the next thing to do */
+.btn-primary,
+.btn-play {
+  background: var(--play);
+  color: var(--play-ink);
+  font-weight: 600;
 }
-.btn-primary:hover {
-  background: #fff;
+.btn-primary:hover,
+.btn-play:hover {
+  background: #a3f3d9;
 }
 .btn-secondary {
   background: var(--bg-high);
   color: var(--text);
 }
 .btn-secondary:hover {
-  background: #474747;
-}
-/* the one green button: it writes to Rekordbox */
-.btn-play {
-  background: var(--play);
-  color: var(--play-ink);
-  font-weight: 600;
-}
-.btn-play:hover {
-  background: #6bdb95;
+  background: #44474f;
 }
 .btn-danger {
   background: var(--stop-fill);
@@ -215,7 +222,7 @@ select {
   padding: 4px 9px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  background: var(--bg-side);
+  background: var(--bg-well);
   color: var(--text);
 }
 input:not([type='checkbox'], [type='radio'], [type='range']),
@@ -226,13 +233,27 @@ textarea {
 ::placeholder {
   color: var(--text-dim);
 }
+.icon-field {
+  position: relative;
+}
+.icon-field > svg {
+  position: absolute;
+  top: calc(50% - 8px);
+  left: 10px;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+.icon-field > input:not([type='checkbox']) {
+  width: 100%;
+  padding-left: 33px;
+}
 input[type='checkbox'],
 input[type='radio'] {
   width: 16px;
   height: 16px;
   margin: 0;
   flex: none;
-  accent-color: var(--text);
+  accent-color: var(--play);
   cursor: pointer;
 }
 .field {
@@ -271,8 +292,8 @@ input[type='radio'] {
   cursor: pointer;
 }
 .choice:has(input:checked) {
-  border-color: var(--text);
-  background: var(--bg-high);
+  border-color: var(--play);
+  background: var(--bg-active);
 }
 .choice > span:nth-child(2) {
   flex: 1;
@@ -282,7 +303,9 @@ input[type='radio'] {
   color: var(--text);
 }
 
-/* --- list on the left, detail on the right: the frame of every screen ---- */
+/* --- list on the left, detail on the right: the frame of every screen ------
+   A SidePanel may open on the far right, beside the detail. In a small window
+   the list steps aside while it is open, and comes back when it closes. */
 .split {
   height: 100%;
   display: grid;
@@ -291,6 +314,12 @@ input[type='radio'] {
 @media (max-width: 1100px) {
   .split {
     grid-template-columns: 236px minmax(0, 1fr);
+  }
+  .split:has(.side-panel) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .split:has(.side-panel) > .split-list {
+    display: none;
   }
 }
 .split-list {
@@ -468,12 +497,13 @@ input[type='radio'] {
 }
 .row {
   min-height: var(--row);
+  border-bottom: 1px solid var(--line-soft);
 }
 .row:hover {
   background: var(--bg-raised);
 }
 .row[data-selected='true'] {
-  background: var(--bg-high);
+  background: var(--bg-active);
 }
 .row-actions {
   display: flex;

@@ -18,7 +18,7 @@ const enabled = (wrapper: Shown, text: string) =>
 test('a link cleared while it is checked leaves the event free to be created', async () => {
   stubEngine({ [PREVIEW]: () => new Promise(() => {}) })
   const wrapper = await show(NewEventModal)
-  await wrapper.findAll('input')[1].setValue('Party')
+  await wrapper.get('#event-name').setValue('Party')
   await wrapper.get('#event-link').setValue(LINK)
   expect(enabled(wrapper, 'Create')).toBe(false)
   await wrapper.get('#event-link').setValue('')

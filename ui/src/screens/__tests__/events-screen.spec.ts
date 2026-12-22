@@ -1,5 +1,5 @@
 import { flushPromises } from '@vue/test-utils'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import {
   type Shown,
@@ -20,6 +20,7 @@ vi.mock('../../shell', async (original) => ({
   ...(await original<typeof import('../../shell')>()),
   revealInFolder: openedFolder,
 }))
+beforeEach(() => localStorage.clear())
 afterEach(() => vi.unstubAllGlobals())
 
 type State = { event: EventSummary; tracks: EventTrack[] }
@@ -49,33 +50,52 @@ async function open(
   const wrapper = await show(EventsScreen)
   return { wrapper, calls, state }
 }
+/** Opens a track the way a click does, and leaves its panel on screen. */
+async function look(wrapper: Shown, title: string) {
+  const row = wrapper.findAll('.v-rows .row').find((one) => one.text().includes(title))
+  await row!.trigger('click')
+  await flushPromises()
+}
 const titles = (wrapper: Shown) =>
   wrapper.findAll('.v-rows .row').map((row) => row.get('.title-line').text())
 const notice = (wrapper: Shown) => wrapper.get('.notice').text()
 const setStatus = (state: State, id: number, status: string) =>
   (state.tracks = state.tracks.map((track) => (track.id === id ? { ...track, status } : track)))
 
-test('each event says what is left to do in it; the newest one is open', async () => {
+test('each event says its day and how much it still waits for, the nearest first', async () => {
   stubEngine({
     'GET /api/events': {
       events: [
         event({ id: 1, name: 'Done', counts: { applied: 3, ignored: 1 } }),
         event({ id: 2, name: 'Empty' }),
-        event({ id: 3, name: 'Next', counts: { missing: 2, ambiguous: 1, ready: 4, removed_upstream: 1 } }),
+        event({ id: 3, name: 'Left', counts: { applied: 1, removed_upstream: 2 } }),
+        event({
+          id: 4,
+          name: 'Next',
+          held_on: '2999-12-28',
+          counts: { missing: 2, ambiguous: 1, ready: 4, removed_upstream: 1 },
+        }),
       ],
     },
-    'GET /api/events/3': { tracks: [] },
-    'GET /api/events/3/link-imports': { imports: [] },
-    'POST /api/events/3/claim': { claimed: [] },
+    'GET /api/events/4': { tracks: [] },
+    'GET /api/events/4/link-imports': { imports: [] },
+    'POST /api/events/4/claim': { claimed: [] },
   })
   const wrapper = await show(EventsScreen)
   const items = wrapper.findAll('.split-item')
   expect(items.map((item) => item.get('.state').text())).toEqual([
-    '2 to find, 1 version to pick, 4 to apply, 1 left the playlist',
+    '7 pending',
+    '2 left the playlist',
     'No tracks yet',
-    '3 tracks, all in Rekordbox',
+    'All applied',
   ])
-  expect(items.map((item) => item.get('.state').classes('cue'))).toEqual([true, false, false])
+  // a day nobody gave is never made up
+  expect(items.map((item) => item.get('.day').text())).toEqual([
+    expect.stringContaining('28'),
+    'No date',
+    'No date',
+    'No date',
+  ])
   expect(wrapper.get('h1').text()).toBe('Next')
 })
 
@@ -85,14 +105,14 @@ test('an event is applied with its exact figures, and only with Rekordbox closed
     eventTrack({ id: 2, status: 'matched' }),
     eventTrack({ id: 3, status: 'missing' }),
   ])
+  await press(wrapper, 'Review 2 tracks to send')
   const status = useStatusStore()
   status.rbOpen = true
   await flushPromises()
+  // it can be read, not confirmed
   expect(button(wrapper, 'Quit Rekordbox to apply')!.attributes('disabled')).toBeDefined()
   status.rbOpen = false
   await flushPromises()
-
-  await press(wrapper, 'Apply 2 to Rekordbox')
   expect(wrapper.get('.modal').text()).toContain('2 tracks get the tag of the event.')
   expect(wrapper.get('.modal').text()).toContain('1 track is not ready and stays out.')
   await wrapper.get('.modal .btn-play').trigger('click')
@@ -103,7 +123,7 @@ test('an event is applied with its exact figures, and only with Rekordbox closed
 
 test('an event already applied is applied again, not from scratch', async () => {
   const { wrapper, calls } = await open([eventTrack()], { status: 'partially_applied' })
-  await press(wrapper, 'Apply 1 to Rekordbox')
+  await press(wrapper, 'Review 1 track to send')
   await wrapper.get('.modal .btn-play').trigger('click')
   await flushPromises()
   expect(calls.some((call) => call.path === '/api/events/1/reapply')).toBe(true)
@@ -121,7 +141,7 @@ test('the collection is searched by itself: on opening, then when Rekordbox quit
   status.rbOpen = false
   await flushPromises()
   expect(searches()).toBe(2)
-  expect(button(wrapper, 'Apply 1 to Rekordbox')).toBeDefined()
+  expect(button(wrapper, 'Review 1 track to send')).toBeDefined()
 })
 
 test('a file dropped in the folder is picked up on return, and says if it was useless', async () => {
@@ -161,13 +181,14 @@ test('a track set aside shows nowhere but under its filter, where it can come ba
     (state) => ({ 'POST /api/events/1/tracks/2/restore': () => setStatus(state, 2, 'ready') }),
   )
   expect(titles(wrapper)).toEqual(['Kept'])
-  expect(button(wrapper, 'All')!.text()).toBe('All 1')
+  expect(wrapper.get('.figures').text()).toBe('0 / 1 applied')
 
-  await press(wrapper, 'Set aside')
+  await press(wrapper, '1 set aside')
   expect(titles(wrapper)).toEqual(['Refused'])
+  await look(wrapper, 'Refused')
   await press(wrapper, 'Put back')
   // the filter is empty now: it goes away, and the whole list is back
-  expect(button(wrapper, 'Set aside')).toBeUndefined()
+  expect(button(wrapper, '1 set aside')).toBeUndefined()
   expect(titles(wrapper)).toEqual(['Kept', 'Refused'])
 })
 
@@ -217,8 +238,9 @@ test('a track that left the playlist waits for a decision: keep it, or take it o
   expect(titles(wrapper)).toEqual(['Still There'])
   expect(wrapper.get('.split-item .state').text()).toBe('3 left the playlist')
 
-  await press(wrapper, 'Left the playlist')
+  await press(wrapper, '3 left the playlist')
   expect(titles(wrapper)).toEqual(['Gone One', 'Gone Two', 'Gone Three'])
+  await look(wrapper, 'Gone One')
   await press(wrapper, 'Keep')
   expect(titles(wrapper)).toEqual(['Gone Two', 'Gone Three'])
 
@@ -227,21 +249,213 @@ test('a track that left the playlist waits for a decision: keep it, or take it o
   await wrapper.get('.modal .btn-danger').trigger('click')
   await flushPromises()
   expect(notice(wrapper)).toBe('2 tracks removed from the event.')
-  expect(button(wrapper, 'Left the playlist')).toBeUndefined()
+  expect(wrapper.find('.meter .filter').exists()).toBe(false)
   expect(titles(wrapper)).toEqual(['Still There', 'Gone One'])
   expect(wrapper.text()).not.toContain('Withdrawn')
 })
 
 test('a track never written to Rekordbox leaves at once; one that was asks first', async () => {
   const { wrapper, calls } = await open(
-    [eventTrack({ id: 1, status: 'ready' }), eventTrack({ id: 2, status: 'applied' })],
+    [
+      eventTrack({ id: 1, title: 'New', status: 'ready' }),
+      eventTrack({ id: 2, title: 'Old', status: 'applied' }),
+    ],
     { status: 'partially_applied' },
   )
-  const [ready, applied] = wrapper.findAll('.v-rows .row .danger')
-  await applied.trigger('click')
-  await flushPromises()
+  await look(wrapper, 'Old')
+  await press(wrapper, 'Remove from the event')
   expect(calls.at(-1)).toMatchObject({ path: '/api/events/1/tracks/remove', body: { dry_run: true } })
-  await ready.trigger('click')
-  await flushPromises()
+  await look(wrapper, 'New')
+  await press(wrapper, 'Remove from the event')
   expect(calls).toContainEqual({ method: 'DELETE', path: '/api/events/1/tracks/1', body: undefined })
+})
+
+// --- finding one's place again ----------------------------------------------
+/** Two nights on one engine; `show` can be called again, as a relaunch. */
+function twoNights() {
+  const nights = {
+    events: [
+      event({ id: 1, name: 'Maud & Léo', pinned: 1, held_on: '2999-12-28' }),
+      event({ id: 2, name: 'Club Atlas', held_on: '2999-12-23' }),
+    ],
+    tracks: Array.from({ length: 41 }, (_, i) =>
+      eventTrack({
+        id: i + 1,
+        spotify_track_id: `t${i + 1}`,
+        title: i === 37 ? 'Vague à l’âme' : `Track ${i + 1}`,
+        status: i === 9 ? 'ready' : 'applied',
+      }),
+    ),
+  }
+  stubEngine({
+    'GET /api/events': () => ({ events: nights.events }),
+    ...Object.fromEntries(
+      [1, 2].flatMap((id) => [
+        [`GET /api/events/${id}`, () => ({ tracks: id === 1 ? nights.tracks : [eventTrack({ id: 90 })] })],
+        [`GET /api/events/${id}/link-imports`, { imports: [] }],
+        [`POST /api/events/${id}/claim`, { claimed: [] }],
+      ]),
+    ),
+  })
+  return nights
+}
+const activeRow = (wrapper: Shown) => wrapper.find('.row[aria-selected="true"]')
+const pick = async (wrapper: Shown, name: string) => {
+  await wrapper.get(`.split-item[title="${name}"]`).trigger('click')
+  await flushPromises()
+}
+const search = (wrapper: Shown) => wrapper.get<HTMLInputElement>('input[type="search"]')
+
+test('another event and back: same track, same search; after a relaunch the whole set', async () => {
+  twoNights()
+  const wrapper = await show(EventsScreen)
+  // nothing remembered yet: the first track that waits for something
+  expect(activeRow(wrapper).attributes('data-id')).toBe('10')
+  await search(wrapper).setValue('AME') // accents and case do not matter
+  await look(wrapper, 'Vague')
+
+  await pick(wrapper, 'Club Atlas')
+  expect(wrapper.find('.side-panel').exists()).toBe(false)
+  expect(search(wrapper).element.value).toBe('')
+  await pick(wrapper, 'Maud & Léo')
+  expect(search(wrapper).element.value).toBe('AME')
+  expect(activeRow(wrapper).attributes('data-id')).toBe('38')
+  wrapper.unmount()
+
+  const relaunched = await show(EventsScreen)
+  expect(relaunched.get('h1').text()).toBe('Maud & Léo')
+  expect(search(relaunched).element.value).toBe('')
+  expect(activeRow(relaunched).attributes('data-id')).toBe('38')
+})
+
+test('what is gone is told, and nothing takes its place by itself', async () => {
+  const nights = twoNights()
+  const first = await show(EventsScreen)
+  await search(first).setValue('38') // by its number in the set
+  await look(first, 'Vague')
+  first.unmount()
+
+  // the engine gave the number of the track to another one
+  nights.tracks[37] = eventTrack({ id: 38, spotify_track_id: 'other', title: 'Other' })
+  const second = await show(EventsScreen)
+  expect(notice(second)).toContain('“Vague à l’âme” is not in this set any more.')
+  expect(activeRow(second).exists()).toBe(false)
+  second.unmount()
+
+  nights.events = [event({ id: 1, name: 'New one', created_at: '2026-12-22 10:00:00' }), nights.events[1]]
+  const third = await show(EventsScreen)
+  expect(notice(third)).toContain('“Maud & Léo” does not exist any more.')
+  expect(third.find('h1').exists()).toBe(false)
+  third.unmount()
+  // told once
+  const fourth = await show(EventsScreen)
+  expect(fourth.find('.notice').exists()).toBe(false)
+  expect(fourth.get('h1').text()).toBe('Club Atlas')
+})
+
+test('the keyboard: ⌘F, one Tab, arrows, Return, and Escape one step at a time', async () => {
+  twoNights()
+  const wrapper = await show(EventsScreen)
+  document.body.appendChild(wrapper.element)
+  const focused = () => document.activeElement?.getAttribute('data-id')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true }))
+  expect(document.activeElement).toBe(search(wrapper).element)
+  // Tab stops on one row of the list, the active one
+  expect(wrapper.findAll('.row[tabindex="0"]').map((row) => row.attributes('data-id'))).toEqual(['10'])
+
+  const type = async (key: string) => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    await flushPromises()
+  }
+  await search(wrapper).setValue('track 1')
+  await type('ArrowDown')
+  expect(focused()).toBe('10')
+  await type('ArrowDown')
+  expect(focused()).toBe('11')
+  await type('Enter')
+  expect(document.activeElement).toBe(wrapper.get('.side-panel').element)
+  await type('Escape')
+  expect(wrapper.find('.side-panel').exists()).toBe(false)
+  expect(focused()).toBe('11')
+  expect(search(wrapper).element.value).toBe('track 1')
+  await type('Escape')
+  expect(search(wrapper).element.value).toBe('')
+  expect(focused()).toBe('11')
+  wrapper.unmount()
+})
+
+test('the button says what it takes, even out of view, and never follows the filter', async () => {
+  const { wrapper } = await open([
+    eventTrack({ id: 1, title: 'Falaise', status: 'ready' }),
+    eventTrack({ id: 2, title: 'Mirage', status: 'ready' }),
+  ])
+  await search(wrapper).setValue('mirage')
+  expect(titles(wrapper)).toEqual(['Mirage'])
+  expect(wrapper.get('footer.next').text()).toContain('1 out of view')
+  expect(button(wrapper, 'Review 2 tracks to send')).toBeDefined()
+})
+
+test('a version is chosen by the user alone, for this event', async () => {
+  const candidate = (content_id: string, title: string, confidence: number) => ({
+    content_id, title, artist: 'Nora Venn', duration_ms: 268000, bit_rate: 320, confidence,
+  })
+  const { wrapper, calls } = await open(
+    [eventTrack({ status: 'ambiguous', title: 'Mirage', content_id: 'radio' })],
+    {},
+    (state) => ({
+      'GET /api/events/1/tracks/1/candidates': {
+        candidates: [candidate('radio', 'Mirage (Radio Edit)', 90), candidate('club', 'Mirage (Club Mix)', 88)],
+      },
+      'POST /api/events/1/tracks/1/match': () => setStatus(state, 1, 'matched'),
+    }),
+  )
+  await press(wrapper, 'Compare Mirage')
+  const radios = wrapper.findAll<HTMLInputElement>('.side-panel [type="radio"]')
+  // the engine's best guess is not a choice
+  expect(radios.map(({ element }) => element.checked)).toEqual([false, false])
+  expect(button(wrapper, 'Use it in')).toBeUndefined()
+  await radios[1].setValue(true)
+  await press(wrapper, 'Use it in Summer Set')
+  expect(calls).toContainEqual({
+    method: 'POST', path: '/api/events/1/tracks/1/match', body: { content_id: 'club' },
+  })
+  expect(wrapper.find('.side-panel').exists()).toBe(false)
+  expect(button(wrapper, 'Review 1 track to send')).toBeDefined()
+})
+
+test('an event is created in one dialog; a name already taken is explained there', async () => {
+  let taken = true
+  const { wrapper, calls } = await open([], {}, (state) => ({
+    'POST /api/events': (body: object) => {
+      if (taken) return refuse(400, 'event_name_taken')
+      state.event = event({ id: 1, ...body })
+      return state.event
+    },
+  }))
+  await wrapper.get('button[aria-label="New event"]').trigger('click')
+  await wrapper.get('#event-name').setValue('Club Atlas')
+  await wrapper.get('#event-day').setValue('2999-12-23')
+  await wrapper.get('#new-event').trigger('submit')
+  await flushPromises()
+  expect(wrapper.get('.modal [role="alert"]').text()).toContain('already has this name')
+  expect(wrapper.get<HTMLInputElement>('#event-name').element.value).toBe('Club Atlas')
+
+  taken = false
+  await wrapper.get('#new-event').trigger('submit')
+  await flushPromises()
+  expect(calls.filter((call) => call.path === '/api/events' && call.method === 'POST').at(-1)!.body).toEqual({
+    name: 'Club Atlas', held_on: '2999-12-23', manual: true,
+  })
+  expect(wrapper.find('.modal').exists()).toBe(false)
+  expect(wrapper.get('h1').text()).toBe('Club Atlas')
+})
+
+test('once in Rekordbox, an event keeps its name; its day still changes', async () => {
+  const { wrapper, calls } = await open([eventTrack({ status: 'applied' })], { status: 'applied' })
+  await press(wrapper, 'Name and date…')
+  expect(wrapper.get('#event-name').attributes('readonly')).toBeDefined()
+  await wrapper.get('#event-day').setValue('2999-12-31')
+  await wrapper.get('#new-event').trigger('submit')
+  await flushPromises()
+  expect(calls).toContainEqual({ method: 'PATCH', path: '/api/events/1', body: { held_on: '2999-12-31' } })
 })

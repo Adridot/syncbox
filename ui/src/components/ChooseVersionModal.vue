@@ -1,13 +1,10 @@
 <script setup lang="ts">
 // Several entries of the collection could be this track, or the wrong one was
 // picked: the user decides, and the automatic matching never undoes it.
-import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { api } from '../api/client'
-import type { MatchCandidate } from '../api/types'
-import { describeError } from '../lib/errors'
 import { formatDuration, trackName } from '../lib/tracks'
+import { useVersionChoice } from '../lib/useVersionChoice'
 import ModalShell from './ModalShell.vue'
 
 const props = defineProps<{
@@ -23,34 +20,11 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; chosen: [] }>()
 const { t } = useI18n()
 
-const candidates = ref<MatchCandidate[] | null>(null)
-const selected = ref<string | null>(null)
-const busy = ref(false)
-const error = ref('')
-
-onMounted(async () => {
-  try {
-    candidates.value = (
-      await api.get<{ candidates: MatchCandidate[] }>(`${props.path}/candidates`)
-    ).candidates
-    selected.value = props.track.content_id ?? candidates.value[0]?.content_id ?? null
-  } catch (cause) {
-    error.value = describeError(cause)
-  }
-})
-
-async function choose(contentId: string | null) {
-  busy.value = true
-  error.value = ''
-  try {
-    await api.post(`${props.path}/match`, { content_id: contentId })
-    emit('chosen')
-  } catch (cause) {
-    error.value = describeError(cause)
-  } finally {
-    busy.value = false
-  }
-}
+const { candidates, selected, busy, error, choose } = useVersionChoice(
+  props.path,
+  (list) => props.track.content_id ?? list[0]?.content_id ?? null,
+  () => emit('chosen'),
+)
 </script>
 
 <template>

@@ -16,7 +16,7 @@ import os
 import re
 import sqlite3
 import unicodedata
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from syncbox import event_delete, link_recovery, relink, source_identity
@@ -91,6 +91,15 @@ def list_event_tracks(conn, event_id) -> list[dict]:
 # --- creation (5.7: 3 modes - from playlist / empty / link or manual entry) ------
 
 
+class EventNameTaken(ValueError):
+    """Another event already answers to this name in Rekordbox."""
+
+
+def event_day(value) -> str | None:
+    """'YYYY-MM-DD', or None for an event without a day."""
+    return date.fromisoformat(value).isoformat() if value else None
+
+
 def check_event_name(conn, name, event_id=None):
     """Reserve both Rekordbox identities before claiming a staging directory."""
     if not isinstance(name, str) or not name.strip():
@@ -102,11 +111,13 @@ def check_event_name(conn, name, event_id=None):
             unicodedata.normalize("NFC", (value or "").strip()).casefold() == key
             for value in (row["name"], row["default_tag"])
         ):
-            raise ValueError("event name or MyTag already in use")
+            raise EventNameTaken("event name or MyTag already in use")
     return name
 
 
-def create_event(conn, storage_root, name, *, spotify_playlist_id=None, manual=False):
+def create_event(
+    conn, storage_root, name, *, spotify_playlist_id=None, manual=False, held_on=None
+):
     """Create an event with its staging dir claimed ATOMICALLY.
 
     Modes (5.7/11.1): from a followed playlist or a Spotify link (the API
@@ -118,6 +129,7 @@ def create_event(conn, storage_root, name, *, spotify_playlist_id=None, manual=F
     if manual and spotify_playlist_id:
         raise ValueError("a manual event cannot also carry a spotify_playlist_id")
     name = check_event_name(conn, name)
+    held_on = event_day(held_on)
     events_root = (
         Path(os.path.expanduser(os.fspath(storage_root))) / SYNC_DIR_NAME / "events"
     )
@@ -137,14 +149,15 @@ def create_event(conn, storage_root, name, *, spotify_playlist_id=None, manual=F
             audio_dir.mkdir()
             cur = conn.execute(
                 "INSERT INTO events (name, slug, default_tag,"
-                " spotify_playlist_id, staging_dir, status)"
-                " VALUES (?, ?, ?, ?, ?, 'pending')",
+                " spotify_playlist_id, staging_dir, held_on, status)"
+                " VALUES (?, ?, ?, ?, ?, ?, 'pending')",
                 (
                     name,
                     slug,
                     name,  # default_tag = event name, category 'Situation' (4/5.7)
                     spotify_playlist_id or f"manual:{slug}",
                     str(staging),
+                    held_on,
                 ),
             )
         except sqlite3.IntegrityError:
