@@ -9,6 +9,7 @@ import { ApiError, api } from '../api/client'
 import type { EventLinkImport, LinkImportEntry } from '../api/types'
 import { describeError, explain } from '../lib/errors'
 import { trackName } from '../lib/tracks'
+import { useStatusStore } from '../stores/status'
 import Icon from './Icon.vue'
 
 interface PastedLink {
@@ -26,6 +27,7 @@ interface PastedLink {
 const props = defineProps<{ eventId: number }>()
 const emit = defineEmits<{ added: [n: number] }>()
 const { t } = useI18n()
+const status = useStatusStore()
 
 const root = `/api/events/${props.eventId}/link-imports`
 const text = ref('')
@@ -166,7 +168,7 @@ onUnmounted(() => (gone = true))
 <template>
   <section class="add">
     <div class="line">
-      <form @submit.prevent="submit">
+      <form v-if="!status.recoveryPending" @submit.prevent="submit">
         <span class="icon-field">
           <Icon name="link" />
           <input
@@ -187,7 +189,7 @@ onUnmounted(() => (gone = true))
 
     <div v-if="waiting" class="link dim" role="status">{{ t('addTracks.waiting', waiting) }}</div>
 
-    <template v-for="link in links" :key="link.token">
+    <template v-for="link in status.recoveryPending ? [] : links" :key="link.token">
       <div v-if="link.choice" class="link">
         <span class="cut">{{ t('addTracks.choice') }}</span>
         <button class="btn-secondary" @click="resolve(link, true, 'track')">
@@ -262,6 +264,9 @@ onUnmounted(() => (gone = true))
 <style scoped>
 .add {
   padding: 0 20px 10px;
+  max-height: 36%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .line,
 form {
@@ -273,6 +278,13 @@ form .icon-field {
   flex: 1;
   min-width: 0;
 }
+.line {
+  padding: 2px 3px 3px;
+  margin: 0 -3px -3px;
+}
+.line input {
+  min-height: 34px;
+}
 .link {
   display: flex;
   align-items: center;
@@ -282,6 +294,8 @@ form .icon-field {
 }
 .link > :first-child {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 ul {
   max-height: 216px;

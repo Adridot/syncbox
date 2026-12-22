@@ -5,11 +5,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, expect, test, vi } from 'vitest'
-import { KeepAlive, defineComponent, h, nextTick, ref } from 'vue'
+import { KeepAlive, type VNode, defineComponent, h, nextTick, ref } from 'vue'
+import { RouterView, createMemoryHistory } from 'vue-router'
 
 import { event, eventTrack, libraryTrack, press, show, stubEngine } from '../../__tests__/engine'
 import { i18n } from '../../i18n'
-import { router } from '../../router'
+import { createAppRouter, router } from '../../router'
 import EventsScreen from '../EventsScreen.vue'
 import LibraryScreen from '../LibraryScreen.vue'
 
@@ -73,6 +74,27 @@ test('leaving and coming back: same place, same ticks, not one change on screen'
   expect(wrapper.text()).toContain('Set 1 aside')
 })
 
+test('a fast tab switch captures the position before the scroll event fires', async () => {
+  stubLibrary()
+  const tabs = createAppRouter(createMemoryHistory())
+  const Host = defineComponent(() => () => h(RouterView, null, {
+    default: ({ Component }: { Component: VNode }) => h(KeepAlive, null, [Component]),
+  }))
+  await tabs.push('/library')
+  const wrapper = mount(Host, { global: { plugins: [createPinia(), i18n, tabs] } })
+  await flushPromises()
+  const list = wrapper.get('.table-body').element
+  list.scrollTop = 3500
+  await tabs.push('/events')
+  await nextTick()
+  // Browsers reset the scroll position of a detached element.
+  list.scrollTop = 0
+  await tabs.push('/library')
+  await flushPromises()
+  expect(wrapper.get('.table-body').element.scrollTop).toBe(3500)
+  wrapper.unmount()
+})
+
 test('an event works the same way, and its active row is there wherever the list is', async () => {
   const tracks = Array.from({ length: 10_000 }, (_, i) =>
     eventTrack({ id: i + 1, title: `Set ${i + 1}`, status: i === 7000 ? 'ready' : 'applied' }),
@@ -89,4 +111,12 @@ test('an event works the same way, and its active row is there wherever the list
   expect(rows.length).toBeLessThan(100)
   // Tab goes to it, even though the page on screen is the first one
   expect(wrapper.get('.row[tabindex="0"]').text()).toContain('Set 7001')
+  document.body.appendChild(wrapper.element)
+  for (const [key, id] of [['End', '10000'], ['Home', '1'], ['End', '10000']]) {
+    await wrapper.get('.row[tabindex="0"]').trigger('keydown', { key })
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('data-id')).toBe(id)
+    expect(wrapper.findAll('.v-rows .row').length).toBeLessThan(100)
+  }
+  wrapper.unmount()
 })

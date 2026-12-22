@@ -11,7 +11,9 @@ const dayOf = (date: Date) =>
 
 export function orderEvents(events: EventSummary[], now = new Date()): EventSummary[] {
   // a night ends the next morning: its event stays on top until noon
-  const today = dayOf(new Date(now.getTime() - 12 * 3600_000))
+  const night = new Date(now)
+  if (night.getHours() < 12) night.setDate(night.getDate() - 1)
+  const today = dayOf(night)
   const rank = ({ held_on: day }: EventSummary) => (!day ? 2 : day < today ? 1 : 0)
   return [...events].sort((a, b) => {
     const kind = rank(a)

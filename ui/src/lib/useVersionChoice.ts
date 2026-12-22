@@ -14,23 +14,30 @@ export function useVersionChoice(
   chosen: () => void,
 ) {
   const candidates = ref<MatchCandidate[] | null>(null)
+  const otherRequests = ref<Array<{ name: string; position: number }>>([])
   const selected = ref<string | null>(null)
   const busy = ref(false)
   const error = ref('')
 
-  onMounted(async () => {
+  async function load() {
+    error.value = ''
     try {
-      candidates.value = (
-        await api.get<{ candidates: MatchCandidate[] }>(`${path}/candidates`)
-      ).candidates
+      const result = await api.get<{
+        candidates: MatchCandidate[]
+        other_requests?: typeof otherRequests.value
+      }>(`${path}/candidates`)
+      candidates.value = result.candidates
+      otherRequests.value = result.other_requests ?? []
       selected.value = preselect(candidates.value)
     } catch (cause) {
       error.value = describeError(cause)
     }
-  })
+  }
+  onMounted(load)
 
   /** null = none of them */
   async function choose(contentId: string | null) {
+    if (busy.value) return
     busy.value = true
     error.value = ''
     try {
@@ -42,5 +49,5 @@ export function useVersionChoice(
       busy.value = false
     }
   }
-  return { candidates, selected, busy, error, choose }
+  return { candidates, otherRequests, selected, busy, error, choose, load }
 }

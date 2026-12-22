@@ -40,6 +40,26 @@ test('the settings and the downloads are read when the engine answers, even late
   wrapper.unmount()
 })
 
+test('a pending recovery stays visible until the engine confirms it is resolved', async () => {
+  let pending = true
+  stubEngine({
+    'GET /api/status': () => ({ rb_open: false, spotify_connected: false, link_recovery_pending: pending }),
+    'GET /api/settings': { rekordbox_db_path: '/db', storage_root: '/music', language: 'en' },
+    'GET /api/events': { events: [] },
+  })
+  const wrapper = await show(App)
+  await useStatusStore().refresh()
+  await flushPromises()
+  const alert = wrapper.get('.no-folders[role="alert"]')
+  expect(alert.text()).toContain('Writes are paused')
+  expect(alert.get('a').attributes('href')).toContain('/settings/general')
+  pending = false
+  await useStatusStore().refresh()
+  await flushPromises()
+  expect(wrapper.find('.no-folders[role="alert"]').exists()).toBe(false)
+  wrapper.unmount()
+})
+
 test('the title bar drags the window; screens, overlays and dialogs never do', async () => {
   stubEngine({})
   const wrapper = await show(App)

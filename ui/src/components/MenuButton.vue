@@ -19,13 +19,20 @@ function place(event: Event) {
   const box = button.value.getBoundingClientRect()
   const below = box.bottom < window.innerHeight * 0.6
   Object.assign(menu.value.style, {
-    right: `${window.innerWidth - box.right}px`,
+    left: 'auto',
+    right: `${Math.max(8, window.innerWidth - box.right)}px`,
     top: below ? `${box.bottom + 4}px` : 'auto',
     bottom: below ? 'auto' : `${window.innerHeight - box.top + 4}px`,
   })
 }
-function focusFirst(event: Event) {
-  if ((event as ToggleEvent).newState === 'open') items()[0]?.focus()
+function onToggle(event: Event) {
+  if ((event as ToggleEvent).newState !== 'open' || !menu.value) return
+  // Only an open popover has a measurable width. The sidebar can be narrower.
+  if (menu.value.getBoundingClientRect().left < 8) {
+    menu.value.style.right = 'auto'
+    menu.value.style.left = '8px'
+  }
+  items()[0]?.focus()
 }
 function move(event: KeyboardEvent, step: number) {
   event.preventDefault()
@@ -55,7 +62,7 @@ function move(event: KeyboardEvent, step: number) {
     role="menu"
     class="menu"
     @beforetoggle="place"
-    @toggle="focusFirst"
+    @toggle="onToggle"
     @click="menu?.hidePopover?.()"
     @keydown.down="move($event, 1)"
     @keydown.up="move($event, -1)"
@@ -69,6 +76,7 @@ function move(event: KeyboardEvent, step: number) {
   position: fixed;
   inset: auto;
   margin: 0;
+  width: max-content;
   min-width: 190px;
   max-width: 340px;
   padding: 5px;

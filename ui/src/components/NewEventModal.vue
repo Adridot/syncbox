@@ -21,15 +21,21 @@ const { link, playlistId, preview, checking, linkError } = usePlaylistLink()
 const name = ref(props.event?.name ?? '')
 const day = ref(props.event?.held_on ?? '')
 /** Rekordbox has a playlist and a tag of this name: it does not move any more. */
-const locked = props.event !== undefined && props.event.status !== 'pending'
+const locked =
+  props.event !== undefined && (props.event.status !== 'pending' || !!props.event.applied_at)
 const busy = ref(false)
 const failure = ref('')
-const error = computed(
-  () =>
-    failure.value ||
-    linkError.value ||
-    (link.value.trim() && !playlistId.value ? t('newEvent.notAPlaylist') : ''),
+const linkIssue = computed(
+  () => linkError.value || (link.value.trim() && !playlistId.value ? t('newEvent.notAPlaylist') : ''),
 )
+const canSave = computed(
+  () =>
+    !busy.value &&
+    !!name.value.trim() &&
+    !checking.value &&
+    (!link.value.trim() || (!!playlistId.value && !!preview.value)),
+)
+watch([name, day, link], () => (failure.value = ''))
 watch(preview, (found) => (name.value ||= found?.name ?? ''))
 
 const create = () =>
@@ -40,10 +46,11 @@ const create = () =>
   })
 const change = (event: EventSummary) =>
   api.patch<EventSummary>(`/api/events/${event.id}`, {
-    ...(name.value.trim() !== event.name && { name: name.value.trim() }),
+    ...(!locked && name.value.trim() !== event.name && { name: name.value.trim() }),
     held_on: day.value,
   })
 async function save() {
+  if (!canSave.value) return
   busy.value = true
   failure.value = ''
   try {
@@ -96,8 +103,13 @@ async function save() {
           placeholder="https://open.spotify.com/playlist/…"
           autocomplete="off"
           :spellcheck="false"
+          :aria-invalid="!!linkIssue"
+          aria-describedby="event-link-help"
         />
-        <span class="field-help" role="status">
+        <span v-if="linkIssue" id="event-link-help" class="field-error" role="alert">
+          {{ linkIssue }}
+        </span>
+        <span v-else id="event-link-help" class="field-help" role="status">
           <template v-if="checking">{{ t('common.loading') }}</template>
           <template v-else-if="preview">
             {{ t('newEvent.found', { name: preview.name, n: preview.tracks_total }) }}
@@ -108,7 +120,7 @@ async function save() {
           <template v-else>{{ t('newEvent.linkHelp') }}</template>
         </span>
       </div>
-      <p v-if="error" class="field-error" role="alert">{{ error }}</p>
+      <p v-if="failure" class="field-error" role="alert">{{ failure }}</p>
     </form>
     <template #foot>
       <button class="btn-secondary" :disabled="busy" @click="emit('close')">{{ t('common.cancel') }}</button>
@@ -116,7 +128,7 @@ async function save() {
         class="btn-primary"
         type="submit"
         form="new-event"
-        :disabled="busy || checking || !name.trim()"
+        :disabled="!canSave"
       >
         {{ t(event ? 'common.save' : busy ? 'newEvent.creating' : 'newEvent.create') }}
       </button>

@@ -51,6 +51,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   <div class="app">
     <TitleBar :inert="settings.setupOpen" />
     <main class="main" :inert="settings.setupOpen">
+      <p v-if="status.recoveryPending" class="no-folders" role="alert">
+        {{ t('errors.link_recovery_required') }}
+        <router-link class="link" to="/settings/general">{{ t('status.diagnostics') }}</router-link>
+      </p>
       <p v-if="settings.loaded && !settings.configured" class="no-folders" role="status">
         {{ t('status.notConfigured') }}
         <router-link class="link" to="/settings/folders">{{ t('status.chooseFolders') }}</router-link>

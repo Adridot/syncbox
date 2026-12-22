@@ -71,26 +71,38 @@ Everything can be prepared while Rekordbox is open; only writing needs it closed
 
 ### Events
 
-Give each event a distinct name. Rekordbox uses it for the event tag and
-smart playlist. Create it from a Spotify playlist, or empty, then paste links
-to tracks, albums or playlists. The strip shows the whole set, one cell per
-track. Each missing track carries its own actions: buy it on Beatport or
-Bandcamp, use a file you have, or download it with the optional add-on. Store
-results are searches, not guaranteed matches: check the version before buying.
-**Add files from a folder…** opens the folder of the event; what you drop there
-is picked up when you come back.
+Use **+** beside **My events** to enter a name, an optional date and an
+optional Spotify playlist. After the first apply, the name stays locked to
+the Rekordbox tag and smart playlist. Use the event menu to change the date
+or pin the event above the others.
 
-**Apply to Rekordbox** creates or updates the tag and the smart playlist of the
-event. Applying again only writes what changed. When several recordings could be
-the right one, pick the version; when a track leaves the Spotify playlist, keep
-it or remove it.
+Syncbox reopens the last event and track on this Mac. Searches and filters
+last until you quit. Use **⌘F** to search for a title, artist or set number
+such as **#38**. Tab moves to the list. Use the arrow keys to move, Return
+to open a track and Escape to close the panel. In a narrow window the arrow
+beside the event name opens the event list.
+
+Paste links to tracks, albums or playlists in the link field. Open a missing
+track to buy it on Beatport or Bandcamp, use a file you have or download it
+with the optional add-on. Check the version before buying. **Add files from
+a folder…** opens the event folder. Syncbox checks it when you return.
+
+Compare the requested length with the available recordings. Picking a version
+affects only this track in this event. **Mark as missing** lets you look for
+another file. Other requests shown in the panel are read-only.
+
+Review the listed tracks, versions and My Tag before you apply. A search or
+filter can hide tracks included in the batch. If the selection changes,
+refresh the list and review it again. Applying creates or updates the tag and
+smart playlist. Applying again only writes what changed. If a track leaves
+the Spotify playlist, you can keep or remove it.
 
 Deleting one or several events always shows what goes first. A downloaded track
 that also carries other tags is kept: its file moves to
 `<storage root>/rekordbox/Collection/`, with its cue points and its playlists.
 Files you already had do not move.
 
-### Performances
+### History
 
 Your sets, rebuilt from the Rekordbox history. **Gigs** shows those of 25 tracks
 or more and those you named; **All** shows everything. A set copied from a USB

@@ -38,13 +38,25 @@ export interface EventRow {
 /** Trying again would give the same answer: another edition has to be found. */
 const FINAL = /NonStreamable|is_not_full_track|isrc_not_resolved|missing_isrc|item_unavailable/
 
-export function workOf(track: EventTrack, lead: MissingEntry, download?: AcquisitionState): Work {
+export function workOf(track: EventTrack, lead?: MissingEntry, download?: AcquisitionState): Work {
   const group = groupOf(track.status)
   if (group !== 'find') return group === 'unchecked' || !group ? 'find' : group
   if (isDownloading(download)) return 'busy'
   const failed = download?.phase === 'failed' || track.status === 'acquisition_failed'
-  if (!lead.acquisition?.available || (failed && FINAL.test(download?.error ?? ''))) return 'find'
+  if (!lead?.acquisition?.available || (failed && FINAL.test(download?.error ?? ''))) return 'find'
   return failed ? 'failed' : 'get'
+}
+
+/** What a row is called: the version the user chose, else what was asked for.
+    An automatic match keeps the name of the request, before and after it is
+    applied; its file is named in the panel and in the review. */
+export function shownAs(track: EventTrack): Pick<EventTrack, 'title' | 'artist' | 'duration_ms'> {
+  const chosen = track.chosen_content_id ? track.matched_version : null
+  return {
+    title: chosen?.title || track.title,
+    artist: chosen?.artist || track.artist,
+    duration_ms: (chosen ?? track).duration_ms,
+  }
 }
 
 export const inSet = ({ work }: EventRow) => work !== 'left' && work !== 'ignored'
@@ -57,7 +69,10 @@ export function visibleRows(rows: EventRow[], filter: WorkFilter, query: string)
   return rows.filter(
     (row) =>
       (filter === 'all' ? inSet(row) : row.work === filter) &&
-      plain([row.n, row.track.title, row.track.artist].filter(Boolean).join(' ')).includes(words),
+      (!words ||
+        (row.n !== null && (words === String(row.n) || words === `#${row.n}`)) ||
+        plain([row.track.title, row.track.artist, row.track.matched_version?.title,
+          row.track.matched_version?.artist].join(' ')).includes(words)),
   )
 }
 

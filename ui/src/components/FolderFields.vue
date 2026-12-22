@@ -8,9 +8,11 @@ import { ApiError } from '../api/client'
 import { describeError } from '../lib/errors'
 import { hasShell, pickDirectory, pickFile } from '../shell'
 import { useSettingsStore } from '../stores/settings'
+import { useStatusStore } from '../stores/status'
 
 const { t } = useI18n()
 const settings = useSettingsStore()
+const status = useStatusStore()
 
 const DEFAULT_DATABASE = '~/Library/Pioneer/rekordbox/master.db'
 const fields = reactive({
@@ -27,6 +29,7 @@ async function save(name: Name) {
   try {
     await settings.update({ [name]: field.value.trim() })
     field.found = true
+    if (status.unavailablePaths.includes(name)) void status.refresh()
   } catch (cause) {
     // the engine refuses a place with nothing there: which one, and what to do
     field.error =

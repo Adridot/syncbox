@@ -8,6 +8,7 @@ import type { MissingEntry } from '../api/types'
 import { isDownloading } from '../lib/tracks'
 import { openExternal } from '../shell'
 import { downloadItem, downloadKey, useDownloadsStore } from '../stores/downloads'
+import { useStatusStore } from '../stores/status'
 import DeezerSearchModal from './DeezerSearchModal.vue'
 import MenuButton from './MenuButton.vue'
 import UseFileModal from './UseFileModal.vue'
@@ -20,6 +21,7 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
 const downloads = useDownloadsStore()
+const status = useStatusStore()
 
 const dialog = ref<'file' | 'deezer' | null>(null)
 const busy = computed(() =>
@@ -47,6 +49,7 @@ function onFileChosen() {
   <button
     v-if="entry.acquisition?.available && !busy"
     :class="accent ? 'btn-primary' : 'btn-secondary'"
+    :disabled="status.recoveryPending"
     @click="download()"
   >
     {{ t('find.download') }}
@@ -63,8 +66,10 @@ function onFileChosen() {
     </button>
   </MenuButton>
   <MenuButton :label="t('common.more')">
-    <button role="menuitem" @click="dialog = 'file'">{{ t('find.useFile') }}</button>
-    <button v-if="searchable" role="menuitem" :disabled="busy" @click="dialog = 'deezer'">
+    <button role="menuitem" :disabled="status.recoveryPending" @click="dialog = 'file'">
+      {{ t('find.useFile') }}
+    </button>
+    <button v-if="searchable" role="menuitem" :disabled="busy || status.recoveryPending" @click="dialog = 'deezer'">
       {{ t('find.searchDeezer') }}
     </button>
     <slot />

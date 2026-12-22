@@ -97,7 +97,11 @@ class EventNameTaken(ValueError):
 
 def event_day(value) -> str | None:
     """'YYYY-MM-DD', or None for an event without a day."""
-    return date.fromisoformat(value).isoformat() if value else None
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+        raise ValueError("held_on must be a calendar date in YYYY-MM-DD format")
+    return value
 
 
 def check_event_name(conn, name, event_id=None):

@@ -411,15 +411,27 @@ Two v1 additions live **in the Python sidecar**, without a new shell or service.
 Gate 1 delegated two questions. Both were answered in v1, then revised in
 2026-12 from six months of real use:
 
-- **§10.9 — UI/UX.** One window, four places and the settings: Events (the gigs
-  to prepare), Performances (the gigs played), Library (the followed playlists),
+- **§10.9 — UI/UX.** One window with Events (the gigs
+  to prepare), History (the gigs played), Library (the followed playlists),
   Collection (four checks), Settings (music services, folders, backups, general).
-  - *Work lives where it shows.* A track to find carries its own actions on its
-    own line; there is no separate Missing centre, no dashboard to go through.
-  - *Each place opens on what is left to do*, with its count: to find, to pick,
-    to apply. The application opens on Events, the most used place.
-  - *A colour has one meaning*: green writes to Rekordbox, orange waits for the
-    user, red deletes or failed. Nothing else is coloured.
+  - Events opens on the previous event and track when available. Pinned events
+    come first. Within each group, upcoming dates precede past and undated
+    events. A night lasts until local noon on the next day. Dates are optional.
+  - Event tracks keep insertion order across applications. A side panel
+    holds the actions for one track. Searches and filters survive event
+    switches within the session. The last event and track are local to the Mac.
+  - Mint highlights the next action. Amber marks decisions, blue marks
+    downloads and red marks failures or removal. Each state also has a label.
+  - The manual version shortlist keeps the linked recording and local files
+    with the same normalized title and artist in view, even for long edits.
+    This display ranking has no effect on automatic matching.
+  - The event review covers every matched or ready row, including those
+    hidden by search or filters. The UI sends the event name, tag, creation
+    time and the ordered row IDs, states, content IDs and staging paths in
+    `review`. Both apply routes compare that snapshot under the write lock.
+    A mismatch returns `stale_snapshot` before applying. Existing callers
+    without a review keep the original contract. The file checks at apply
+    time still run and the UI reports the actual count and any exclusions.
   - *A refusal says why and what to do.* Everything can be prepared while
     Rekordbox runs; the button that writes says that it waits for it to close.
   - *One first page* asks for the two folders and, optionally, for Spotify. It

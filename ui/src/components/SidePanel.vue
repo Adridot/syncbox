@@ -42,6 +42,7 @@ function onEscape(event: KeyboardEvent) {
   min-height: 0;
   border-left: 1px solid var(--line);
   background: var(--bg-raised);
+  overflow-wrap: anywhere;
 }
 .side-panel:focus-visible {
   outline-offset: -2px;
@@ -50,8 +51,9 @@ header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px 8px 18px;
+  padding: 12px 10px 12px 18px;
   border-bottom: 1px solid var(--line);
+  font-size: var(--size-large);
   font-weight: 600;
 }
 .content {
@@ -60,8 +62,12 @@ header {
   flex-direction: column;
   gap: 14px;
   min-height: 0;
-  padding: 14px 18px 18px;
+  padding: 16px 18px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.content > :slotted(*) {
+  flex: none;
 }
 footer {
   display: flex;

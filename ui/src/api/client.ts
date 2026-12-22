@@ -11,6 +11,8 @@ export type ApiErrorCode =
   | 'mutation_blocked'
   | 'stale_snapshot'
   | 'conflict'
+  | 'event_name_taken'
+  | 'link_recovery_required'
   | 'missing_tags'
   | 'consent_required'
   | 'spotify_not_connected'

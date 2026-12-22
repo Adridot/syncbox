@@ -766,47 +766,52 @@ def _get_event(deps: Deps, event_id: int) -> dict:
     return event
 
 
-def _event_track(track: dict, names: dict | None = None) -> dict:
+def _show_version(track: dict) -> bool:
+    # Keep a manual choice visible after applying it. A completed event with
+    # no manual choices still opens without reading the whole collection.
+    return track["status"] == "matched" or (
+        track["status"] == "applied" and bool(track.get("chosen_content_id"))
+    )
+
+
+def _event_track(track: dict, matches: dict) -> dict:
     """Event track payload + the adoption fields. ``adopted`` READS the 0010
     origin column (event-playlist-refresh) instead of the old inference "no
     Spotify id + a staged file", which was wrong for a hand-typed track that
     later claimed a file. 'matched' on top of adopted still means the dropped
     file duplicates a collection entry the user already owns, which is what
-    the workspace tells them; ``names`` is the _duplicate_names map that puts
-    a TITLE and an ARTIST on that notice."""
+    the workspace tells them. Keep the requested metadata separate from the
+    version actually linked to the track."""
     adopted = track.get("origin") == "adopted"
-    duplicates = adopted and track.get("status") == "matched"
-    entry = (names or {}).get(str(track.get("content_id"))) if duplicates else None
+    duplicates = adopted and track["status"] == "matched"
+    entry = matches.get(str(track.get("content_id"))) if _show_version(track) else None
     return {
         **track,
         "adopted": adopted,
         "duplicates_collection": duplicates,
-        "duplicate_title": entry.get("title") if entry else None,
-        "duplicate_artist": entry.get("artist") if entry else None,
+        "duplicate_title": entry.get("title") if duplicates and entry else None,
+        "duplicate_artist": entry.get("artist") if duplicates and entry else None,
+        "matched_version": (
+            {key: entry.get(key) for key in ("title", "artist", "duration_ms")}
+            if entry else None
+        ),
     }
 
 
-def _duplicate_names(deps, tracks: list[dict]) -> dict:
-    """content_id -> collection row, for the tracks reported as duplicating a
-    collection entry ('Naming the duplicated entry', 5.7): the user is told
-    WHICH track they already own. ONE pass over the snapshot for the whole
-    event, never a lookup per track.
-
-    Best-effort BY DESIGN, exactly like _try_match_event: these two fields are
-    cosmetic, so a snapshot that cannot be read (Rekordbox not configured yet,
-    StaleSnapshotError, anything) leaves them null - reading an event must
-    never start failing on their account."""
+def _matched_entries(deps, tracks: list[dict]) -> dict:
+    """Resolve version labels and duplicate notices in one optional snapshot
+    pass per event. An ambiguous row's best guess is not a match."""
     wanted = {
         str(track["content_id"])
         for track in tracks
-        if track.get("content_id") and _event_track(track)["duplicates_collection"]
+        if track.get("content_id") and _show_version(track)
     }
     if not wanted:
         return {}
     try:
         rows = deps.cache().get(deps.storage_root)
     except Exception as exc:  # noqa: BLE001 - optional display metadata cannot block the event
-        log.warning("Duplicate names unavailable (%s)", type(exc).__name__)
+        log.warning("Matched versions unavailable (%s)", type(exc).__name__)
         return {}
     return {
         str(row["content_id"]): row
@@ -816,9 +821,9 @@ def _duplicate_names(deps, tracks: list[dict]) -> dict:
 
 
 def _event_tracks(deps, tracks: list[dict]) -> list[dict]:
-    names = _duplicate_names(deps, tracks)
+    matches = _matched_entries(deps, tracks)
     _decorate_acquisition(deps, tracks)
-    return [_event_track(track, names) for track in tracks]
+    return [_event_track(track, matches) for track in tracks]
 
 
 def _track_resolver(client):
@@ -1130,9 +1135,8 @@ def status_get(deps, request, body):
 _CANDIDATE_LIMIT = 10  # ReMatchModal shows a shortlist, not the collection
 
 
-def _collection_candidates(deps, track: dict) -> list[dict]:
-    """The matcher's scored top-N for ONE track: the user picks from a list
-    instead of re-running the matcher blind."""
+def _collection_candidates(deps, track: dict, *, event: bool = False) -> list[dict]:
+    """Shortlist local files for a manual choice. The library uses score order."""
     scored = matching.score_candidates(
         {
             "title": track["title"],
@@ -1142,6 +1146,28 @@ def _collection_candidates(deps, track: dict) -> list[dict]:
         },
         deps.cache().get(deps.storage_root),
     )
+    if event:
+        # A long edit can score zero due to its duration. Keep the linked file
+        # and namesakes in the shortlist without changing automatic matching
+        # or the score order within each group.
+        title = matching.normalize(track["title"])
+        artist = matching.normalize(track["artist"])
+        current = track["content_id"] if track["status"] == "matched" else None
+
+        def same_title_artist(row):
+            return bool(
+                title and artist
+                and matching.normalize(row["title"]) == title
+                and matching.normalize(row["artist"]) == artist
+            )
+
+        def priority(item):
+            _, row = item
+            if current is not None and str(row["content_id"]) == str(current):
+                return 0
+            return 1 if same_title_artist(row) else 2
+
+        scored.sort(key=priority)
     return [
         {
             "content_id": row["content_id"],
@@ -1150,6 +1176,7 @@ def _collection_candidates(deps, track: dict) -> list[dict]:
             "duration_ms": row["duration_ms"],
             "bit_rate": row["bit_rate"],
             "confidence": confidence,
+            **({"same_title_artist": same_title_artist(row)} if event else {}),
         }
         for confidence, row in scored[:_CANDIDATE_LIMIT]
     ]
@@ -1381,7 +1408,7 @@ def events_add_track(deps, request, body):
         matched = _try_match_event(deps, event)
         if matched is not None:
             track = next((t for t in matched if t["id"] == track["id"]), track)
-        return 201, _event_track(track)
+        return 201, _event_track(track, _matched_entries(deps, [track]))
 
 
 def events_link_import_start(deps, request, body):
@@ -1473,11 +1500,49 @@ def events_track_remove(deps, request, body):
     return {"removed": track_id}
 
 
+def _other_requests(conn, track):
+    """Read-only context for a version choice, never a matching rule.
+
+    Compare provider IDs first. Two manual requests without IDs can share
+    the same written title, artist and duration without proving file identity.
+    """
+    if track["source_provider"] and track["source_item_id"]:
+        predicate = "t.source_provider = ? AND t.source_item_id = ?"
+        values = (track["source_provider"], track["source_item_id"])
+    elif track["spotify_track_id"]:
+        predicate = "t.spotify_track_id = ?"
+        values = (track["spotify_track_id"],)
+    elif track["title"] and track["artist"] and track["duration_ms"]:
+        predicate = (
+            "t.source_item_id IS NULL AND t.spotify_track_id IS NULL "
+            "AND t.title = ? AND t.artist = ? AND t.duration_ms = ?"
+        )
+        values = (track["title"], track["artist"], track["duration_ms"])
+    else:
+        return []
+    return [
+        dict(row)
+        for row in conn.execute(
+            "SELECT e.name, (SELECT count(*) FROM event_tracks p "
+            "WHERE p.event_id = t.event_id AND p.id <= t.id "
+            "AND p.status NOT IN ('removed', 'ignored', 'removed_upstream')) AS position "
+            "FROM event_tracks t JOIN events e ON e.id = t.event_id "
+            "WHERE t.event_id != ? AND t.status NOT IN ('removed', 'ignored', 'removed_upstream') "
+            f"AND {predicate} ORDER BY e.id, t.id",
+            (track["event_id"], *values),
+        )
+    ]
+
+
 def events_track_candidates(deps, request, body):
     event = _get_event(deps, request.path_params["event_id"])
     track = _get_event_track(deps, event, request.path_params["track_id"])
     _require_rekordbox(deps)
-    return {"track_id": track["id"], "candidates": _collection_candidates(deps, track)}
+    return {
+        "track_id": track["id"],
+        "candidates": _collection_candidates(deps, track, event=True),
+        "other_requests": _other_requests(deps.conn, track),
+    }
 
 
 def events_track_match(deps, request, body):
@@ -1628,8 +1693,24 @@ def events_claim(deps, request, body):
     return {"claimed": _event_tracks(deps, claimed)}
 
 
-def _events_apply(deps, request, *, only_delta: bool):
+def _events_apply(deps, request, body, *, only_delta: bool):
     event = _get_event(deps, request.path_params["event_id"])
+    if "review" in body:
+        # The route holds deps.lock through apply_event. Check the full delta,
+        # including a changed recording or staged file at the same track ID.
+        current = {key: event[key] for key in ("name", "default_tag", "created_at")}
+        current["tracks"] = [
+            dict(row)
+            for row in deps.conn.execute(
+                "SELECT id, status, content_id, staging_file_path FROM event_tracks "
+                "WHERE event_id = ? AND status IN ('matched', 'ready') ORDER BY id",
+                (event["id"],),
+            )
+        ]
+        review = body["review"]
+        # Python considers True equal to 1, but a boolean is not a track ID.
+        if review != current or any(type(t["id"]) is not int for t in review["tracks"]):
+            raise StaleSnapshotError("the event or its tracks changed since review")
     _require_rekordbox(deps)
     with _Progress(deps.bus, "events.reapply" if only_delta else "events.apply") as progress:
         progress.publish(0, 1)
@@ -1650,12 +1731,12 @@ def _events_apply(deps, request, *, only_delta: bool):
 
 
 def events_apply(deps, request, body):
-    return _events_apply(deps, request, only_delta=False)
+    return _events_apply(deps, request, body, only_delta=False)
 
 
 def events_reapply(deps, request, body):
     # 11.2: the same 5.7 apply pipeline restricted to the delta.
-    return _events_apply(deps, request, only_delta=True)
+    return _events_apply(deps, request, body, only_delta=True)
 
 
 def events_tracks_remove(deps, request, body):

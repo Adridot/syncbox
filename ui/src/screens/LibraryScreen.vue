@@ -268,7 +268,7 @@ function onTagged() {
             :aria-current="(source?.id ?? null) === openId"
             @click="openId = source?.id ?? null"
           >
-            <span class="name cut">{{ source ? source.name : t('library.all') }}</span>
+            <span class="name cut" :title="source?.name">{{ source ? source.name : t('library.all') }}</span>
             <span v-if="work(source?.id ?? null)" class="state cue">{{ work(source?.id ?? null) }}</span>
             <span v-else class="state">{{ sizeOf(countsOf(source?.id ?? null)) }}</span>
           </button>
@@ -447,8 +447,10 @@ function onTagged() {
 .row {
   grid-template-columns: 16px minmax(0, 5fr) minmax(0, 3fr) minmax(0, 2fr) minmax(32px, auto);
 }
-.with-count .name {
-  font-weight: 400;
+.split-item.with-count:has(.cue) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
 }
 .row-note {
   grid-column: 2 / -1;

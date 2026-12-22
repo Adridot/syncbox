@@ -979,6 +979,69 @@ def test_event_apply_and_reapply_wire_only_delta(tmp_path, monkeypatch):
     assert calls[0]["event_id"] == event["id"]
 
 
+@pytest.mark.parametrize("operation", ["apply", "reapply"])
+def test_event_apply_requires_the_exact_reviewed_delta(tmp_path, monkeypatch, operation):
+    env = make_env(tmp_path, rows=[rb_row(7), rb_row(8)])
+    event = env.client.post("/api/events", json={"name": "Gig"}).json()
+    path = f"/api/events/{event['id']}"
+    first = env.client.post(f"{path}/tracks", json={"title": "Mirage"}).json()
+    second = env.client.post(f"{path}/tracks", json={"title": "Ondes"}).json()
+    api.events_service.choose_match(env.conn, first, "7")
+    review = {key: event[key] for key in ("name", "default_tag", "created_at")}
+    review["tracks"] = [
+        {
+            "id": first["id"],
+            "status": "matched",
+            "content_id": "7",
+            "staging_file_path": None,
+        },
+    ]
+    calls = []
+
+    def apply(*args, **kwargs):
+        calls.append(kwargs["only_delta"])
+        return {"noop": False, "applied": 2}
+
+    def assert_stale(snapshot):
+        response = env.client.post(f"{path}/{operation}", json={"review": snapshot})
+        assert response.status_code == 409
+        assert response.json()["error"] == "stale_snapshot"
+        assert calls == []
+
+    monkeypatch.setattr(api.events_service, "apply_event", apply)
+    assert_stale(None)
+    for key in ("name", "default_tag", "created_at"):
+        assert_stale({**review, key: "changed"})
+    assert_stale({**review, "tracks": [{**review["tracks"][0], "id": True}]})
+
+    # A different version can replace the match without changing the count.
+    api.events_service.choose_match(env.conn, first, "8")
+    assert_stale(review)
+    review["tracks"][0]["content_id"] = "8"
+
+    # A download finishes while the confirmation is still on screen.
+    staged = drop_file(event, "Ondes.mp3")
+    env.conn.execute(
+        "UPDATE event_tracks SET status = 'ready', staging_file_path = ? WHERE id = ?",
+        (str(staged), second["id"]),
+    )
+    assert_stale(review)
+    review["tracks"].append(
+        {
+            "id": second["id"],
+            "status": "ready",
+            "content_id": None,
+            "staging_file_path": "previous.mp3",
+        }
+    )
+    assert_stale(review)
+    review["tracks"][1]["staging_file_path"] = str(staged)
+    assert_stale({**review, "tracks": review["tracks"][::-1]})
+    response = env.client.post(f"{path}/{operation}", json={"review": review})
+    assert response.status_code == 200
+    assert calls == [operation == "reapply"]
+
+
 def test_event_delete_preview_default_and_consent_428(tmp_path, monkeypatch):
     env = make_env(tmp_path)
     event = env.client.post("/api/events", json={"name": "Gig"}).json()

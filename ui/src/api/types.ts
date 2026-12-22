@@ -121,6 +121,10 @@ export interface EventTrack {
       notice falls back to its generic wording. */
   duplicate_title: string | null
   duplicate_artist: string | null
+  /** Set once the user picked the version; an automatic match leaves it empty. */
+  chosen_content_id?: string | null
+  /** The linked collection entry can differ from the original request. */
+  matched_version?: Pick<MatchCandidate, 'title' | 'artist' | 'duration_ms'> | null
 }
 
 export interface LinkImportEntry {
@@ -240,6 +244,7 @@ export interface EventRemovalIssue {
 
 export interface MatchCandidate {
   content_id: string
+  same_title_artist?: boolean
   title: string | null
   artist: string | null
   duration_ms: number | null

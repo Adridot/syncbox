@@ -71,10 +71,10 @@ export const usePlaceStore = defineStore('place', {
       if (this.last === id) this.last = null
       this.save()
     },
-    stay(eventId: number, track: EventTrack) {
+    stay(eventId: number, track: EventTrack | null) {
       const event = this.events[eventId]
       if (!event) return
-      event.track = { id: track.id, source: sourceOf(track), title: track.title }
+      event.track = track && { id: track.id, source: sourceOf(track), title: track.title }
       this.save()
     },
     /** The track the user was on, or the title of the one that is gone. */
@@ -84,6 +84,7 @@ export const usePlaceStore = defineStore('place', {
       const same = tracks.find(
         (track) =>
           track.id === was.id &&
+          track.status !== 'removed' &&
           (was.source ? sourceOf(track) === was.source : track.title === was.title),
       )
       return same ? { id: same.id, gone: '' } : { id: null, gone: was.title || '…' }

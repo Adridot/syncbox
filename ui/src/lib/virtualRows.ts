@@ -9,7 +9,8 @@ import {
   observeElementRect,
   useVirtualizer,
 } from '@tanstack/vue-virtual'
-import { type ComponentPublicInstance, type Ref, computed, onActivated, onDeactivated } from 'vue'
+import { type ComponentPublicInstance, type Ref, computed, inject, onActivated, onDeactivated } from 'vue'
+import { matchedRouteKey, onBeforeRouteLeave } from 'vue-router'
 
 /** The height of a one-line row, `--row` in tokens.css. */
 export const ROW_HEIGHT = 44
@@ -23,30 +24,40 @@ export function useVirtualRows<T extends { id: number | string }>(
 ) {
   const scrollElement = () => bodyEl.value?.closest<HTMLElement>('.table-body') ?? null
 
-  // Leaving a kept-alive screen resets its scroll to 0 before onDeactivated
-  // could read it. The virtualizer still holds the last offset it saw: coming
-  // back lands where the user left.
+  // Capture before KeepAlive detaches the element. A keyboard jump followed
+  // immediately by a tab switch can precede the virtualizer's scroll event.
   let savedScrollTop = 0
-  onDeactivated(() => {
-    savedScrollTop = virtualizer.value.scrollOffset ?? 0
-  })
+  if (inject(matchedRouteKey, null)) {
+    onBeforeRouteLeave(() => {
+      savedScrollTop = scrollElement()?.scrollTop ?? 0
+    })
+  } else {
+    onDeactivated(() => {
+      savedScrollTop = virtualizer.value.scrollOffset ?? 0
+    })
+  }
   onActivated(() => {
     const el = scrollElement()
     if (el && savedScrollTop) el.scrollTop = savedScrollTop
   })
 
+  // TanStack memoizes the window by extractor identity. A keyboard jump
+  // must invalidate it even if the viewport has not scrolled yet.
+  const extract = computed(() => {
+    const row = kept()
+    return (range: Range) => {
+      const shown = defaultRangeExtractor(range)
+      if (row < 0 || row >= range.count || shown.includes(row)) return shown
+      return row < shown[0] ? [row, ...shown] : [...shown, row]
+    }
+  })
   const virtualizer = useVirtualizer(
     computed(() => ({
       count: rows().length,
       getScrollElement: scrollElement,
       estimateSize: () => ROW_HEIGHT,
       overscan: 10,
-      rangeExtractor: (range: Range) => {
-        const shown = defaultRangeExtractor(range)
-        const row = kept()
-        if (row < 0 || row >= range.count || shown.includes(row)) return shown
-        return row < shown[0] ? [row, ...shown] : [...shown, row]
-      },
+      rangeExtractor: extract.value,
       // stable ids: the measurement cache and row vnodes survive silent
       // refreshes, so identical data produces zero DOM mutation
       getItemKey: (index: number) => rows()[index]?.id ?? index,
@@ -78,7 +89,7 @@ export function useVirtualRows<T extends { id: number | string }>(
   /** Where the user is in the list: a row and how far it is from the top. An
       offset in pixels alone would be wrong once the list is filtered. */
   function place(): { id: T['id']; delta: number } | null {
-    const top = virtualizer.value.scrollOffset ?? 0
+    const top = scrollElement()?.scrollTop ?? virtualizer.value.scrollOffset ?? 0
     const first = virtualizer.value.getVirtualItemForOffset(top)
     const row = first && rows()[first.index]
     return row ? { id: row.id, delta: top - first.start } : null
@@ -89,7 +100,8 @@ export function useVirtualRows<T extends { id: number | string }>(
     const index = rows().findIndex((row) => row.id === id)
     if (!el || index < 0) return false
     const at = virtualizer.value.measurementsCache[index]?.start ?? index * ROW_HEIGHT
-    el.scrollTop = delta === undefined ? at - (el.clientHeight - ROW_HEIGHT) / 2 : at + delta
+    const viewport = el.clientHeight - (bodyEl.value?.offsetTop ?? 0)
+    el.scrollTop = delta === undefined ? at - (viewport - ROW_HEIGHT) / 2 : at + delta
     return true
   }
 

@@ -17,9 +17,11 @@ import { describeError } from '../lib/errors'
 import { orderEvents } from '../lib/eventList'
 import { useRefreshOnReturn } from '../lib/refresh'
 import { usePlaceStore } from '../stores/place'
+import { useStatusStore } from '../stores/status'
 
 const { t } = useI18n()
 const place = usePlaceStore()
+const status = useStatusStore()
 
 const events = ref<EventSummary[] | null>(null)
 const selectedId = ref<number | null>(null)
@@ -31,11 +33,18 @@ const editing = ref<EventSummary | 'new' | null>(null)
 const picked = ref<number[] | null>(null)
 const deleting = ref<EventSummary[] | null>(null)
 
+let latest = 0
 async function load() {
+  const request = ++latest
   try {
     const list = orderEvents((await api.get<{ events: EventSummary[] }>('/api/events')).events)
-    // no selection yet, or the event on screen is gone
-    if (!list.some((event) => event.id === selectedId.value)) {
+    if (request !== latest) return
+    // A restore can reuse a numeric ID. Never retarget an open panel or
+    // retain a tick for a different event.
+    const sameEvent = (old: EventSummary) =>
+      list.some((event) => event.id === old.id && event.created_at === old.created_at)
+    if (picked.value) picked.value = pickedEvents.value.filter(sameEvent).map((event) => event.id)
+    if (!selected.value || !sameEvent(selected.value)) {
       const { id, gone } = place.reopen(list)
       if (gone) notice.value = { tone: 'info', text: t('events.gone', { name: gone }) }
       // told once; the choice is the user's from here
@@ -46,7 +55,7 @@ async function load() {
     if (selected.value) place.visit(selected.value, list)
     loadError.value = ''
   } catch (cause) {
-    loadError.value = describeError(cause)
+    if (request === latest) loadError.value = describeError(cause)
   }
 }
 useRefreshOnReturn(load)
@@ -92,7 +101,7 @@ const pickedEvents = computed(
         <button v-if="picked" class="btn-quiet" @click="picked = null">
           {{ t('common.done') }}
         </button>
-        <template v-else>
+        <template v-else-if="!status.recoveryPending">
           <MenuButton v-if="events && events.length > 1" :label="t('common.more')">
             <button role="menuitem" @click="picked = []">{{ t('events.pickToDelete') }}</button>
           </MenuButton>
@@ -116,7 +125,7 @@ const pickedEvents = computed(
       <div v-if="picked" class="split-foot">
         <button
           class="btn-danger"
-          :disabled="!pickedEvents.length"
+          :disabled="!pickedEvents.length || status.recoveryPending"
           @click="deleting = pickedEvents"
         >
           {{ t('events.deletePicked', pickedEvents.length) }}
@@ -146,7 +155,9 @@ const pickedEvents = computed(
       <div v-else class="empty">
         <h2>{{ t('events.noneTitle') }}</h2>
         <p>{{ t('events.noneBody') }}</p>
-        <button class="btn-primary" @click="editing = 'new'">{{ t('newEvent.title') }}</button>
+        <button class="btn-primary" :disabled="status.recoveryPending" @click="editing = 'new'">
+          {{ t('newEvent.title') }}
+        </button>
       </div>
     </div>
 

@@ -4,6 +4,7 @@ import { show } from '../../__tests__/engine'
 import { useDownloadsStore } from '../../stores/downloads'
 import { useJobsStore } from '../../stores/jobs'
 import { useStatusStore } from '../../stores/status'
+import MenuButton from '../MenuButton.vue'
 import ModalShell from '../ModalShell.vue'
 import TitleBar from '../TitleBar.vue'
 
@@ -11,6 +12,26 @@ afterEach(() => vi.unstubAllGlobals())
 
 const key = (name: string, shiftKey = false) =>
   document.dispatchEvent(new KeyboardEvent('keydown', { key: name, shiftKey, cancelable: true }))
+
+test('a sidebar menu stays inside the window and can realign on the next opening', async () => {
+  const wrapper = await show(MenuButton, { label: 'More' })
+  const trigger = wrapper.get('button').element
+  const menu = wrapper.get<HTMLElement>('[role="menu"]').element
+  function open(right: number) {
+    trigger.getBoundingClientRect = () => new DOMRect(right - 28, 52, 28, 28)
+    menu.getBoundingClientRect = () => new DOMRect(right - 230, 84, 230, 42)
+    for (const type of ['beforetoggle', 'toggle'])
+      menu.dispatchEvent(Object.assign(new Event(type), { newState: 'open' }))
+  }
+  open(150)
+  expect(menu.style.left).toBe('8px')
+  expect(menu.style.right).toBe('auto')
+  open(500)
+  expect(menu.style.left).toBe('auto')
+  expect(menu.style.right).toBe(`${window.innerWidth - 500}px`)
+  expect(menu.style.top).toBe('84px')
+  wrapper.unmount()
+})
 
 test('a dialog closes on Escape and outside, never from the inside', async () => {
   const wrapper = await show(ModalShell, { title: 'Title' })

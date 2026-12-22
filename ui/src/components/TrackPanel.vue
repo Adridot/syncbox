@@ -8,9 +8,11 @@ import type { AcquisitionState } from '../lib/acquisition'
 import type { EventRow } from '../lib/eventWork'
 import { formatDuration, stateLabel } from '../lib/tracks'
 import { openExternal } from '../shell'
+import { useStatusStore } from '../stores/status'
 import FindActions from './FindActions.vue'
 import SidePanel from './SidePanel.vue'
 import TrackStatus from './TrackStatus.vue'
+import TrackSleeve from './TrackSleeve.vue'
 
 defineProps<{
   row: EventRow
@@ -32,13 +34,17 @@ const emit = defineEmits<{
   remove: []
 }>()
 const { t } = useI18n()
+const status = useStatusStore()
 </script>
 
 <template>
   <SidePanel :title="t('trackPanel.title')" @close="emit('close')">
-    <div>
-      <h2>{{ row.track.title || t('track.untitled') }}</h2>
-      <p class="dim">{{ row.track.artist }}</p>
+    <div class="identity">
+      <TrackSleeve :title="row.track.title" :artist="row.track.artist" />
+      <div>
+        <h2>{{ row.track.title || t('track.untitled') }}</h2>
+        <p class="dim">{{ row.track.artist }}</p>
+      </div>
     </div>
     <dl>
       <template v-if="row.n">
@@ -53,6 +59,14 @@ const { t } = useI18n()
       <template v-if="row.work === 'ready'">
         <dt>{{ t('trackPanel.file') }}</dt>
         <dd>{{ stateLabel(row.track.status, download) }}</dd>
+      </template>
+      <template v-if="row.track.matched_version">
+        <dt>{{ t('version.associated') }}</dt>
+        <dd>
+          {{ row.track.matched_version.title || t('track.untitled') }}
+          <div class="dim">{{ row.track.matched_version.artist }}
+            {{ formatDuration(row.track.matched_version.duration_ms) }}</div>
+        </dd>
       </template>
       <dt>{{ t('trackPanel.state') }}</dt>
       <dd>
@@ -73,7 +87,7 @@ const { t } = useI18n()
     <button v-if="row.track.status === 'matched'" class="btn-secondary" @click="emit('version')">
       {{ t('events.otherVersion') }}
     </button>
-    <div class="rest">
+    <div v-if="row.work !== 'ignored'" class="rest">
       <button
         v-if="row.track.source_url"
         class="link"
@@ -81,22 +95,38 @@ const { t } = useI18n()
       >
         {{ t('events.openSource') }}
       </button>
-      <button class="link stop" @click="emit('remove')">{{ t('events.remove') }}</button>
+      <button class="link stop" :disabled="status.recoveryPending" @click="emit('remove')">
+        {{ t('events.remove') }}
+      </button>
     </div>
-    <template v-if="['ready', 'left', 'ignored'].includes(row.work)" #foot>
+    <template v-if="(row.work === 'ready' && ready) || ['left', 'ignored'].includes(row.work)" #foot>
       <template v-if="row.work === 'ready'">
         <button class="btn-primary" @click="emit('review')">{{ t('next.ready', ready) }}</button>
         <span v-if="hidden" class="cue">{{ t('next.hidden', hidden) }}</span>
       </template>
-      <button v-else-if="row.work === 'left'" class="btn-primary" @click="emit('keep')">
+      <button v-else-if="row.work === 'left'" class="btn-primary" :disabled="status.recoveryPending" @click="emit('keep')">
         {{ t('events.keep') }}
       </button>
-      <button v-else class="btn-primary" @click="emit('restore')">{{ t('events.restore') }}</button>
+      <button v-else class="btn-primary" :disabled="status.recoveryPending" @click="emit('restore')">
+        {{ t('events.restore') }}
+      </button>
     </template>
   </SidePanel>
 </template>
 
 <style scoped>
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.identity .sleeve {
+  width: 40px;
+  height: 40px;
+}
+.identity h2 {
+  font-size: 18px;
+}
 dl {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

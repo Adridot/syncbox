@@ -19,6 +19,7 @@ function state(event: EventSummary): string {
   const waiting = counts.find + counts.choose + counts.unchecked + counts.ready
   if (waiting) return t('events.pending', waiting)
   if (counts.left) return t('events.leftPlaylist', counts.left)
+  if (!sizeOf(counts) && counts.ignored) return t('work.count.ignored', counts.ignored)
   return t(sizeOf(counts) ? 'events.allApplied' : 'events.noTracks')
 }
 </script>
@@ -66,7 +67,7 @@ ul {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 52px;
+  min-height: 56px;
   margin-bottom: 2px;
   padding: 7px 8px;
 }
@@ -105,6 +106,10 @@ ul {
   display: flex;
   align-items: center;
   gap: 5px;
+  font-weight: 600;
+}
+.item .state {
+  margin-top: 2px;
 }
 .name .icon {
   flex: none;

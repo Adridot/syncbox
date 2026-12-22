@@ -5,7 +5,7 @@ import { event, eventTrack } from '../../__tests__/engine'
 import type { MissingEntry } from '../../api/types'
 import type { AcquisitionState } from '../acquisition'
 import { orderEvents } from '../eventList'
-import { type EventRow, type Work, nextAction, visibleRows, workOf } from '../eventWork'
+import { type EventRow, type Work, nextAction, shownAs, visibleRows, workOf } from '../eventWork'
 
 const lead = (available: boolean) => ({ acquisition: { provider: 'deezer', available } }) as MissingEntry
 const work = (status: string, available = false, download?: AcquisitionState) =>
@@ -50,6 +50,8 @@ test('the demo night: Mirage is found by its title, its artist or its number', (
   const found = (query: string) => visibleRows(set, 'all', query).map((row) => row.n)
   expect(found('mirage')).toEqual([38])
   expect(found('38')).toEqual([38])
+  expect(found('#38')).toEqual([38])
+  expect(found('#3')).toEqual([3])
   expect(found('NÓRA')).toContain(38)
   expect(visibleRows(set, 'choose', '').map((row) => row.n)).toEqual([38])
 })
@@ -65,4 +67,16 @@ test('events: pinned, then the nearest gig, then the past ones, then those witho
   // still that night at 4 in the morning; the next one leads after noon
   expect(ids('2026-12-24T04:00:00')).toEqual([8, 7, 4, 3, 5, 2, 6, 1])
   expect(ids('2026-12-24T13:00:00')).toEqual([8, 7, 3, 4, 5, 2, 6, 1])
+})
+
+test('sending an event renames no row: only a version picked by the user shows its own name', () => {
+  const file = { title: 'Mirage (Radio Edit)', artist: 'Nora Venn', duration_ms: 268_000 }
+  const asked = { title: 'Mirage', artist: 'N. Venn', duration_ms: 267_000 }
+  // the engine names the file of an automatic match until it is applied
+  expect(shownAs(eventTrack({ ...asked, status: 'matched', matched_version: file }))).toEqual(asked)
+  expect(shownAs(eventTrack({ ...asked, status: 'applied', matched_version: null }))).toEqual(asked)
+  for (const status of ['matched', 'applied'])
+    expect(shownAs(eventTrack({ ...asked, status, chosen_content_id: '7', matched_version: file }))).toEqual(file)
+  // the collection could not be read
+  expect(shownAs(eventTrack({ ...asked, chosen_content_id: '7', matched_version: null }))).toEqual(asked)
 })

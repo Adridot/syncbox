@@ -26,6 +26,7 @@ import {
   type WorkFilter,
   inSet,
   nextAction,
+  shownAs,
   visibleRows,
   workOf,
 } from '../lib/eventWork'
@@ -48,6 +49,7 @@ import RemoveTracksModal from './RemoveTracksModal.vue'
 import SidePanel from './SidePanel.vue'
 import SpotifyAttributionLink from './SpotifyAttributionLink.vue'
 import TrackPanel from './TrackPanel.vue'
+import TrackSleeve from './TrackSleeve.vue'
 import TrackStatus from './TrackStatus.vue'
 import VersionPanel from './VersionPanel.vue'
 
@@ -63,7 +65,7 @@ const id = props.event.id
 const root = `/api/events/${id}`
 const tracks = ref<EventTrack[] | null>(null)
 /** false until what can be downloaded is known: no button before that */
-const sorted = ref(false)
+const loaded = ref(false)
 const loadError = ref('')
 const notice = ref<Notice | null>(null)
 const applying = ref(false)
@@ -72,15 +74,26 @@ const removing = ref<number[] | null>(null)
 const say = (text: string) => (notice.value = { tone: 'success', text })
 const complain = (cause: unknown) => (notice.value = { tone: 'error', text: describeError(cause) })
 
+let settled = false
 async function load() {
   try {
-    const first = !tracks.value
     tracks.value = (await api.get<{ tracks: EventTrack[] }>(root)).tracks
     loadError.value = ''
-    if (first) await settle()
+    // The leads can take seconds: the list must not move under the user once
+    // they are there. Only a filter that sorts by them has to wait.
+    if (!settled && !BY_LEADS.includes(filter.value)) {
+      settled = true
+      await settle()
+    }
     if (counts.value.find) await loadLeads()
-    sorted.value = true
+    loaded.value = true
+    if (!settled) {
+      settled = true
+      await settle()
+    }
   } catch (cause) {
+    // the error replaces the list, which starts again from its top
+    if (!loaded.value) settled = false
     loadError.value = describeError(cause)
   }
 }
@@ -100,7 +113,7 @@ async function act(request: () => Promise<unknown>) {
 /** Matching needs no button. It reads the collection with Rekordbox closed, so
     it runs when the event opens and again when Rekordbox quits. */
 async function rematch() {
-  if (status.rbOpen || !(counts.value.find || counts.value.choose)) return
+  if (status.rbOpen || status.recoveryPending || !(counts.value.find || counts.value.choose)) return
   try {
     const before = JSON.stringify(counts.value)
     tracks.value = (await api.post<{ tracks: EventTrack[] }>(`${root}/match`)).tracks
@@ -130,7 +143,8 @@ const stateOf = (track: EventTrack) => downloads.states[downloadKey('event', tra
 const rows = computed<EventRow[]>(() => {
   let n = 0
   return eventTracks(tracks.value ?? []).map((track) => {
-    const work = workOf(track, leadFor(track), stateOf(track))
+    const lead = groupOf(track.status) === 'find' ? leadFor(track) : undefined
+    const work = workOf(track, lead, lead && stateOf(track))
     const row: EventRow = { id: track.id, track, work, n: null }
     if (inSet(row)) row.n = ++n
     return row
@@ -147,13 +161,15 @@ const numberOf = (work: Work) => tally.value[work] ?? 0
 const view = place.views[id]
 const filter = ref<WorkFilter>(view?.filter ?? 'all')
 const query = ref(view?.query ?? '')
+const BY_LEADS: WorkFilter[] = ['failed', 'busy', 'get', 'find']
 const visible = computed(() => visibleRows(rows.value, filter.value, query.value))
 function showAll() {
   filter.value = 'all'
   query.value = ''
 }
 // the last track of a group was dealt with: back to the whole set
-watch(rows, () => {
+watch([rows, loaded], () => {
+  if (!loaded.value) return
   if (filter.value !== 'all' && !numberOf(filter.value)) filter.value = 'all'
 })
 
@@ -193,37 +209,42 @@ function go(row: EventRow) {
 async function focusRow() {
   await nextTick()
   const row = visible.value[reach.value]
-  stage.value?.querySelector<HTMLElement>(`[data-id="${row?.id}"]`)?.focus()
+  if (!row) return search.value?.focus()
+  stage.value?.querySelector<HTMLElement>(`[data-id="${row.id}"]`)?.focus()
 }
 /** First sight of the set: back to the track one was on, or to the first one
     that waits for something. One that is gone is told, never replaced. */
 async function settle() {
   const known = place.trackIn(id, tracks.value ?? [])
   const row = rows.value.find((one) => one.id === known.id)
-  const gone = known.gone || (row && !inSet(row) && row.work !== filter.value && row.track.title)
-  if (gone) notice.value = { tone: 'info', text: t('events.trackGone', { track: gone }) }
-  else {
-    const set = rows.value.filter(inSet)
-    activeId.value = (row ?? set.find((one) => one.work !== 'applied') ?? set[0])?.id ?? null
+  if (known.gone) {
+    notice.value = { tone: 'info', text: t('events.trackGone', { track: known.gone }) }
+    place.stay(id, null)
+  } else if (row) {
+    if (inSet(row) || row.work === filter.value) activeId.value = row.id
+  } else {
+    const first = rows.value.find((one) => inSet(one) && one.work !== 'applied')
+    activeId.value = (first ?? rows.value.find(inSet))?.id ?? null
   }
   await nextTick()
-  if (view?.scroll) list.goTo(view.scroll.id, view.scroll.delta)
-  else if (activeId.value !== null) list.goTo(activeId.value)
+  if (view?.scroll && list.goTo(view.scroll.id, view.scroll.delta)) return
+  if (activeId.value !== null) list.goTo(activeId.value)
 }
 watch([filter, query], async () => {
   await nextTick()
   const el = body.value?.closest('.table-body')
-  if (activeId.value === null || !list.goTo(activeId.value)) if (el) el.scrollTop = 0
+  if (el && (activeId.value === null || !list.goTo(activeId.value))) el.scrollTop = 0
 })
-const leave = () =>
-  (place.views[id] = { filter: filter.value, query: query.value, scroll: list.place() })
-onBeforeUnmount(leave)
+onBeforeUnmount(() => {
+  if (loaded.value && place.events[id])
+    place.views[id] = { filter: filter.value, query: query.value, scroll: list.place() }
+})
 
 // --- the panel beside the list ----------------------------------------------
 const panel = ref<'track' | 'version' | 'events' | null>(null)
 async function focusPanel() {
   await nextTick()
-  stage.value?.querySelector<HTMLElement>('.side-panel')?.focus()
+  stage.value?.querySelector<HTMLElement>('.side-panel')?.focus({ preventScroll: true })
 }
 /** `keyboard`: Return opens it and goes in; a click leaves the keyboard on
     the list. */
@@ -231,18 +252,44 @@ function open(row: EventRow, keyboard = true) {
   if (!visible.value.includes(row)) showAll()
   go(row)
   panel.value = row.work === 'choose' ? 'version' : 'track'
-  if (keyboard) void focusPanel()
+  if (keyboard) {
+    void focusPanel()
+    void nextTick(() => {
+      const el = stage.value?.querySelector<HTMLElement>(`[data-id="${row.id}"]`)
+      const bounds = body.value?.parentElement?.getBoundingClientRect()
+      const rect = el?.getBoundingClientRect()
+      const header = body.value?.previousElementSibling?.getBoundingClientRect()
+      if (bounds && (!rect || rect.top < (header?.bottom ?? bounds.top) || rect.bottom > bounds.bottom))
+        list.goTo(row.id)
+    })
+  }
 }
 function closePanel() {
   const inside = document.activeElement?.closest('.side-panel')
   panel.value = null
-  if (inside) void focusRow()
+  // Disabling the submit button during a write can move focus to the body.
+  if (inside || (document.activeElement === document.body && stage.value?.isConnected))
+    void focusRow()
 }
 // what the panel was about is not there any more: it closes, and never shows
 // another track in its stead
-watch(active, (row) => {
-  if (!row && panel.value !== 'events') closePanel()
+watch(active, (row, previous) => {
+  if (previous && (!row || (row.id === previous.id && place.trackIn(id, [row.track]).gone))) {
+    activeId.value = null
+    place.stay(id, null)
+    closePanel()
+    return
+  }
+  if (panel.value === 'events') return
+  if (panel.value === 'version' && row && previous?.id === row.id &&
+    (row.track.status !== previous.track.status || row.track.content_id !== previous.track.content_id))
+    closePanel()
 })
+
+function chooseEvent(eventId: number) {
+  panel.value = null
+  emit('select', eventId)
+}
 
 function onListKey(event: KeyboardEvent) {
   const last = visible.value.length - 1
@@ -256,8 +303,7 @@ function onListKey(event: KeyboardEvent) {
   if (to !== undefined) {
     event.preventDefault()
     panel.value = null
-    // Tab may have reached a row that is not the active one yet
-    go(visible.value[active.value && visible.value.includes(active.value) ? to : reach.value])
+    go(visible.value[to])
     void focusRow()
   } else if (event.key === 'Enter' && !(event.target as Element).closest('button')) {
     event.preventDefault()
@@ -286,13 +332,15 @@ function onFind(event: KeyboardEvent) {
 }
 
 // --- the next thing to do ---------------------------------------------------
-const next = computed(() => (sorted.value ? nextAction(rows.value) : null))
+const next = computed(() =>
+  loaded.value && !loadError.value && !status.recoveryPending ? nextAction(rows.value) : null,
+)
 const nextLabel = computed(() => {
   if (!next.value) return ''
   const { kind, rows: batch } = next.value
   const named = { n: batch.length, title: batch[0].track.title || t('track.untitled') }
-  const deezer = batch.every((row) => leadFor(row.track).acquisition?.provider === 'deezer')
-  return t(kind === 'get' && deezer ? 'next.getDeezer' : `next.${kind}`, named, batch.length)
+  const deezer = kind === 'get' && batch.every((row) => leadFor(row.track).acquisition?.provider === 'deezer')
+  return t(deezer ? 'next.getDeezer' : `next.${kind}`, named, batch.length)
 })
 const NEXT_ICONS: Record<string, IconName> = {
   failed: 'refresh',
@@ -305,13 +353,16 @@ const NEXT_ICONS: Record<string, IconName> = {
 const seen = computed(() => new Set(visible.value))
 const hiddenOf = (batch: EventRow[]) => batch.filter((row) => !seen.value.has(row)).length
 const hiddenNext = computed(() => hiddenOf(next.value?.rows ?? []))
-const hiddenReady = computed(() => hiddenOf(rows.value.filter((row) => row.work === 'ready')))
+const ready = computed(() => rows.value.filter((row) => row.work === 'ready'))
+const left = computed(() => rows.value.filter((row) => row.work === 'left'))
+const hiddenReady = computed(() => hiddenOf(ready.value))
 /** The panel already offers it: one button for one thing. */
-const inPanel = computed(
-  () =>
-    (panel.value === 'track' || panel.value === 'version') &&
-    next.value?.rows.some((row) => row.id === activeId.value),
-)
+const inPanel = computed(() => {
+  const action = next.value
+  if (!action || !panel.value || panel.value === 'events') return false
+  if (panel.value === 'track' && action.kind !== 'ready' && action.rows.length > 1) return false
+  return action.rows.some((row) => row.id === activeId.value)
+})
 function doNext() {
   if (!next.value) return
   const { kind, rows: batch } = next.value
@@ -327,10 +378,12 @@ async function download(batch: EventRow[]) {
 }
 
 // --- what else can be done --------------------------------------------------
-function onApplied() {
+function onApplied(n: number, skipped: number) {
   applying.value = false
-  const n = counts.value.ready
-  void refresh(t('events.applied', { n, name: props.event.name }, n))
+  const text = n ? t('events.applied', { n, name: props.event.name }, n) : t('apply.noChanges')
+  if (skipped) notice.value = { tone: 'info', text: `${text} ${t('apply.skipped', skipped)}` }
+  else say(text)
+  void refresh()
 }
 /** Links were pasted: they are what one wants to see now. */
 async function onAdded(n: number) {
@@ -343,8 +396,9 @@ async function onAdded(n: number) {
   await nextTick()
   list.goTo(added.id)
 }
-function onChosen() {
-  closePanel()
+function onChosen(trackId: number) {
+  if (!stage.value) return
+  if (panel.value === 'version' && activeId.value === trackId) closePanel()
   void refresh()
 }
 function remove({ track }: EventRow) {
@@ -380,7 +434,7 @@ async function openFolder() {
   if (props.event.staging_dir) await revealInFolder(`${props.event.staging_dir}/audio`)
 }
 async function pickUpFiles() {
-  if (!props.event.staging_dir) return
+  if (!props.event.staging_dir || status.recoveryPending) return
   try {
     const { claimed } = await api.post<{ claimed: EventTrack[] }>(`${root}/claim`)
     if (claimed.length) await refresh(t('events.filesAdded', claimed.length))
@@ -425,35 +479,44 @@ onBeforeUnmount(unlisten)
           </p>
         </div>
         <MenuButton :label="t('common.more')">
-          <button role="menuitem" @click="pin">
+          <button role="menuitem" :disabled="status.recoveryPending" @click="pin">
             {{ t(event.pinned ? 'events.unpin' : 'events.pin') }}
           </button>
-          <button role="menuitem" @click="emit('edit')">{{ t('events.edit') }}</button>
+          <button role="menuitem" :disabled="status.recoveryPending" @click="emit('edit')">{{ t('events.edit') }}</button>
           <hr />
-          <button v-if="followsPlaylist(event)" role="menuitem" @click="refreshPlaylist">
+          <button v-if="followsPlaylist(event)" role="menuitem" :disabled="status.recoveryPending" @click="refreshPlaylist">
             {{ t('events.refresh') }}
           </button>
           <button v-if="event.staging_dir" role="menuitem" @click="openFolder">
             {{ t('events.addFiles') }}
           </button>
           <button
-            v-if="counts.ready && next?.kind !== 'ready'"
+            v-if="counts.ready && next?.kind !== 'ready' && !numberOf('busy') && !loadError && !status.recoveryPending"
             role="menuitem"
             @click="applying = true"
           >
             {{ t('next.ready', counts.ready) }}
           </button>
           <hr />
-          <button class="danger" role="menuitem" @click="emit('delete')">
+          <button class="danger" role="menuitem" :disabled="status.recoveryPending" @click="emit('delete')">
             {{ t('events.delete') }}
           </button>
         </MenuButton>
       </header>
 
       <div v-if="size || rows.length" class="meter" role="group" :aria-label="t('work.label')">
-        <span class="figures dim">
+        <button
+          v-if="size"
+          class="filter figures dim"
+          :disabled="!numberOf('applied')"
+          :aria-pressed="filter === 'applied'"
+          @click="filter = filter === 'applied' ? 'all' : 'applied'"
+        >
+          <span class="progress" aria-hidden="true">
+            <span :style="{ width: `${100 * numberOf('applied') / size}%` }" />
+          </span>
           <b>{{ numberOf('applied') }}</b> / {{ t('events.appliedOf', size) }}
-        </span>
+        </button>
         <template v-for="work in WORKS" :key="work">
           <button
             v-if="numberOf(work)"
@@ -470,8 +533,9 @@ onBeforeUnmount(unlisten)
         </button>
         <template v-if="filter === 'left'">
           <span class="spacer" />
-          <button class="btn-quiet" @click="removing = visible.map((row) => row.id)">
-            {{ t('events.removeAll', visible.length) }}
+          <button class="btn-quiet" :disabled="status.recoveryPending" @click="removing = left.map((row) => row.id)">
+            {{ t('events.removeAll', left.length) }}
+            <span v-if="hiddenOf(left)" class="cue">{{ t('next.hidden', hiddenOf(left)) }}</span>
           </button>
         </template>
       </div>
@@ -502,7 +566,7 @@ onBeforeUnmount(unlisten)
         <h2>{{ t('events.emptyTitle') }}</h2>
         <p>{{ t('events.emptyBody') }}</p>
       </div>
-      <div v-else class="table">
+      <div v-else class="table" :class="{ 'long-set': size >= 1000 }">
         <div
           class="table-body"
           role="grid"
@@ -535,26 +599,28 @@ onBeforeUnmount(unlisten)
             >
               <span role="gridcell" class="n dim">{{ row.n }}</span>
               <span role="gridcell" class="track">
-                <span class="cover" aria-hidden="true"><Icon name="note" /></span>
+                <TrackSleeve :title="row.track.title" :artist="row.track.artist" />
                 <span class="names">
                   <span class="title-line">
-                    <span class="cut name" :title="row.track.title ?? ''">
-                      {{ row.track.title || t('track.untitled') }}
+                    <span class="cut name" :title="shownAs(row.track).title ?? ''">
+                      {{ shownAs(row.track).title || t('track.untitled') }}
                     </span>
                     <SpotifyAttributionLink
                       v-if="row.track.spotify_track_id"
                       kind="track"
                       :spotify-id="row.track.spotify_track_id"
-                      :tabindex="row.id === activeId ? 0 : -1"
+                      :tabindex="item.index === reach ? 0 : -1"
                     />
                   </span>
-                  <span class="artist-under cut dim">{{ row.track.artist }}</span>
+                  <span class="artist-under cut dim">{{ shownAs(row.track).artist }}</span>
                 </span>
               </span>
-              <span role="gridcell" class="artist cut dim" :title="row.track.artist ?? ''">
-                {{ row.track.artist }}
+              <span role="gridcell" class="artist cut dim" :title="shownAs(row.track).artist ?? ''">
+                {{ shownAs(row.track).artist }}
               </span>
-              <span role="gridcell" class="end dim">{{ formatDuration(row.track.duration_ms) }}</span>
+              <span role="gridcell" class="end dim">
+                {{ formatDuration(shownAs(row.track).duration_ms) }}
+              </span>
               <span role="gridcell">
                 <TrackStatus
                   :work="row.work"
@@ -567,15 +633,25 @@ onBeforeUnmount(unlisten)
             </div>
           </div>
           <div v-if="!visible.length" class="empty none">
-            <h2>{{ t('events.noMatch') }}</h2>
-            <button class="btn-secondary" @click="showAll">{{ t('events.showAll', size) }}</button>
+            <template v-if="!size && filter === 'all' && !query">
+              <h2>{{ t('events.outsideSet') }}</h2>
+              <button class="btn-secondary" @click="filter = left.length ? 'left' : 'ignored'">
+                {{ t(left.length ? 'work.count.left' : 'work.count.ignored', left.length || numberOf('ignored')) }}
+              </button>
+            </template>
+            <template v-else>
+              <h2>{{ t('events.noMatch') }}</h2>
+              <button class="btn-secondary" @click="showAll">{{ t('events.clearFilters') }}</button>
+            </template>
           </div>
         </div>
       </div>
 
       <NoticeBar class="outcome" :notice="notice" @close="notice = null" />
-      <footer v-if="rows.length && !inPanel" class="next">
-        <span class="dim">{{ t('next.scope') }}</span>
+      <footer v-if="size && !inPanel && !loadError && !status.recoveryPending" class="next">
+        <span class="dim cut" role="status">
+          {{ filter !== 'all' || query ? t('events.visible', visible.length) : t('events.tracks', size) }}
+        </span>
         <span class="spacer" />
         <template v-if="next">
           <span v-if="hiddenNext" class="cue">
@@ -592,14 +668,14 @@ onBeforeUnmount(unlisten)
         <span v-else-if="numberOf('busy')" class="fetch" role="status">
           {{ t('next.busy', numberOf('busy')) }}
         </span>
-        <span v-else-if="sorted && size && numberOf('applied') === size" class="done play">
+        <span v-else-if="loaded && numberOf('applied') === size" class="done play">
           <Icon name="ready" />{{ t('events.everythingApplied') }}
         </span>
       </footer>
     </div>
 
     <SidePanel v-if="panel === 'events'" :title="t('events.mine')" @close="closePanel">
-      <EventList :events="events" :selected-id="event.id" @select="emit('select', $event)" />
+      <EventList :events="events" :selected-id="event.id" @select="chooseEvent" />
     </SidePanel>
     <VersionPanel
       v-else-if="panel === 'version' && active"
@@ -607,7 +683,8 @@ onBeforeUnmount(unlisten)
       :event="event"
       :row="active"
       @close="closePanel"
-      @chosen="onChosen"
+      :on-linked="onChosen"
+      @remove="remove(active)"
     />
     <TrackPanel
       v-else-if="panel === 'track' && active"
@@ -616,7 +693,7 @@ onBeforeUnmount(unlisten)
       :lead="leadFor(active.track)"
       :download="stateOf(active.track)"
       :note="note(active)"
-      :ready="counts.ready"
+      :ready="numberOf('busy') || loadError || status.recoveryPending ? 0 : counts.ready"
       :hidden="hiddenReady"
       @close="closePanel"
       @changed="refresh()"
@@ -631,7 +708,10 @@ onBeforeUnmount(unlisten)
       v-if="applying"
       :event="event"
       :counts="counts"
+      :ready="ready"
+      :hidden="hiddenReady"
       @close="applying = false"
+      @stale="((applying = false), refresh())"
       @applied="onApplied"
     />
     <RemoveTracksModal
@@ -656,6 +736,9 @@ onBeforeUnmount(unlisten)
 }
 .detail-head {
   padding-bottom: 6px;
+}
+.detail-head p {
+  line-height: 18px;
 }
 h1 {
   display: flex;
@@ -682,7 +765,24 @@ h1 {
   padding: 0 20px 8px;
 }
 .figures {
-  margin-right: 6px;
+  margin-left: -6px;
+  padding: 0 6px;
+  gap: 4px;
+}
+.figures:disabled {
+  opacity: 1;
+}
+.progress {
+  width: 68px;
+  margin-right: 5px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--line-strong);
+}
+.progress span {
+  display: block;
+  height: 4px;
+  background: var(--play);
 }
 .figures b {
   color: var(--text);
@@ -703,19 +803,30 @@ h1 {
 }
 .search {
   flex: 0 1 210px;
+  min-width: 0;
+}
+.search input {
+  min-height: 34px;
 }
 
 /* the state is a word: it keeps its place, the names share the rest */
 .table-head,
 .row {
-  grid-template-columns: 26px minmax(0, 1.9fr) minmax(0, 1fr) 58px 151px;
+  grid-template-columns: var(--index-width, 26px) minmax(0, 1.9fr) minmax(0, 1fr) 58px 151px;
   column-gap: 12px;
 }
 .table-body {
+  position: relative;
   scroll-padding-top: 28px;
 }
+.long-set {
+  --index-width: 42px;
+}
 .row {
-  cursor: default;
+  cursor: pointer;
+}
+.row > [role='gridcell'] {
+  min-width: 0;
 }
 .row[data-selected='true'] {
   box-shadow: inset 3px 0 var(--play);
@@ -732,23 +843,12 @@ h1 {
   gap: 10px;
   min-width: 0;
 }
-.cover {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 4px;
-  background: var(--bg-high);
-  color: var(--text-dim);
-}
 .names {
   flex: 1;
   min-width: 0;
 }
 .name {
-  font-weight: 550;
+  font-weight: 600;
 }
 .artist-under {
   display: none;
@@ -763,19 +863,16 @@ h1 {
 @container (max-width: 670px) {
   .table-head,
   .row {
-    grid-template-columns: 23px minmax(0, 1fr) 44px 136px;
+    grid-template-columns: var(--index-width, 23px) minmax(0, 1fr) 44px 136px;
   }
   .artist {
     display: none;
   }
   .artist-under {
     display: block;
-    margin-top: -4px;
+    margin-top: -1px;
     font-size: var(--size-small);
     line-height: 15px;
-  }
-  .title-line :deep(.spotify-attribution) {
-    height: 20px;
   }
 }
 

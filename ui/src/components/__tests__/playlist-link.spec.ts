@@ -3,7 +3,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { type Shown, button, press, refuse, show, stubEngine } from '../../__tests__/engine'
+import { type Shown, button, event, press, refuse, show, stubEngine } from '../../__tests__/engine'
 import FollowPlaylistModal from '../FollowPlaylistModal.vue'
 import NewEventModal from '../NewEventModal.vue'
 
@@ -16,13 +16,56 @@ const enabled = (wrapper: Shown, text: string) =>
   button(wrapper, text)!.attributes('disabled') === undefined
 
 test('a link cleared while it is checked leaves the event free to be created', async () => {
-  stubEngine({ [PREVIEW]: () => new Promise(() => {}) })
+  const calls = stubEngine({ [PREVIEW]: () => new Promise(() => {}) })
   const wrapper = await show(NewEventModal)
   await wrapper.get('#event-name').setValue('Party')
   await wrapper.get('#event-link').setValue(LINK)
   expect(enabled(wrapper, 'Create')).toBe(false)
+  await wrapper.get('#new-event').trigger('submit')
+  expect(calls.some(({ method }) => method === 'POST')).toBe(false)
   await wrapper.get('#event-link').setValue('')
   expect(enabled(wrapper, 'Create')).toBe(true)
+  await wrapper.get('#new-event').trigger('submit')
+  expect(calls.at(-1)?.body).toEqual({ name: 'Party', manual: true })
+  wrapper.unmount()
+})
+
+test('a malformed or refused playlist must be corrected before saving the event', async () => {
+  let allowed = false
+  const calls = stubEngine({
+    [PREVIEW]: () => (allowed ? { name: 'House', tracks_total: 12 } : refuse(404, 'not_found')),
+  })
+  const wrapper = await show(NewEventModal)
+  await wrapper.get('#event-name').setValue('Party')
+  const link = () => wrapper.get('#event-link')
+  for (const value of ['https://open.spotify.com/track/' + ID, LINK]) {
+    await link().setValue(value)
+    await flushPromises()
+    expect(link().attributes('aria-invalid')).toBe('true')
+    expect(enabled(wrapper, 'Create')).toBe(false)
+    await wrapper.get('#new-event').trigger('submit')
+    expect(calls.some(({ method }) => method === 'POST')).toBe(false)
+  }
+  allowed = true
+  await link().setValue(`${LINK}?si=1`)
+  await flushPromises()
+  expect(enabled(wrapper, 'Create')).toBe(true)
+  await wrapper.get('#new-event').trigger('submit')
+  expect(calls.at(-1)?.body).toEqual({ name: 'Party', spotify_playlist_id: ID })
+  wrapper.unmount()
+})
+
+test('an apply date locks the name even if the status returns to pending', async () => {
+  const calls = stubEngine({})
+  const wrapper = await show(NewEventModal, { event: event({ applied_at: '2026-12-01 10:00:00' }) })
+  expect(wrapper.get('#event-name').attributes('readonly')).toBeDefined()
+  await wrapper.get('#event-day').setValue('2026-12-28')
+  await wrapper.get('#new-event').trigger('submit')
+  expect(calls.at(-1)).toEqual({
+    method: 'PATCH',
+    path: '/api/events/1',
+    body: { held_on: '2026-12-28' },
+  })
   wrapper.unmount()
 })
 
