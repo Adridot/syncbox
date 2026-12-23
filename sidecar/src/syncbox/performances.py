@@ -27,8 +27,10 @@ live "already played" view crash-proof.
 """
 
 import json
+import time
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 
 from syncbox.rb import open_readonly
 from syncbox.safety.mutate import fingerprint
@@ -142,18 +144,29 @@ def ingest(conn, rb_rows) -> int:
     return conn.execute("SELECT COUNT(*) FROM plays").fetchone()[0] - before
 
 
-def resolve_spotify_titles(conn, client, transport=None, *, lock=None, current=lambda: True) -> int:
+def _due(asked: dict, track_id: str, attempts: int) -> bool:
+    """The history is read every 30 seconds, and Spotify may never know a track:
+    each failure doubles the wait, up to a day."""
+    last = asked.get(track_id)
+    return last is None or time.monotonic() - last >= min(30 * 2 ** min(attempts, 12), 86_400)
+
+
+def resolve_spotify_titles(
+    conn, client, transport=None, *, lock=None, current=lambda: True, asked: dict | None = None
+) -> int:
     """Fill title/artist of Spotify-in-Rekordbox plays through the shared
     spotify.resolve_track_meta ladder: an API result carries an artist and
     fills both fields (completing artist-less oEmbed rows later); a
     title-only oEmbed result fills title-less rows and nothing else.
-    Best-effort throughout; unresolved rows retry on a later refresh."""
+    Best-effort throughout; unresolved rows retry on a later refresh, further
+    and further apart when ``asked`` remembers the last time of each."""
+    asked = {} if asked is None else asked
     # Least-attempted IDs first, including failures. Title-less rows win ties,
     # but unavailable titles must not starve later titles or missing artists.
     with lock or nullcontext():
         if not current():
             return 0
-        pending = {
+        waiting = {
             row["spotify_track_id"]: row["attempts"]
             for row in conn.execute(
                 "SELECT spotify_track_id, MAX(spotify_metadata_attempts) AS attempts FROM plays "
@@ -161,15 +174,19 @@ def resolve_spotify_titles(conn, client, transport=None, *, lock=None, current=l
                 # an artist would never end
                 "WHERE spotify_track_id IS NOT NULL AND (title IS NULL OR (artist IS NULL AND ?)) "
                 "GROUP BY spotify_track_id "
-                "ORDER BY attempts, MIN(title IS NOT NULL), spotify_track_id LIMIT 50",
+                "ORDER BY attempts, MIN(title IS NOT NULL), spotify_track_id",
                 (client is not None,),
             )
         }
+    pending = dict(islice(
+        ((track, attempts) for track, attempts in waiting.items() if _due(asked, track, attempts)), 50
+    ))
     if not pending:
         return 0
     resolved = 0
     attempted = set()
     meta = resolve_track_meta(pending, client, transport=transport, on_attempt=attempted.add)
+    asked.update(dict.fromkeys(attempted, time.monotonic()))
     with lock or nullcontext():
         if not current():
             return 0

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The two places Syncbox works with. A tick only ever means that the engine
 // opened the path, so a stored one is checked again each time this shows.
-import { onMounted, reactive } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { ApiError } from '../api/client'
@@ -20,15 +20,23 @@ const fields = reactive({
   storage_root: { value: '', found: false, error: '', pick: pickDirectory },
 })
 type Name = keyof typeof fields
+const loadError = ref('')
+/** the music folder used before, with what Syncbox left there */
+const left = ref('')
 
 async function save(name: Name) {
   const field = fields[name]
   field.found = false
   field.error = ''
+  const stored = settings.values?.[name] ?? ''
+  // emptied: the place still holds, and the field says so
+  if (!field.value.trim()) field.value = stored
   if (!field.value.trim()) return
   try {
     await settings.update({ [name]: field.value.trim() })
     field.found = true
+    const now = settings.values?.[name]
+    if (name === 'storage_root' && stored && stored !== now) left.value = left.value === now ? '' : stored
     if (status.unavailablePaths.includes(name)) void status.refresh()
   } catch (cause) {
     // the engine refuses a place with nothing there: which one, and what to do
@@ -45,8 +53,15 @@ async function browse(name: Name) {
   await save(name)
 }
 
-onMounted(async () => {
-  if (!settings.loaded) await settings.load().catch(() => {})
+async function start() {
+  loadError.value = ''
+  try {
+    if (!settings.values) await settings.load()
+  } catch (cause) {
+    // the usual place must not be written over one that could not be read
+    loadError.value = describeError(cause)
+    return
+  }
   fields.storage_root.value = settings.values?.storage_root ?? ''
   void save('storage_root')
   const database = fields.rekordbox_db_path
@@ -57,32 +72,40 @@ onMounted(async () => {
     database.value = ''
     database.error = ''
   }
-})
+}
+onMounted(start)
 </script>
 
 <template>
-  <div v-for="(field, name) in fields" :key="name" class="field">
-    <label :for="name">{{ t(`folders.${name}`) }}</label>
-    <div class="line">
-      <input
-        :id="name"
-        v-model="field.value"
-        :aria-describedby="`${name}-help`"
-        :aria-invalid="Boolean(field.error)"
-        autocomplete="off"
-        :spellcheck="false"
-        @change="save(name)"
-      />
-      <button v-if="hasShell()" class="btn-secondary" @click="browse(name)">
-        {{ t('folders.browse') }}
-      </button>
+  <p v-if="loadError" class="field-error" role="alert">
+    {{ loadError }}
+    <button class="btn-secondary" @click="start">{{ t('common.retry') }}</button>
+  </p>
+  <template v-else>
+    <div v-for="(field, name) in fields" :key="name" class="field">
+      <label :for="name">{{ t(`folders.${name}`) }}</label>
+      <div class="line">
+        <input
+          :id="name"
+          v-model="field.value"
+          :aria-describedby="`${name}-help`"
+          :aria-invalid="Boolean(field.error)"
+          autocomplete="off"
+          :spellcheck="false"
+          @change="save(name)"
+        />
+        <button v-if="hasShell()" class="btn-secondary" @click="browse(name)">
+          {{ t('folders.browse') }}
+        </button>
+      </div>
+      <span :id="`${name}-help`" class="field-help" role="status">
+        <span v-if="field.error" class="field-error">{{ field.error }}</span>
+        <span v-else-if="field.found" class="play">{{ t('folders.found') }}</span>
+        {{ t(`folders.${name}_help`) }}
+        <span v-if="left && name === 'storage_root'" class="cue">{{ t('folders.left', { path: left }) }}</span>
+      </span>
     </div>
-    <span :id="`${name}-help`" class="field-help" role="status">
-      <span v-if="field.error" class="field-error">{{ field.error }}</span>
-      <span v-else-if="field.found" class="play">{{ t('folders.found') }}</span>
-      {{ t(`folders.${name}_help`) }}
-    </span>
-  </div>
+  </template>
 </template>
 
 <style scoped>

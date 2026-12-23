@@ -431,7 +431,7 @@ def test_sync_fails_closed_when_playlist_items_are_unavailable(
     before = repos.list_source_tracks(conn, source["id"])
     client, _ = make_client(api_ok({"name": "Metadata only", "snapshot_id": "s2"}))
 
-    with pytest.raises(ConflictError, match="Check playlist visibility"):
+    with pytest.raises(ConflictError, match="spotify_playlist_unreadable"):
         sync_one_source(conn, client, FakeCache([]), tmp_path, source)
 
     assert repos.list_source_tracks(conn, source["id"]) == before

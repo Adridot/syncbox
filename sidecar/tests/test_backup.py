@@ -764,3 +764,57 @@ def test_unrecoverable_staged_set_rolls_back_to_the_snapshot(
     assert db.read_bytes() == b"main-v2"
     assert _app_value(app_db) == "after"
     assert not (tmp_path / backup._RESTORE_JOURNAL).exists()
+
+
+def test_recovery_first_saves_what_rekordbox_wrote_since_the_cut(db, tmp_path, monkeypatch):
+    """The Mac stops during a restore, and Rekordbox is used before Syncbox."""
+    root = tmp_path / "backups"
+    made = backup.create_backup(db, root)
+    install_fake_guard(monkeypatch)
+    db.write_bytes(b"main-v2")
+    snapshot = backup.create_backup(db, root, retention=0, reason="pre_restore")
+
+    def interrupted():
+        replacements, removals = backup._stage_restore(made, db, None)
+        backup._write_restore_journal(tmp_path, {
+            "schema": 1, "created_at": "2026-07-16T00:00:00", "source": str(made),
+            "snapshot": str(snapshot), "db_path": str(db), "app_db_path": None,
+            "replacements": replacements, "removals": removals,
+        })
+
+    interrupted()
+    assert backup.recover_restore(tmp_path) == "completed"
+    assert len(list(root.iterdir())) == 2  # both sides of the restore are there already
+
+    db.write_bytes(b"main-v2")
+    interrupted()
+    db.write_bytes(b"cues of last night")
+    assert backup.recover_restore(tmp_path) == "completed"
+    assert db.read_bytes() == b"main-v1"
+    saved = [one for one in backup.list_backups(root) if one["reason"] == "pre_recovery"]
+    assert (root / saved[0]["name"] / db.name).read_bytes() == b"cues of last night"
+
+
+def test_what_macos_leaves_in_a_backup_is_neither_damage_nor_restored(db, tmp_path, monkeypatch):
+    install_fake_guard(monkeypatch)
+    root = tmp_path / "backups"
+    made = backup.create_backup(db, root)
+    extra = made / "extra"
+    extra.mkdir(exist_ok=True)
+    for litter in (made / ".DS_Store", made / f"._{db.name}", extra / "._master.db"):
+        litter.write_bytes(b"macOS")
+    assert backup.list_backups(root)[0]["verification"] == "verified"
+    backup.restore_backup(made.name, root, db)
+    assert not list(db.parent.glob("._*"))
+    (made / "stranger.db").write_bytes(b"not listed")
+    listed = {one["name"]: one["verification"] for one in backup.list_backups(root)}
+    assert listed[made.name] == "invalid"
+
+
+def test_a_backup_clears_what_a_cut_left_half_copied(db, tmp_path):
+    root = tmp_path / "backups"
+    (root / ".incoming-cut").mkdir(parents=True)
+    staged = db.with_name(db.name + ".restore-tmp")
+    staged.write_bytes(b"half")
+    made = backup.create_backup(db, root)
+    assert list(root.iterdir()) == [made] and not staged.exists()

@@ -13,7 +13,8 @@ Three composable steps, all pure (no I/O):
 Rules carried exactly (5.6): a Spotify duplicate inside one playlist ->
 'ignored'; prior 'ignored'/'ready' carried as-is; prior 'imported'/
 'matched' carried into reconciliation (valid linkage is preserved without
-re-matching); a version refused by hand stays refused; everything else is
+re-matching); a version refused by hand stays refused; a track that left and
+is back finds its refusal or its file again; everything else is
 re-matched fresh; absent from the playlist ->
 'removed_from_source'
 (Rekordbox tracks and MyTags are never touched by that transition).
@@ -24,6 +25,22 @@ from syncbox.matching import MatchResult, local_candidate, match
 
 CARRIED_AS_IS = frozenset({"ignored", "ready"})
 RECONCILED = frozenset({"imported", "matched"})
+
+
+def _as_it_was(old: dict | None) -> dict | None:
+    """A track back in the playlist: what the user had settled still holds. Only
+    a refusal has a prior status, and only a file not sent yet a staged path."""
+    if old is None or old["status"] != "removed_from_source":
+        return old
+    if old.get("prior_status"):
+        status = "ignored"
+    elif old.get("staging_file_path") and not old.get("content_id"):
+        status = "ready"
+    elif old.get("match_method") == "manual":
+        status = "matched" if old.get("content_id") else "missing"
+    else:
+        return old
+    return dict(old, status=status)
 
 
 def diff_tracks(
@@ -54,7 +71,7 @@ def diff_tracks(
             continue
         seen.add(track_id)
 
-        old = prior.get(track_id)
+        old = _as_it_was(prior.get(track_id))
         settled = old is not None and (
             old["status"] in CARRIED_AS_IS | RECONCILED
             # "none of these versions" is an answer too
@@ -63,9 +80,6 @@ def diff_tracks(
         if settled:
             carried = dict(old)
             carried["spotify"] = track
-            if old["status"] == "removed_from_source":
-                # back in the playlist: the answer given by hand still holds
-                carried["status"] = "matched" if old.get("content_id") else "missing"
             result.append(carried)
         else:
             fresh = {

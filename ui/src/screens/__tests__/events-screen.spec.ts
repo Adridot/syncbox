@@ -1375,3 +1375,22 @@ test('what stops a Deezer download is said in words, for each cause', async () =
   expect(again.wrapper.get('.side-panel').text()).toContain('Install the Deezer add-on in the settings.')
   again.wrapper.unmount()
 })
+
+test('the list on the left is one stop for Tab, and choosing events keeps the keyboard in it', async () => {
+  const others = [event(), event({ id: 2, name: 'Other' })]
+  const { wrapper } = await open([], {}, () => ({
+    'GET /api/events': { events: others },
+    'GET /api/events/2': { ...others[1], tracks: [] },
+    'GET /api/events/2/link-imports': { imports: [] },
+  }))
+  document.body.append(wrapper.element) // only what is in the page takes the keyboard
+  const items = () => wrapper.findAll<HTMLElement>('.split-item')
+  expect(items().filter(({ element }) => element.tabIndex === 0)).toHaveLength(1)
+  const pick = wrapper.findAll('[role="menuitem"]').find((one) => one.text().startsWith('Select events'))!
+  await pick.trigger('click')
+  await flushPromises()
+  expect(document.activeElement).toBe(items()[0].get('[type="checkbox"]').element)
+  await press(wrapper, 'Done')
+  expect(document.activeElement?.classList.contains('split-item')).toBe(true)
+  wrapper.unmount()
+})

@@ -71,7 +71,9 @@ class LocalOnlyMiddleware:
         if scope["type"] == "http":
             headers = Headers(scope=scope)
             origin = headers.get("origin")
-            if not re.fullmatch(LOOPBACK_HOST_REGEX, headers.get("host", "")) or not (
+            # an image or a link sends no origin, but says that it comes from a page
+            stranger = origin is None and headers.get("sec-fetch-site") == "cross-site"
+            if not re.fullmatch(LOOPBACK_HOST_REGEX, headers.get("host", "")) or stranger or not (
                 origin is None
                 or origin in WEBVIEW_ORIGINS
                 or re.fullmatch(LOOPBACK_ORIGIN_REGEX, origin)

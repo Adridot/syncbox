@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // The outcome of the last action, shown where it was made.
+import { watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { announce } from '../lib/announce'
 import Icon from './Icon.vue'
 
 export interface Notice {
@@ -9,13 +11,18 @@ export interface Notice {
   tone: 'success' | 'info' | 'error'
   text: string
 }
-defineProps<{ notice: Notice | null }>()
+const props = defineProps<{ notice: Notice | null }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
+watch(
+  () => props.notice,
+  (notice) => notice && notice.tone !== 'error' && void announce(notice.text),
+  { immediate: true },
+)
 </script>
 
 <template>
-  <div v-if="notice" class="notice" :data-tone="notice.tone" :role="notice.tone === 'error' ? 'alert' : 'status'">
+  <div v-if="notice" class="notice" :data-tone="notice.tone" :role="notice.tone === 'error' ? 'alert' : undefined">
     <span class="text">{{ notice.text }}</span>
     <slot />
     <button class="btn-icon" :aria-label="t('common.close')" @click="emit('close')">

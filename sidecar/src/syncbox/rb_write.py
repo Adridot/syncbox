@@ -154,14 +154,20 @@ def find_or_create_genre(db, name: str):
 # --- MyTags ----------------------------------------------------------------------
 
 
+def _first(query, table):
+    """The row to use when Rekordbox left several: one that is not deleted, then
+    always the same."""
+    return query.order_by(table.rb_local_deleted, table.ID).first()
+
+
 def find_or_create_mytag_category(db, name: str):
     """Top-level MyTag category (Attribute=1, ParentID='root')."""
-    row = (
-        db.query(tables.DjmdMyTag)
-        .filter_by(Name=name, ParentID="root")
-        .one_or_none()
+    row = _first(
+        db.query(tables.DjmdMyTag).filter_by(Name=name, ParentID="root"), tables.DjmdMyTag
     )
     if row is not None:
+        if int(row.rb_local_deleted or 0):
+            _apply(row, reactivate_values())
         return row
     seq = max(
         (t.Seq or 0 for t in db.query(tables.DjmdMyTag).filter_by(ParentID="root")),
@@ -183,10 +189,8 @@ def find_or_create_mytag_category(db, name: str):
 
 def find_or_create_mytag(db, name: str, category_name: str):
     category = find_or_create_mytag_category(db, category_name)
-    existing = (
-        db.query(tables.DjmdMyTag)
-        .filter_by(Name=name, ParentID=category.ID)
-        .one_or_none()
+    existing = _first(
+        db.query(tables.DjmdMyTag).filter_by(Name=name, ParentID=category.ID), tables.DjmdMyTag
     )
     if existing is not None:
         if int(existing.rb_local_deleted or 0):
@@ -212,10 +216,9 @@ def find_or_create_mytag(db, name: str, category_name: str):
 
 def tag_content(db, content_id: str, tag_id: str) -> None:
     """Idempotent MyTag link; reactivates a soft-deleted link row."""
-    link = (
-        db.query(tables.DjmdSongMyTag)
-        .filter_by(ContentID=str(content_id), MyTagID=str(tag_id))
-        .one_or_none()
+    link = _first(
+        db.query(tables.DjmdSongMyTag).filter_by(ContentID=str(content_id), MyTagID=str(tag_id)),
+        tables.DjmdSongMyTag,
     )
     if link is not None:
         if int(link.rb_local_deleted or 0):
@@ -234,14 +237,13 @@ def tag_content(db, content_id: str, tag_id: str) -> None:
 
 
 def untag_content(db, content_id: str, tag_id: str) -> None:
-    """Delta remove (D16): soft-deletes the link row - reversible (D21)."""
-    link = (
-        db.query(tables.DjmdSongMyTag)
-        .filter_by(ContentID=str(content_id), MyTagID=str(tag_id))
-        .one_or_none()
-    )
-    if link is not None and not int(link.rb_local_deleted or 0):
-        _apply(link, soft_delete_values())
+    """Delta remove (D16): soft-deletes the link row - reversible (D21). All of
+    them, if Rekordbox holds it twice: one left would keep the tag."""
+    for link in db.query(tables.DjmdSongMyTag).filter_by(
+        ContentID=str(content_id), MyTagID=str(tag_id)
+    ):
+        if not int(link.rb_local_deleted or 0):
+            _apply(link, soft_delete_values())
 
 
 def apply_tag_delta(db, content_id: str, add_tag_ids=(), remove_tag_ids=()) -> None:
@@ -293,11 +295,9 @@ def _revive_playlist(db, row) -> None:
 def ensure_playlist_folder(db, name: str, parent_id: str = "root"):
     """Playlist FOLDER (Attribute=1), e.g. 'Event Imports' (5.7). One deleted
     in Rekordbox comes back: what is written inside would not show."""
-    row = (
-        db.query(tables.DjmdPlaylist)
-        .filter_by(Name=name, ParentID=parent_id, Attribute=1)
-        .order_by(tables.DjmdPlaylist.rb_local_deleted)
-        .first()
+    row = _first(
+        db.query(tables.DjmdPlaylist).filter_by(Name=name, ParentID=parent_id, Attribute=1),
+        tables.DjmdPlaylist,
     )
     if row is not None:
         if int(row.rb_local_deleted or 0):
@@ -333,7 +333,7 @@ def names_in_folder(ro, name: str) -> set[str]:
         for row in ro.execute(
             "SELECT Name FROM djmdPlaylist WHERE COALESCE(rb_local_deleted, 0) = 0"
             " AND ParentID = (SELECT ID FROM djmdPlaylist WHERE Name = ?"
-            " AND ParentID = 'root' AND Attribute = 1 ORDER BY rb_local_deleted LIMIT 1)",
+            " AND ParentID = 'root' AND Attribute = 1 ORDER BY rb_local_deleted, ID LIMIT 1)",
             (name,),
         )
     }
@@ -342,10 +342,8 @@ def names_in_folder(ro, name: str) -> set[str]:
 def create_or_repair_smart_playlist(db, name: str, parent_id: str, tag_id: str):
     """Create the event smart playlist, or REPAIR the existing one in place
     (payload rewritten, never duplicated - 5.7/11.2)."""
-    existing = (
-        db.query(tables.DjmdPlaylist)
-        .filter_by(Name=name, ParentID=parent_id)
-        .one_or_none()
+    existing = _first(
+        db.query(tables.DjmdPlaylist).filter_by(Name=name, ParentID=parent_id), tables.DjmdPlaylist
     )
     if existing is not None:
         existing.Attribute = 4
@@ -438,9 +436,7 @@ def add_streaming_content(db, spotify_track_id: str, length_seconds=None):
     from datetime import datetime
 
     uri = SPOTIFY_TRACK_PREFIX + spotify_track_id
-    existing = (
-        db.query(tables.DjmdContent).filter_by(FolderPath=uri).one_or_none()
-    )
+    existing = _first(db.query(tables.DjmdContent).filter_by(FolderPath=uri), tables.DjmdContent)
     if existing is not None:
         if int(existing.rb_local_deleted or 0):
             _apply(existing, reactivate_values())

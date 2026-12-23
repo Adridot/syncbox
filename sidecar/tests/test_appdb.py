@@ -273,3 +273,21 @@ def test_export_refuses_overwrite(tmp_path):
 
     with pytest.raises(_sq.OperationalError):
         appdb.export_data(conn, dest)
+
+
+def test_a_status_no_screen_shows_any_more_goes_back_to_missing(tmp_path, monkeypatch):
+    scripts = appdb._scripts()
+    path = tmp_path / "syncbox.db"
+    with monkeypatch.context() as old:
+        old.setattr(appdb, "_scripts", lambda: scripts[:15])  # 0.10.0
+        conn = appdb.open_app_db(path)
+        conn.execute("INSERT INTO events (name, slug, default_tag) VALUES ('E', 'e', 'E')")
+        conn.executemany(
+            "INSERT INTO event_tracks (event_id, title, status, prior_status) VALUES (1, ?, ?, ?)",
+            [("a", "relinked", None), ("b", "manual_relink_needed", None), ("c", "applied", None),
+             ("d", "ignored", "purchase_linked")])
+        conn.close()
+    conn = appdb.open_app_db(path)
+    assert [tuple(row) for row in conn.execute("SELECT status, prior_status FROM event_tracks ORDER BY id")] == [
+        ("missing", None), ("missing", None), ("applied", None), ("ignored", "missing")]
+    conn.close()

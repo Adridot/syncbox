@@ -30,6 +30,10 @@ The library follows 17 made-up playlists. Disco Club has 11 tracks to tag. R&B
 Club gives the tag "Problème" to 41 tracks that carry "R&B": a wrong setting.
 Soul Club cannot be read the first time.
 
+Three backups are there from the start: the one of December 20 is good and holds
+three tracks less, the one of December 12 was damaged since, and the one of July
+1 comes from a Syncbox that kept no proof of its contents.
+
 The history holds six sets. The one of 18 tracks of December 18 plays its first
 track twice, one that left the collection and one streamed from Spotify. --live
 adds a set in progress, that gains a track every 20 seconds.
@@ -71,6 +75,7 @@ from syncbox import (  # noqa: E402
     repos, server,
 )
 from syncbox.music_links import LinkError, parse_link  # noqa: E402
+from syncbox.safety import backup  # noqa: E402
 from syncbox.spotify import SpotifyApiError  # noqa: E402
 
 NIGHTS = json.loads((Path(__file__).parent / "nights.json").read_text(encoding="utf-8"))
@@ -194,8 +199,10 @@ def use_collection(path: Path, *, stop: str | None = None, patch=setattr) -> Non
             raise AssertionError("the demo opens its own collection only")
 
     def read(asked):
-        check(asked)
-        return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        # a backup is read from a temporary copy, where no real collection is
+        if not Path(asked).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()):
+            check(asked)
+        return sqlite3.connect(f"{Path(asked).resolve().as_uri()}?mode=ro", uri=True)
 
     def write(asked):
         check(asked)
@@ -464,6 +471,29 @@ def play_checks(deps, collection: Path) -> None:
         db.commit()
 
 
+def play_backups(deps, collection: Path) -> None:
+    """One backup of each kind: good, damaged since, and from a Syncbox that
+    kept no proof. The good one is older than three tracks."""
+    if deps.backups_root.exists():
+        return
+    with contextlib.closing(sqlite3.connect(collection)) as db, db:
+        db.execute("UPDATE djmdContent SET rb_local_deleted = 1 WHERE ID LIKE 'names-%'")
+    names = {"20261220-184200": "event_apply", "20261212-201500": "library_apply", "20260701-090000": None}
+    for stamp, reason in names.items():
+        made = backup.create_backup(
+            collection, deps.backups_root, retention=0, app_db_path=deps.app_db_path, reason=reason or "")
+        folder = made.rename(made.with_name(f"rekordbox-db-{stamp}"))
+        if stamp.startswith("20261212"):
+            with (folder / collection.name).open("r+b") as damaged:
+                damaged.seek(-7, os.SEEK_END)  # same size: only a full reading finds it
+                damaged.write(b"damaged")
+        if reason is None:
+            (folder / "manifest.json").unlink()
+            shutil.rmtree(folder / "syncbox")
+    with contextlib.closing(sqlite3.connect(collection)) as db, db:
+        db.execute("UPDATE djmdContent SET rb_local_deleted = 0 WHERE ID LIKE 'names-%'")
+
+
 def keep_playing(collection: Path) -> None:
     session, now = f"live-{time.time():.0f}", datetime.now(timezone.utc)
     for n in range(100_000):
@@ -523,6 +553,7 @@ if __name__ == "__main__":
             (side for side in ("before", "after") if f"--stop-{side}-commit" in sys.argv), None))
         play_sets(deps, HOME / "collection.db")
         play_checks(deps, HOME / "collection.db")
+        play_backups(deps, HOME / "collection.db")
         if "--live" in sys.argv:
             threading.Thread(target=keep_playing, args=(HOME / "collection.db",), daemon=True).start()
         api.recover_links(deps)  # as __main__._serve does, before the workers

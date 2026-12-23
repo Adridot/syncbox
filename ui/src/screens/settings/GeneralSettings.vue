@@ -2,7 +2,9 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { api } from '../../api/client'
+import { api, NetworkError } from '../../api/client'
+import type { Holdings } from '../../api/types'
+import BeforeAfter from '../../components/BeforeAfter.vue'
 import LanguageSelect from '../../components/LanguageSelect.vue'
 import ModalShell from '../../components/ModalShell.vue'
 import NoticeBar, { type Notice } from '../../components/NoticeBar.vue'
@@ -20,19 +22,29 @@ const status = useStatusStore()
 const notice = ref<Notice | null>(null)
 const busy = ref(false)
 /** the file about to replace everything Syncbox knows */
-const replacing = ref<string | null>(null)
+const replacing = ref<{ path: string; now: Holdings; then: Holdings } | null>(null)
+/** what it replaced: another import brings it back */
+const saved = ref('')
 const log = ref<{ path?: string; lines: string[] } | null>(null)
 
+/** the first time, macOS asks before a file is opened, sometimes behind the window */
+const waiting = ref(false)
 async function act(request: () => Promise<string>) {
   busy.value = true
+  const timer = setTimeout(() => (waiting.value = true), 1000)
   notice.value = null
+  saved.value = ''
   try {
-    notice.value = { tone: 'success', text: await request() }
+    const text = await request()
+    if (text) notice.value = { tone: 'success', text }
   } catch (cause) {
     notice.value = { tone: 'error', text: describeError(cause) }
   }
-  busy.value = false
+  clearTimeout(timer)
+  busy.value = waiting.value = false
 }
+/** What was imported holds, even if it cannot be read again right now. */
+const reread = () => Promise.all([settings.load(), status.refresh()]).catch(() => {})
 
 // the files are written and read by the engine: the window only names them
 async function save(what: 'settings' | 'data', name: string) {
@@ -52,7 +64,7 @@ async function importSettings() {
       '/api/settings/import',
       { path },
     )
-    await settings.load()
+    await reread()
     // a folder of the other computer is worth saying; a setting that does not
     // exist any more is not
     const names = Object.keys(skipped)
@@ -62,11 +74,29 @@ async function importSettings() {
     return names ? t('settings.importedPartly', { names }) : t('settings.imported')
   })
 }
+/** The file is read in full before the question: a wrong one never gets there. */
+async function chooseData() {
+  const path = await pickFile()
+  if (!path) return
+  await act(async () => {
+    const found = await api.post<{ now: Holdings; then: Holdings }>('/api/data/inspect', { path })
+    replacing.value = { path, ...found }
+    return ''
+  })
+}
 async function importData(path: string) {
   await act(async () => {
-    await api.post('/api/data/import', { path })
-    await settings.load()
-    return t('settings.imported')
+    let backup: string | null
+    try {
+      backup = (await api.post<{ backup: string | null }>('/api/data/import', { path })).backup
+    } catch (cause) {
+      // the file is replaced in one go, but nobody said whether it was
+      throw cause instanceof NetworkError ? new Error(t('settings.importLost')) : cause
+    } finally {
+      await reread()
+    }
+    saved.value = backup ?? ''
+    return t(backup ? 'settings.importedSaved' : 'settings.imported')
   })
   replacing.value = null
 }
@@ -84,7 +114,10 @@ async function readLog(event: Event) {
     <LanguageSelect />
   </label>
 
-  <NoticeBar :notice="notice" @close="notice = null" />
+  <NoticeBar :notice="notice" @close="notice = null">
+    <button v-if="saved" class="btn-quiet" @click="revealInFolder(saved)">{{ t('settings.showFile') }}</button>
+  </NoticeBar>
+  <p class="soft" role="status" :class="{ 'sr-only': !waiting }">{{ waiting ? t('settings.waiting') : '' }}</p>
   <template v-if="hasShell()">
     <h2>{{ t('settings.move') }}</h2>
     <p class="soft">{{ t('settings.moveHelp') }}</p>
@@ -93,11 +126,7 @@ async function readLog(event: Event) {
       <button class="btn-secondary" :disabled="busy" @click="save('data', 'syncbox-data.db')">
         {{ t('settings.export') }}
       </button>
-      <button
-        class="btn-secondary"
-        :disabled="busy"
-        @click="pickFile().then((path) => (replacing = path))"
-      >
+      <button class="btn-secondary" :disabled="busy" @click="chooseData">
         {{ t('settings.import') }}
       </button>
     </div>
@@ -139,12 +168,13 @@ async function readLog(event: Event) {
     @close="replacing = null"
   >
     <p>{{ t('settings.replaceBody') }}</p>
-    <div class="path">{{ replacing }}</div>
+    <BeforeAfter :now="replacing.now" :then="replacing.then" />
+    <div class="path">{{ replacing.path }}</div>
     <template #foot>
       <button class="btn-secondary" :disabled="busy" @click="replacing = null">
         {{ t('common.cancel') }}
       </button>
-      <button class="btn-danger" :disabled="busy" @click="importData(replacing)">
+      <button class="btn-danger" :disabled="busy" @click="importData(replacing.path)">
         {{ t('settings.replaceConfirm') }}
       </button>
     </template>

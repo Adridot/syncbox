@@ -4,6 +4,7 @@
 import { useI18n } from 'vue-i18n'
 
 import type { EventSummary } from '../api/types'
+import { vArrowKeys } from '../lib/arrowKeys'
 import { fromDay, formatDate, formatMonth } from '../lib/dates'
 import { countGroups, sizeOf } from '../lib/groups'
 import Icon from './Icon.vue'
@@ -26,7 +27,7 @@ function state(event: EventSummary): string {
 </script>
 
 <template>
-  <ul>
+  <ul v-arrow-keys>
     <li v-for="event in events" :key="event.id">
       <component
         :is="picked ? 'label' : 'button'"

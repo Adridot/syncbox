@@ -8,7 +8,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import stat
 import tempfile
 import unicodedata
@@ -31,6 +30,7 @@ from syncbox.safety.mutate import StaleSnapshotError, fingerprint, mutate
 from syncbox.safety.paths import (
     canonical_key,
     classify_ownership,
+    is_macos_litter,
     paths_equal,
     resolve_stored_path,
     stored_form,
@@ -45,8 +45,6 @@ DELETE_PLAN_VERSION = 2
 SITUATION_CATEGORY = "Situation"
 EVENT_FOLDER_NAME = "Event Imports"
 XML_NAME = "masterPlaylists6.xml"
-# written by the Finder as soon as a folder is opened: never anybody's file
-FINDER_FILE = ".DS_Store"
 
 
 class EventMigrationError(ValueError):
@@ -55,6 +53,14 @@ class EventMigrationError(ValueError):
 
 class EventCleanupError(ValueError):
     """The Rekordbox commit succeeded but app-managed cleanup is incomplete."""
+
+    code = "event_cleanup_unfinished"
+
+
+class EventDeletionUncertain(EventCleanupError):
+    """Nobody can tell whether the commit succeeded. Nothing was cleaned."""
+
+    code = "event_deletion_uncertain"
 
 
 _TAG_SQL = """
@@ -152,13 +158,15 @@ def outside_uses(conn, event_id, names=None) -> tuple[dict, dict]:
 
 def entries_playing(query, files, storage_root) -> dict:
     """The active Rekordbox entries that play each of these files, whoever made
-    them and whatever their tags."""
+    them and whatever their tags. The names only spare a look at every file of
+    the collection: another file called the same is not one of these."""
     names, playing = {_same_name(path) for path in files}, {}
-    if names:
+    wanted = {_file_id(resolve_stored_path(path, storage_root)) for path in files} - {None}
+    if wanted:
         for content_id, path in query(_ACTIVE_PATHS_SQL, {}):
             if _same_name(path) in names:
                 found = _file_id(resolve_stored_path(path, storage_root))
-                if found:
+                if found in wanted:
                     playing.setdefault(found, []).append(str(content_id))
     return playing
 
@@ -219,7 +227,7 @@ def _assert_state(expected: dict, *, with_hash: bool = False) -> None:
 
 
 def _staging_files(staging_dir, cap: int = 10_000) -> list[Path]:
-    """What a deletion takes away. The Finder's own file goes with the folder."""
+    """What a deletion takes away. The files macOS leaves go with the folder."""
     root = Path(staging_dir)
     if root.is_symlink():
         raise EventMigrationError(f"event staging directory is a symbolic link: {root}")
@@ -235,7 +243,7 @@ def _staging_files(staging_dir, cap: int = 10_000) -> list[Path]:
             raise EventMigrationError(
                 f"event staging contains a symbolic link that will not be deleted: {path}"
             )
-        if path.is_file() and path.name != FINDER_FILE:
+        if path.is_file() and not is_macos_litter(path):
             files.append(path)
     return sorted(files)
 
@@ -920,11 +928,11 @@ def _still_played(db_path, files, storage_root) -> dict:
 
 
 def _folder_files(staging: Path) -> list[Path]:
-    """Everything in the folder but the Finder's own file, links included."""
+    """Everything in the folder but what macOS leaves there, links included."""
     return sorted(
         path
         for path in staging.rglob("*")
-        if path.name != FINDER_FILE and (path.is_symlink() or not path.is_dir())
+        if not is_macos_litter(path) and (path.is_symlink() or not path.is_dir())
     )
 
 
@@ -984,8 +992,9 @@ def _cleanup_planned_files(event, left: dict, *, consent: bool) -> list[str]:
         removed.append(path)
     staging = Path(event["staging_dir"]) if event.get("staging_dir") else None
     if staging is not None and staging.is_dir():
-        for path in staging.rglob(FINDER_FILE):
-            path.unlink(missing_ok=True)
+        for path in staging.rglob("*"):
+            if is_macos_litter(path):
+                path.unlink(missing_ok=True)
         folders = [path for path in staging.rglob("*") if path.is_dir() and not path.is_symlink()]
         for folder in [*sorted(folders, key=lambda path: -len(path.parts)), staging]:
             try:
@@ -1231,7 +1240,7 @@ def delete_event(
             try:
                 commit_detected = _db_plan_committed(db_path, plan, storage_root)
             except BaseException as detection_error:
-                raise EventCleanupError(
+                raise EventDeletionUncertain(
                     "event deletion outcome is uncertain; sources and migration "
                     "destinations were kept for an exact retry"
                 ) from detection_error

@@ -34,6 +34,9 @@ PYTHONPATH=src uv run --locked --managed-python python -m syncbox
 uv run --locked --managed-python pyinstaller --noconfirm --clean sidecar.spec
 ```
 
+`python -m syncbox` uses your real data unless `SYNCBOX_DATA_DIR` names another
+folder: see [CONTRIBUTING.md](../CONTRIBUTING.md#dev-loop-and-tests).
+
 `.python-version` selects Python 3.14.2 and `uv.lock` records the complete
 runtime and development dependency graph. The PyInstaller spec emits an arm64
 onedir at `dist/syncbox-sidecar/`. Validate the frozen native dependency set

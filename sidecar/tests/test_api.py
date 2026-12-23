@@ -1323,8 +1323,6 @@ def test_missing_library_scope_lists_links_and_cycles_status(tmp_path):
         f"/api/missing/library/{row_id}/status", json={"status": "ignored"}
     ).json()
     assert ignored["prior_status"] == "missing"
-    restored = env.client.post(f"/api/missing/library/{row_id}/restore").json()
-    assert restored["status"] == "missing"  # D22: never 'new'
 
     assert env.client.get("/api/missing/bogus").status_code == 400
 
@@ -3019,7 +3017,7 @@ def test_transfer_paths_must_be_absolute_and_live_db_cannot_import_itself(tmp_pa
 
     live = env.client.post("/api/data/import", json={"path": str(env.deps.app_db_path)})
     assert live.status_code == 400
-    assert "live Syncbox database" in live.json()["message"]
+    assert live.json()["message"] == "data_file_live"
     assert env.client.get("/api/settings").json() == before
 
 

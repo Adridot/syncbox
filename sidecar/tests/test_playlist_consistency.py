@@ -394,3 +394,45 @@ def test_job_log_is_limited_to_operational_fields(env, caplog, monkeypatch):
     for field in ("status=partial", "completed=2", "total=3", "elapsed_ms=", "failed=1"):
         assert field in caplog.text
     assert "private" not in caplog.text and "personal" not in caplog.text
+
+
+def _statuses(env):
+    return [row["status"] for row in env.conn.execute("SELECT status FROM library_tracks ORDER BY id")]
+
+
+@pytest.mark.parametrize("endpoint", ["/api/sources/sync", "/api/sources/1/sync"])
+def test_no_playlist_is_read_without_the_music_folder(env, endpoint):
+    """Every file would look gone, and every track be downloaded again."""
+    repos.add_source(env.conn, "A" * 22, name="A", tags=["A"])
+    away = env.storage.with_name("away")
+    env.storage.rename(away)
+    answer = env.client.post(endpoint)
+    assert (answer.status_code, answer.json()["message"]) == (409, "storage_unavailable")
+
+    # it can also leave while Spotify answers
+    away.rename(env.storage)
+    read = env.deps.spotify_client.get
+
+    def leave(url):
+        if env.storage.exists():
+            env.storage.rename(away)
+        return read(url)
+
+    env.deps.spotify_client.get = leave
+    env.client.post(endpoint)
+    assert _statuses(env) == [] and repos.get_source(env.conn, 1)["snapshot_id"] is None
+
+
+def test_a_file_waiting_for_its_track_survives_a_detour_of_the_playlist(env, tmp_path):
+    repos.add_source(env.conn, "A" * 22, name="A", tags=["A"])
+    env.client.post("/api/sources/sync").raise_for_status()
+    kept = tmp_path / "mine.wav"
+    kept.write_bytes(b"RIFF")
+    env.conn.execute("UPDATE library_tracks SET status = 'ready', staging_file_path = ?", (str(kept),))
+    env.deps.spotify_client.get = lambda url: playlist_payload([], snapshot="empty", name="A")
+    env.client.post("/api/sources/sync").raise_for_status()
+    assert _statuses(env) == ["removed_from_source"]
+    env.deps.spotify_client.get = lambda url: playlist(url[-1])
+    env.client.post("/api/sources/sync").raise_for_status()
+    row = env.conn.execute("SELECT status, staging_file_path FROM library_tracks").fetchone()
+    assert tuple(row) == ("ready", str(kept))

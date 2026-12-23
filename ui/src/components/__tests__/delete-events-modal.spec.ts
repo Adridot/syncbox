@@ -125,7 +125,7 @@ test('an event that cannot go yet says why, and does not hold the others back', 
     return plan(id, [], id === 2 ? { unresolved } : {})
   })
   const blocked = wrapper.findAll('.cue').map((line) => line.text())
-  expect(blocked[0]).toContain('“Event 1” cannot be deleted yet. busy elsewhere')
+  expect(blocked[0]).toContain('“Event 1” cannot be deleted yet. Syncbox could not do it: the list changed')
   expect(blocked[1]).toContain('Song is still downloading.')
   expect(wrapper.get('.btn-danger').text()).toBe('Delete 1 event')
 

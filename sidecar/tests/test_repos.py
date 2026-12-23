@@ -33,7 +33,7 @@ def test_add_source_validates_playlist_id_shape(conn):
 
 def test_add_source_duplicate_raises_value_error(conn):
     repos.add_source(conn, PLAYLIST_ID)
-    with pytest.raises(ValueError, match="already followed"):
+    with pytest.raises(ValueError, match="playlist_followed"):
         repos.add_source(conn, PLAYLIST_ID)
 
 

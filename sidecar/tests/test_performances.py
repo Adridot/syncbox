@@ -487,3 +487,23 @@ def test_a_set_that_shows_is_not_absorbed_by_a_hidden_one(conn):
     rebuild(conn)
     [joined] = list_performances(conn)
     assert (joined["id"], joined["track_count"]) == (shown["id"], 4)
+
+
+def test_a_track_spotify_does_not_know_is_asked_for_less_and_less(conn, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(performances.time, "monotonic", lambda: now[0])
+    conn.execute("INSERT INTO plays (uuid, rb_history_id, spotify_track_id, played_at)"
+                 " VALUES ('u', 'h', 'gone', '2026-01-01 20:00:00')")
+    asked, times = {}, []
+
+    def nothing(pending, client, *, transport=None, on_attempt):
+        times.append(now[0])
+        for track in pending:
+            on_attempt(track)
+        return {}
+
+    monkeypatch.setattr(performances, "resolve_track_meta", nothing)
+    for _ in range(120):  # an hour of the live view
+        performances.resolve_spotify_titles(conn, None, asked=asked)
+        now[0] += 30
+    assert 3 <= len(times) <= 8

@@ -22,6 +22,7 @@ import TagPicker from '../components/TagPicker.vue'
 import TrackStatus from '../components/TrackStatus.vue'
 import TrackTitle from '../components/TrackTitle.vue'
 import WorkMeter from '../components/WorkMeter.vue'
+import { vArrowKeys } from '../lib/arrowKeys'
 import { acquisitionDetails, acquisitionError } from '../lib/acquisition'
 import { formatShort, fromUtc } from '../lib/dates'
 import { describeError, explain } from '../lib/errors'
@@ -113,12 +114,17 @@ useRefreshOnReturn(async () => {
     .get<{ tags: MyTag[] }>('/api/mytags')
     .then(({ tags }) => (catalog.value = tags))
     .catch(() => {}) // no tag to offer, the list still works
-  await load()
-  // read by itself once a day: a button nobody presses keeps nothing in step
-  const newest = Math.max(0, ...(sources.value ?? []).map(lastRead))
-  if (status.spotifyConnected && sources.value?.length && Date.now() - newest > DAY_MS)
-    await sync(undefined, false)
+  await loadAndRead()
 })
+/** Read by itself once a day: a button nobody presses keeps nothing in step.
+    Not while a drive is away: it waits for its return. */
+async function loadAndRead() {
+  await load()
+  const newest = Math.max(0, ...(sources.value ?? []).map(lastRead))
+  if (status.spotifyConnected && !status.unavailablePaths.length
+    && sources.value?.length && Date.now() - newest > DAY_MS)
+    await sync(undefined, false)
+}
 watch(
   () => downloads.finished,
   () => void load(),
@@ -126,7 +132,7 @@ watch(
 // Rekordbox quits, or the drive is back: what could not be compared can be
 watch(
   () => status.rbOpen || status.unavailablePaths.length > 0,
-  (blocked) => blocked || void load(),
+  (blocked) => blocked || void loadAndRead(),
 )
 // the engine forgot the playlists: so does what is on screen, before anything
 // is worked out from it again
@@ -518,7 +524,7 @@ function onTagged() {
           <Icon name="refresh" />
         </button>
       </div>
-      <ul v-if="sources?.length" class="split-items">
+      <ul v-if="sources?.length" v-arrow-keys class="split-items">
         <li v-for="source in [null, ...shownSources]" :key="source?.id ?? 0">
           <button
             class="split-item"

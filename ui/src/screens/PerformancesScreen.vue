@@ -19,6 +19,7 @@ import Icon from '../components/Icon.vue'
 import MenuButton from '../components/MenuButton.vue'
 import NoticeBar, { type Notice } from '../components/NoticeBar.vue'
 import TrackTitle from '../components/TrackTitle.vue'
+import { vArrowKeys } from '../lib/arrowKeys'
 import { capital, formatDate, formatDay, formatShort, formatTime, fromUtc } from '../lib/dates'
 import { describeError } from '../lib/errors'
 import { useRefreshOnReturn } from '../lib/refresh'
@@ -258,7 +259,7 @@ const marks = computed(
           <option :value="0">{{ t('performances.all', { n: countOf(0) }) }}</option>
         </select>
       </div>
-      <div class="split-items">
+      <div v-arrow-keys class="split-items">
         <section v-for="{ title: heading, list } in sections" :key="heading">
           <h2 class="year">{{ heading }}</h2>
           <button

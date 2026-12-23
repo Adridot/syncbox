@@ -7,7 +7,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { ApiError, api } from '../api/client'
-import { formatDay, formatTime, fromUtc } from '../lib/dates'
+import { formatMoment, formatTime, fromUtc } from '../lib/dates'
 import { describeError } from '../lib/errors'
 import { useStatusStore } from '../stores/status'
 import ModalShell from './ModalShell.vue'
@@ -22,11 +22,7 @@ const checkedAt = ref('')
 const recovery = computed(() => status.recovery)
 const close = () => (status.diagnosing = false)
 
-const when = computed(() => {
-  if (!recovery.value?.at) return ''
-  const date = fromUtc(recovery.value.at)
-  return t('settings.dayAt', { day: formatDay(date), time: formatTime(date) })
-})
+const when = computed(() => (recovery.value?.at ? formatMoment(fromUtc(recovery.value.at)) : ''))
 const titles = computed(() => {
   const { titles: named = [], tracks = 0 } = recovery.value ?? {}
   const shown = named.map((title) => title || t('track.untitled')).join(', ')

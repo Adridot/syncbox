@@ -517,9 +517,25 @@ export interface BackupInfo {
   reason: string | null
   /** Both databases are present. This alone does not verify their contents. */
   coherent: boolean
-  verification: 'unchecked' | 'verified' | 'invalid' | 'unavailable'
+  verification: 'unchecked' | 'verified' | 'invalid' | 'newer' | 'unavailable'
   verified: boolean
   pinned: boolean
+}
+/** How much a database holds. A number that could not be read is not there. */
+export type Holdings = Partial<
+  Record<'tracks' | 'playlists' | 'events' | 'sources' | 'performances', number>
+>
+/** A backup read in full. Without its proof, there is nothing to compare. */
+export interface BackupCheck {
+  verification: 'verified' | 'invalid' | 'newer'
+  now?: Holdings
+  then?: Holdings
+  /** Rekordbox is already, byte for byte, as in this backup */
+  live?: boolean
+  /** the tracks that are not the same in both */
+  changed?: number | null
+  /** stands for the Rekordbox database as it is: another one, and it was written */
+  state?: string
 }
 
 interface AddOn {

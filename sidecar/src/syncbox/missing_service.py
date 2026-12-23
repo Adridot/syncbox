@@ -10,9 +10,8 @@ Scopes:
 Every entry carries purchase links (B2 gate: 'missing',
 'acquisition_failed', and 'purchase_link_unavailable' - removed_from_source
 never reaches this module because it is not a missing-family status) and LOCAL relink
-candidates discovered under <storage_root>/<SYNC_DIR_NAME>/inbox plus any
-user-chosen directories. ``ignored`` stores the prior missing-family status,
-and restore_missing puts it back rather than resetting it to ``new`` (D22).
+candidates discovered under <storage_root>/<SYNC_DIR_NAME>/inbox. ``ignored``
+stores the prior missing-family status (D22).
 
 relink_collection_file() is the ONE collection-scope write: FolderPath
 re-association inside safety.mutate(), stored in the 3.2 stored form, and
@@ -27,7 +26,7 @@ from pathlib import Path
 from syncbox.purchase_links import links_for_track
 from syncbox.rb import open_readonly
 from syncbox.rb_write import open_rekordbox, relink_content_path
-from syncbox.relink import find_candidates
+from syncbox.relink import find_candidates, read_files
 from syncbox.safety.mutate import mutate
 from syncbox.safety.paths import (
     SYNC_DIR_NAME,
@@ -42,18 +41,9 @@ MISSING_STATUSES = frozenset(
         "missing",
         "acquisition_failed",
         "purchase_link_unavailable",
-        "manual_relink_needed",
     }
 )
-RESOLUTION_STATUSES = frozenset(
-    {
-        "purchase_linked",
-        "relinked",
-        "ignored",
-        "purchase_link_unavailable",
-        "manual_relink_needed",
-    }
-)
+RESOLUTION_STATUSES = frozenset({"relinked", "ignored", "purchase_link_unavailable"})
 
 _SCOPE_TABLES = {"library": "library_tracks", "event": "event_tracks"}
 
@@ -66,14 +56,12 @@ class AnlzConsentRequired(RuntimeError):
     """
 
 
-def relink_roots(storage_root, user_roots=()) -> list[Path]:
-    """Search roots: inbox, retained acquisition outputs, then user dirs."""
-    roots: list[Path] = []
-    if storage_root:
-        sync_root = Path(storage_root) / SYNC_DIR_NAME
-        roots.extend((sync_root / "inbox", sync_root / "acquisition"))
-    roots.extend(Path(r) for r in user_roots)
-    return roots
+def relink_roots(storage_root) -> list[Path]:
+    """Search roots: inbox, then retained acquisition outputs."""
+    if not storage_root:
+        return []
+    sync_root = Path(storage_root) / SYNC_DIR_NAME
+    return [sync_root / "inbox", sync_root / "acquisition"]
 
 
 def unreachable(row: dict, storage_root) -> dict | None:
@@ -99,35 +87,22 @@ def unreachable(row: dict, storage_root) -> dict | None:
     return None
 
 
-def _decorate(entry: dict, roots) -> dict:
-    entry["purchase_links"] = [] if entry.get("unreachable") else links_for_track(
-        entry["status"], entry["artist"], entry["title"]
-    )
-    entry["relink_candidates"] = (
-        find_candidates(
-            {
-                "title": entry["title"],
-                "artist": entry["artist"],
-                "isrc": entry["isrc"],
-            },
-            roots,
+def add_leads(entries: list[dict], storage_root) -> list[dict]:
+    """Where each one can be had again: the stores, and the local files. Opens
+    every file of the search roots, and no database: no lock is needed."""
+    lost = [entry for entry in entries if not entry.get("unreachable")]
+    files = read_files(relink_roots(storage_root)) if lost else []
+    for entry in entries:
+        gone = not entry.get("unreachable")
+        entry["purchase_links"] = (
+            links_for_track(entry["status"], entry["artist"], entry["title"]) if gone else []
         )
-        if roots and not entry.get("unreachable")
-        else []
-    )
-    return entry
+        entry["relink_candidates"] = find_candidates(entry, files) if gone else []
+    return entries
 
 
-def list_missing(
-    conn,
-    scope: str,
-    *,
-    cache=None,
-    storage_root=None,
-    user_roots=(),
-) -> list[dict]:
-    """Missing entries for one scope, each with purchase links + local
-    relink candidates. Collection scope reads the snapshot cache (requires
+def list_missing(conn, scope: str, *, cache=None, storage_root=None) -> list[dict]:
+    """Missing entries for one scope, that add_leads completes. Collection scope reads the snapshot cache (requires
     cache and storage_root); the app DB is never a mirror of master.db."""
     if scope == "collection":
         if cache is None or storage_root is None:
@@ -171,8 +146,7 @@ def list_missing(
     else:
         raise ValueError(f"unknown missing scope {scope!r}")
 
-    roots = relink_roots(storage_root, user_roots)
-    return [_decorate(entry, roots) for entry in entries]
+    return entries
 
 
 def set_missing_status(
@@ -229,32 +203,6 @@ def set_missing_status(
             f"UPDATE {table} SET {assignments}, updated_at = datetime('now') "
             "WHERE id = ?",
             (*fields.values(), row_id),
-        )
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    return _fetch(conn, table, row_id)
-
-
-def restore_missing(conn, scope: str, row_id: int) -> dict:
-    """D22 unignore: put prior_status back - NEVER reset to 'new'."""
-    if scope not in _SCOPE_TABLES:
-        raise ValueError(f"scope {scope!r} has no app-DB status to restore")
-    table = _SCOPE_TABLES[scope]
-    conn.execute("BEGIN")
-    try:
-        row = conn.execute(
-            f"SELECT prior_status FROM {table} WHERE id = ?", (row_id,)
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"{scope} track {row_id} not found")
-        if not row["prior_status"]:
-            raise ValueError(f"{scope} track {row_id} has no prior status to restore")
-        conn.execute(
-            f"UPDATE {table} SET status = prior_status, prior_status = NULL, "
-            "updated_at = datetime('now') WHERE id = ?",
-            (row_id,),
         )
         conn.execute("COMMIT")
     except BaseException:

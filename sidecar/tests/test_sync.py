@@ -290,3 +290,15 @@ def test_ambiguous_fresh_match_is_conflict_in_library_vocabulary():
     rows = sync_source([], [sp("t1")], twins, TAGS)
     assert rows[0]["status"] == "conflict"
     assert rows[0]["content_id"] == "c1"  # best is still linked
+
+
+def test_a_track_that_left_and_is_back_finds_its_answer_again():
+    gone = [
+        prior("t1", "removed_from_source", prior_status="missing"),
+        prior("t2", "removed_from_source", staging_file_path="/Music/mine.wav"),
+        prior("t3", "removed_from_source", match_method="manual", staging_file_path="/Music/mine.wav"),
+        prior("t4", "removed_from_source", staging_file_path=None),
+    ]
+    rows = diff_tracks(gone, [sp(row["spotify_track_id"]) for row in gone], TAGS)
+    assert [row["status"] for row in rows] == ["ignored", "ready", "ready", "new"]
+    assert rows[1]["staging_file_path"] == "/Music/mine.wav"

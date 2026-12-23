@@ -3,9 +3,13 @@
 from pathlib import Path
 
 from syncbox import relink
-from syncbox.relink import CANDIDATE_CAP, find_candidates, iter_audio_files
+from syncbox.relink import CANDIDATE_CAP, iter_audio_files
 
 TRACK = {"title": "Strobe", "artist": "deadmau5", "isrc": "USUS11100310"}
+
+
+def find_candidates(track, roots):
+    return relink.find_candidates(track, relink.read_files(roots))
 
 
 def touch_audio(root: Path, name: str) -> Path:

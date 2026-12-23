@@ -1,5 +1,6 @@
 """Base-side invocation of the separately installed web-audio component."""
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -49,7 +50,8 @@ def component_status(data_dir):
     return {"installed": installed, "size": expected["size"]}
 
 
-def install_component(data_dir):
+def install_component(data_dir, *, swapping=nullcontext):
+    """``swapping`` surrounds the only moment when the version in place goes away."""
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         raise ValueError("unsupported_platform")
     expected = manifest()
@@ -68,14 +70,15 @@ def install_component(data_dir):
         (staged / "syncbox-component.json").write_text(json.dumps({"sha256": expected["sha256"], "protocol_version": 1}))
         backup = root.with_name(root.name + ".previous")
         shutil.rmtree(backup, ignore_errors=True)
-        if root.exists():
-            root.rename(backup)
-        try:
-            staged.rename(root)
-        except BaseException:
-            if backup.exists() and not root.exists():
-                backup.rename(root)
-            raise
+        with swapping():
+            if root.exists():
+                root.rename(backup)
+            try:
+                staged.rename(root)
+            except BaseException:
+                if backup.exists() and not root.exists():
+                    backup.rename(root)
+                raise
         # nothing starts the earlier versions any more, and each takes 140 MB
         for earlier in root.parent.iterdir():
             if earlier not in (root, temporary):

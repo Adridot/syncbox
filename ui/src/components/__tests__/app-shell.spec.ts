@@ -1,12 +1,15 @@
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import App from '../../App.vue'
 import { requestConsent } from '../../api/client'
 import { refuse, show, stubEngine } from '../../__tests__/engine'
+import { i18n } from '../../i18n'
 import { router } from '../../router'
 import { useSettingsStore } from '../../stores/settings'
 import { useStatusStore } from '../../stores/status'
+import BackendDownOverlay from '../BackendDownOverlay.vue'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -196,4 +199,17 @@ test('what nothing can prove is looked at track by track, then accepted', async 
   expect(modal().text()).toContain('Confirmed: 1. Left as they were: 1. Nothing was written')
   expect(wrapper.find('.no-folders[role="alert"]').exists()).toBe(false)
   wrapper.unmount()
+})
+
+test('the engine stops: the keyboard goes to the button that restarts it, then back', async () => {
+  const opener = document.body.appendChild(document.createElement('button'))
+  opener.focus()
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const down = mount(BackendDownOverlay, { global: { plugins: [pinia, i18n] }, attachTo: document.body })
+  expect(document.activeElement).toBe(down.get('button').element)
+  down.unmount()
+  await flushPromises()
+  expect(document.activeElement).toBe(opener)
+  opener.remove()
 })

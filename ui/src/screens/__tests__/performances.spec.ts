@@ -505,3 +505,11 @@ test('a track that comes in live moves nothing of what is read', async () => {
     vi.useRealTimers()
   }
 })
+
+test('the list on the left is one stop for Tab', async () => {
+  const { wrapper } = await open([gig(1), gig(2), gig(3)])
+  const items = wrapper.findAll<HTMLElement>('.split-item')
+  expect(items.length).toBeGreaterThan(1)
+  expect(items.filter(({ element }) => element.tabIndex === 0)).toHaveLength(1)
+  wrapper.unmount()
+})

@@ -11,7 +11,10 @@ Write paths do NOT live here: every mutation goes through pyrekordbox
 inside the safety.mutate unit-of-work.
 """
 
+import logging
 import os
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -21,7 +24,10 @@ from pyrekordbox.utils import deobfuscate
 
 from syncbox.safety.mutate import StaleSnapshotError, fingerprint
 from syncbox.safety.paths import classify_ownership, resolve_stored_path, tcc_exists
-from syncbox.spotify import scrub_obfuscated, spotify_id_from_path
+from syncbox.spotify import SPOTIFY_TRACK_PREFIX, scrub_obfuscated, spotify_id_from_path
+
+
+log = logging.getLogger(__name__)
 
 
 def rekordbox_key() -> str:
@@ -33,6 +39,68 @@ def open_readonly(db_path) -> sqlcipher3.Connection:
     # Text-passphrase form - pyrekordbox applies the key the same way.
     conn.execute(f"PRAGMA key = '{rekordbox_key()}'")
     return conn
+
+
+_LOCAL = f"rb_local_deleted = 0 AND COALESCE(FolderPath, '') NOT LIKE '{SPOTIFY_TRACK_PREFIX}%'"
+
+
+def count_rows(db_path) -> dict | None:
+    """Tracks and playlists of a Rekordbox database, or None when it cannot be
+    read. As in Collection, a streaming reference is not a track, nor a folder
+    (Attribute 1) a playlist."""
+    try:
+        with closing(open_readonly(db_path)) as conn:
+            return {
+                name: conn.execute(sql).fetchone()[0]
+                for name, sql in {
+                    "tracks": f"SELECT COUNT(*) FROM djmdContent WHERE {_LOCAL}",
+                    "playlists": "SELECT COUNT(*) FROM djmdPlaylist"
+                    " WHERE COALESCE(rb_local_deleted, 0) = 0 AND COALESCE(Attribute, 0) != 1",
+                }.items()
+            }
+    except (OSError, sqlcipher3.DatabaseError, sqlite3.DatabaseError) as exc:
+        log.warning("a Rekordbox database could not be counted (%s)", type(exc).__name__)
+        return None
+
+
+def _marks(conn) -> dict:
+    """What the user sees of each track: its fields, tags, cues and playlists.
+    The counters Rekordbox keeps for its own sync say nothing of it."""
+    columns = [
+        name
+        for (_, name, *_) in conn.execute("PRAGMA table_info(djmdContent)")
+        if not name.startswith("rb_") and name not in ("usn", "created_at", "updated_at")
+    ]
+    marks = {
+        row[0]: [dict(zip(columns, row[1:])), row[-1]]
+        for row in conn.execute(
+            f"SELECT ID, {', '.join(columns)}, (SELECT Name FROM djmdArtist a WHERE a.ID = ArtistID)"
+            f" FROM djmdContent WHERE {_LOCAL}"
+        )
+    }
+    for table, column in (
+        ("djmdSongMyTag", "MyTagID"), ("djmdCue", "InMsec"), ("djmdSongPlaylist", "PlaylistID")
+    ):
+        found = {}
+        for content_id, value in conn.execute(
+            f"SELECT ContentID, {column} FROM {table} WHERE rb_local_deleted = 0 ORDER BY 1, 2"
+        ):
+            found.setdefault(content_id, []).append(value)
+        for content_id, mark in marks.items():
+            mark.append(found.get(content_id))
+    return marks
+
+
+def count_changed(db_path, other) -> int | None:
+    """How many tracks two states of the collection do not share: two equal
+    totals can hide a hundred corrected names. None when one cannot be read."""
+    try:
+        with closing(open_readonly(db_path)) as one, closing(open_readonly(other)) as two:
+            now, then = _marks(one), _marks(two)
+    except (OSError, sqlcipher3.DatabaseError, sqlite3.DatabaseError) as exc:
+        log.warning("two Rekordbox databases could not be compared (%s)", type(exc).__name__)
+        return None
+    return sum(now.get(track) != then.get(track) for track in now.keys() | then.keys())
 
 
 _CONTENT_SQL = """
@@ -123,7 +191,7 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
                         else spotify_track_id is None
                     ),
                     "ownership": (
-                        classify_ownership(folder_path, storage_root)
+                        classify_ownership(folder_path, storage_root, resolved)
                         if folder_path
                         else "external"
                     ),

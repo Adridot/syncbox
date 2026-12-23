@@ -1,6 +1,8 @@
+import { mount } from '@vue/test-utils'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { show } from '../../__tests__/engine'
+import { i18n } from '../../i18n'
 import { useDownloadsStore } from '../../stores/downloads'
 import { useJobsStore } from '../../stores/jobs'
 import { useStatusStore } from '../../stores/status'
@@ -80,5 +82,24 @@ test('the bar says one thing at a time: a job, then Rekordbox, then Spotify', as
   jobs.$reset()
   status.$patch({ rbOpen: false, spotifyConnected: true })
   expect(await says()).toBe('')
+  wrapper.unmount()
+})
+
+test('while every button waits, the keyboard stays in the dialog and Escape still answers', async () => {
+  const wrapper = mount(ModalShell, {
+    props: { title: 'Title' },
+    slots: { foot: '<button disabled>Wait</button>' },
+    global: { plugins: [i18n], stubs: { teleport: true } },
+    attachTo: document.body,
+  })
+  const behind = document.body.appendChild(document.createElement('button'))
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+  ;(document.activeElement as HTMLElement).blur() // its button has just been disabled
+  document.dispatchEvent(tab)
+  expect(tab.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(wrapper.get('[role="dialog"]').element)
+  key('Escape')
+  expect(wrapper.emitted('close')).toHaveLength(1)
+  behind.remove()
   wrapper.unmount()
 })

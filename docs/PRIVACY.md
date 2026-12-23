@@ -61,6 +61,8 @@ Use **Settings → Music services → Disconnect** at any time. Syncbox immediat
 
 Local event titles and operational track metadata already incorporated into an event are preserved so the user can safely manage the corresponding local Rekordbox lifecycle. The Spotify Client ID, local Rekordbox database, local audio and analysis files, manual collection records, collection-only acquisition history, and direct-source event imports/acquisition history are not changed. Disconnect never opens or writes the Rekordbox database.
 
+Backups made before the disconnection are not rewritten: their copy of the Syncbox database still holds the playlists you followed at that time. They go with the rotation of the backups, or when you delete them from the `backups` folder (**Settings → Backups** shows where it is). Going back to one of them brings those playlists back.
+
 You can also revoke Syncbox from the Spotify account applications page. Revocation makes the next refresh fail closed and clears the stored local Spotify session; use Syncbox's Disconnect action as well to remove the local playlist relationships described above.
 
 ## Log

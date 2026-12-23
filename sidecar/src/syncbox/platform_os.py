@@ -42,7 +42,7 @@ class PermanentDeleteConsentRequired(RuntimeError):
     """The OS trash failed for this path; deleting it is irreversible.
 
     Raised BEFORE any unlink. The UI must show the irreversible-delete
-    warning (IrreversibleDeleteModal) and re-call with consent granted;
+    warning (ConsentHost) and re-call with consent granted;
     consent is per-call and never remembered.
     """
 

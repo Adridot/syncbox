@@ -86,7 +86,7 @@ def add_source(
             (spotify_playlist_id, name, json.dumps(list(tags)), cover_url),
         )
     except sqlite3.IntegrityError as exc:
-        raise ValueError(f"playlist {spotify_playlist_id} is already followed") from exc
+        raise ValueError("playlist_followed") from exc
     return get_source(conn, cursor.lastrowid)
 
 

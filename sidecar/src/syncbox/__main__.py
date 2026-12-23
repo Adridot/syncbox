@@ -164,6 +164,10 @@ def main(argv=None) -> int:
         except api.MutationBlockedError as exc:
             log.error("Cannot resume the interrupted restore. %s", exc)
             return 1
+        except Exception:
+            # only stderr would know, and nobody reads it in the packaged app
+            log.exception("The engine could not start")
+            return 1
         return _serve(app, api_socket)
 
 

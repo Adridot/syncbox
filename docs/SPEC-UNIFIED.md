@@ -416,8 +416,8 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
   to prepare), History (the gigs played), Library (the followed playlists),
   Collection (four checks), Settings (music services, folders, backups, general).
   - Events opens on the previous event and track when available. Pinned events
-    come first. Within each group, upcoming dates precede past and undated
-    events. A night lasts until local noon on the next day. Dates are optional.
+    come first. Within each group: upcoming dates, nearest first, then past
+    ones, latest first, then undated events, newest first. A night lasts until local noon on the next day. Dates are optional.
   - Event tracks keep insertion order across applications. A side panel
     holds the actions for one track. Searches and filters survive event
     switches within the session. The last event and track are local to the Mac.
@@ -503,8 +503,26 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     Rekordbox runs; the button that writes says that it waits for it to close.
   - *One first page* asks for the two folders and, optionally, for Spotify. It
     speaks the language of the system.
+  - A backup is `unchecked`, `verified`, `invalid`, `newer` or `unavailable`
+    (no manifest). The list (`GET /api/doctor/backups`) never reads in full, and
+    is `storage_unavailable` without the drive rather than empty.
+    `GET …/{name}/check` verifies every hash, then counts both databases, `now`
+    and `then`, on temporary copies, and how many tracks `changed`. The files that
+    macOS leaves (`.DS_Store`, `._*`) are never part of a backup. `live` says that
+    Rekordbox already holds that very state, and `state` names the present one. A
+    disk that stops answering is `backup_unreadable`, never a verdict. A verdict lasts until the engine stops, and a fresh look that finds
+    damage wins. The interface offers a restore only after that check, and never
+    for a copy without a manifest or without the Syncbox database. The restore
+    makes every check again and needs the music folder.
+  - A lost answer to a restore is settled by `live`: both databases are replaced
+    together or neither is. When Rekordbox was in that state already, or when
+    `state` is not the one of before either, the interface says that it cannot
+    tell. A restore and an import keep the two folders chosen on this computer.
+  - A complete import is read first (`POST /api/data/inspect`, `{now, then}`) and
+    keeps the replaced data in a file that the interface shows.
   - The keyboard reaches everything: ⌘1 to ⌘4 for the places, ⌘, for the
-    settings, Escape closes what is open.
+    settings, Escape closes what is open. Each list on the left is one Tab stop,
+    on the open item; the arrows, Home and End move, Return opens.
 - **§10.10 — Configurable matching.** Removed. The constants of §5.3 are the
   contract. When Syncbox is not sure it asks, with the close recordings side by
   side, and it remembers the answer.

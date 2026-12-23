@@ -34,6 +34,9 @@ import hashlib
 import json
 import logging
 import re
+import shutil
+import sqlite3
+import tempfile
 import threading
 import time
 import traceback
@@ -53,6 +56,7 @@ from syncbox import (
     acquisition,
     appdb,
     dedup,
+    event_delete,
     event_remove,
     events_service,
     library_service,
@@ -76,7 +80,7 @@ from syncbox.platform_os import (
     PermanentDeleteConsentRequired,
     delete_file,  # noqa: F401 - public compatibility for file-operation observers
 )
-from syncbox.rb import SnapshotCache, open_readonly
+from syncbox.rb import SnapshotCache, count_changed, count_rows, open_readonly
 from syncbox.rb_write import (
     FILE_TYPE_BY_EXT,
     add_streaming_content,
@@ -92,7 +96,13 @@ from syncbox.rb_write import (
     soft_delete_content,
 )
 from syncbox.safety import process_guard
-from syncbox.safety.backup import list_backups, restore_backup
+from syncbox.safety.backup import (
+    is_live,
+    list_backups,
+    live_digests,
+    restore_backup,
+    verify_backup,
+)
 from syncbox.safety.mutate import (
     BackupRotation,
     StaleSnapshotError,
@@ -186,10 +196,17 @@ class Deps:
         # Latest read per target. Replacing the registry invalidates all reads.
         self.playlist_reads: dict[tuple[str, int], object] = {}
         self.performance_metadata_lock = threading.Lock()
+        # one add-on at a time, while the rest of the app goes on
+        self.install_lock = threading.Lock()
+        # when Spotify was last asked for each track it did not know
+        self.spotify_asked: dict[str, float] = {}
         # What the last check of an interrupted write found, for the UI: why it
         # is still blocked, or how it ended, until the engine stops.
         self.recovery_reason = None
         self.recovery_result = None
+        # What a full check of a backup found, by its path, until the engine
+        # stops: a copy can be damaged later, so it is never written down.
+        self.checked_backups: dict[Path, dict] = {}
         self._injected_cache = cache  # tests inject a fake snapshot cache
         self._cache = None
         self._cache_db = None
@@ -599,6 +616,8 @@ def _error_response(exc) -> JSONResponse | None:
         return JSONResponse(
             {"error": "not_found", "message": str(exc)}, status_code=404
         )
+    if isinstance(exc, event_delete.EventCleanupError):
+        return JSONResponse({"error": exc.code, "message": str(exc)}, status_code=400)
     if isinstance(exc, events_service.EventNameTaken):
         return JSONResponse(
             {"error": "event_name_taken", "message": str(exc)}, status_code=400
@@ -623,9 +642,12 @@ def _refusal(response) -> str:
     return f" {message if re.fullmatch('[a-z]+(_[a-z]+)+', message) else body.get('error')}"
 
 
-def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
+def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False, waits=True, sends=False):
     """Run the sync handler in the threadpool, acquiring the app-wide lock
-    unless it owns its lock sections. Return JSON payload or (status, payload)."""
+    unless it owns its lock sections. Return JSON payload or (status, payload).
+
+    ``waits``: a write like any other, refused until an interrupted one is
+    settled. ``sends``: it writes to Rekordbox and links what it wrote."""
 
     async def route(request):
         started = time.monotonic()
@@ -671,12 +693,7 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
             # one rule for every action on an event, whatever is added later
             whole = event_id is not None and request.method != "GET" and handler is not events_delete
             preview = handler in (events_delete, events_tracks_remove) and body.get("dry_run", True)
-            writes = (
-                request.method not in ("GET", "HEAD")
-                and handler not in (
-                    doctor_links_recover, doctor_links_accept, doctor_restore, settings_export, data_export)
-                and not preview
-            )
+            writes = waits and request.method not in ("GET", "HEAD") and not preview
             if owns_lock:
                 if writes:
                     with deps.lock:
@@ -684,9 +701,7 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
                         if whole:
                             _require_whole_event(deps, event_id)
                 return handler(deps, request, body)
-            sends = not preview and handler in (
-                duplicates_resolve, library_apply, events_apply, events_reapply, events_tracks_remove,
-                performances_export_playlist)
+            linking = sends and not preview
             with deps.lock:
                 told = deps.recovery_result
                 if writes:
@@ -700,12 +715,12 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
                     # the pending verification instead of inviting a replay:
                     # the message is the code of "nobody knows yet", never of
                     # "nothing was done".
-                    if sends and link_recovery.pending(deps.conn):
+                    if linking and link_recovery.pending(deps.conn):
                         log.warning("Interrupted %s (%s)", path, link_recovery.where(exc))
                         raise link_recovery.LinkRecoveryRequired("link_write_interrupted") from exc
                     raise
                 # a later write makes an outcome told before it old news
-                if sends and deps.recovery_result is told:
+                if linking and deps.recovery_result is told:
                     deps.recovery_result = None
                 return result
 
@@ -1038,8 +1053,10 @@ def _playlist_guard(deps, targets=()):
 
 
 def _source_syncer(deps, sources):
-    """Reserve the whole batch now, including playlists waiting their turn."""
-    _require_rekordbox(deps)
+    """Reserve the whole batch now, including playlists waiting their turn.
+    Without the music folder, every track would be taken for missing: asked for
+    again once Spotify has answered, a drive can leave meanwhile."""
+    _require_paths(deps)
     conn, client = deps.conn, _sync_client(deps)
     guard = _playlist_guard(deps, (("source", source["id"]) for source in sources))
 
@@ -1048,8 +1065,14 @@ def _source_syncer(deps, sources):
         with guard(key):
             cache, root = deps.cache(), deps.storage_root
         return library_service.sync_one_source(
-            conn, client, cache, root, source, lock=guard(key)
+            conn, client, cache, root, source, lock=reachable(key)
         )
+
+    @contextmanager
+    def reachable(key):
+        with guard(key):
+            _require_paths(deps)
+            yield
 
     return sync
 
@@ -1256,7 +1279,7 @@ def status_get(deps, request, body):
 # --- library tracks ----------------------------------------------------------------
 
 
-_CANDIDATE_LIMIT = 10  # ReMatchModal shows a shortlist, not the collection
+_CANDIDATE_LIMIT = 10  # the interface shows a shortlist, not the collection
 
 
 def _analysed(row) -> bool | None:
@@ -1638,7 +1661,7 @@ def events_track_remove(deps, request, body):
     event = _get_event(deps, request.path_params["event_id"])
     track_id = request.path_params["track_id"]
     row = _get_event_track(deps, event, track_id)
-    if row["status"] == "applied":
+    if events_service.settled_status(row) == "applied":  # gone from the playlist or not
         # (was 'imported' — a status the events vocabulary never produces,
         # so the guard was dead; found in owner testing 2026-07-07)
         raise ConflictError(
@@ -2045,18 +2068,16 @@ def events_delete(deps, request, body):
 
 def missing_list(deps, request, body):
     scope = request.path_params["scope"]
-    if scope == "collection":
-        _require_rekordbox(deps)
-    user_roots = request.query_params.getlist("root")
-    entries = missing_service.list_missing(
-        deps.conn,
-        scope,
-        cache=deps.cache() if deps.db_path else None,
-        storage_root=deps.storage_root or None,
-        user_roots=user_roots,
-    )
-    _decorate_acquisition(deps, entries)
-    return {"scope": scope, "entries": entries}
+    with deps.lock:
+        if scope == "collection":
+            _require_rekordbox(deps)
+        root = deps.storage_root or None
+        entries = missing_service.list_missing(
+            deps.conn, scope, cache=deps.cache() if deps.db_path else None, storage_root=root
+        )
+        _decorate_acquisition(deps, entries)
+    # hundreds of files to open: the rest of the app does not wait for it
+    return {"scope": scope, "entries": missing_service.add_leads(entries, root)}
 
 
 def _local_audio(body, *, instead_of: str | None = None) -> Path:
@@ -2079,12 +2100,6 @@ def missing_status(deps, request, body):
     return missing_service.set_missing_status(
         deps.conn, scope, row_id, status, path=path, sha256=_file_sha256(path)
     )
-
-
-def missing_restore(deps, request, body):
-    scope, row_id = request.path_params["scope"], request.path_params["row_id"]
-    _require_whole_event_of(deps, scope, row_id)
-    return missing_service.restore_missing(deps.conn, scope, row_id)
 
 
 def _missing_row(deps, content_id: str) -> dict:
@@ -2219,8 +2234,9 @@ def acquisition_arl_delete(deps, request, body):
 
 def acquisition_deezer_search(deps, request, body):
     """Manual-search panel backend: public Deezer catalogue, no credentials."""
-    if not deps.settings.get("deezer_acquisition_enabled"):
-        raise ValueError("Deezer acquisition is disabled")
+    with deps.lock:
+        if not deps.settings.get("deezer_acquisition_enabled"):
+            raise ValueError("Deezer acquisition is disabled")
     query = (request.query_params.get("q") or "").strip()
     if not query:
         raise ValueError("missing required query parameter 'q'")
@@ -2228,17 +2244,32 @@ def acquisition_deezer_search(deps, request, body):
 
 
 def acquisition_component_install(deps, request, body):
-    if not deps.settings.get("deezer_acquisition_enabled"):
-        raise ValueError("enable Deezer acquisition before installing the component")
-    return {"component": deps.acquisition_installer(deps.data_dir)}
+    with deps.lock:
+        if not deps.settings.get("deezer_acquisition_enabled"):
+            raise ValueError("enable Deezer acquisition before installing the component")
+    with deps.install_lock:
+        return {"component": deps.acquisition_installer(deps.data_dir)}
 
 
 def acquisition_web_component_install(deps, request, body):
+    @contextmanager
+    def idle():
+        """Nothing may be running the version that goes away."""
+        with deps.lock:
+            _require_idle_web_audio(deps)
+            yield
+
+    with idle():
+        pass  # said at once, not after the download
+    with deps.install_lock:
+        return web_audio.install_component(deps.data_dir, swapping=idle)
+
+
+def _require_idle_web_audio(deps):
     if not deps.settings.get("web_audio_enabled"):
         raise LinkError("web_audio_component_disabled")
     if deps.conn.execute("SELECT 1 FROM acquisition_jobs WHERE provider IN ('youtube', 'soundcloud') AND status = 'running'").fetchone() or deps.conn.execute("SELECT 1 FROM event_link_imports WHERE source_provider IN ('youtube', 'soundcloud') AND state = 'resolving'").fetchone():
-        raise ConflictError("Wait for web audio work to finish before updating its component")
-    return web_audio.install_component(deps.data_dir)
+        raise ConflictError("web_audio_busy")
 
 
 def _acquisition_entry(
@@ -2635,10 +2666,13 @@ def _run_acquisition_job(
                 table = {"library": "library_tracks", "event": "event_tracks"}[scope]
                 conn.execute(
                     f"UPDATE {table} SET status = 'acquisition_failed', "
-                    "updated_at = datetime('now') WHERE id = ? AND status IN ('missing', 'acquisition_failed', 'purchase_link_unavailable', 'manual_relink_needed')",
+                    "updated_at = datetime('now') WHERE id = ? AND status IN ('missing', 'acquisition_failed', 'purchase_link_unavailable')",
                     (ref,),
                 )
             error = _acquisition_error_text(exc)
+            # the reason code if it is one: a message can quote a title or a path
+            log.warning("download %s of %s failed: %s", job_id, job["provider"],
+                        error if re.fullmatch("[a-z_]+", error) else link_recovery.where(exc))
             job = _update_job(conn, job_id, status="failed", error=error)
         if progress is not None:
             progress.done(id=job_id, status="failed", error=error)
@@ -3212,16 +3246,38 @@ def _export_destination(deps, body):
     return dest
 
 
+def _reach(path: Path, *, write: bool = False) -> None:
+    """The first time, macOS asks the user before it opens Documents, the Desktop
+    or a drive, and the call waits for the answer. Asked for before the lock, so
+    that nothing else waits with it."""
+    try:
+        if write:
+            tempfile.TemporaryFile(dir=path.parent).close()
+        else:
+            path.open("rb").close()
+    except PermissionError as exc:
+        raise ConflictError("file_access_denied") from exc
+
+
+def _machine_paths(deps) -> dict:
+    """Where things are on this computer, now: a database that replaces this one
+    knows where they were, then or on another computer."""
+    paths = {key: deps.settings.get(key) for key in _PATH_SETTINGS}
+    return {key: value for key, value in paths.items() if value}
+
+
 def settings_export(deps, request, body):
     """5.10 settings export: ONE JSON file, written by the sidecar (the
     webview has no fs access). OAuth tokens are not settings - they live in
     the encrypted SecretsStore and are never in this file (3.6)."""
-    dest = _export_destination(deps, body)
-    payload = {
-        "kind": SETTINGS_EXPORT_KIND,
-        "version": 1,
-        "settings": deps.settings.all(),
-    }
+    _reach(_body_path(body), write=True)
+    with deps.lock:
+        dest = _export_destination(deps, body)
+        payload = {
+            "kind": SETTINGS_EXPORT_KIND,
+            "version": 1,
+            "settings": deps.settings.all(),
+        }
     with appdb.staged_export(dest, overwrite=True) as staged:
         staged.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     return {"path": str(dest)}
@@ -3235,9 +3291,9 @@ def settings_import(deps, request, body):
     try:
         payload = json.loads(source.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise ValueError(f"not a Syncbox settings export: {exc}") from exc
+        raise ValueError("settings_file_unreadable") from exc
     if not isinstance(payload, dict) or payload.get("kind") != SETTINGS_EXPORT_KIND:
-        raise ValueError("not a Syncbox settings export")
+        raise ValueError("settings_file_unreadable")
     values = payload.get("settings")
     if not isinstance(values, dict):
         raise TypeError("settings export carries no settings object")
@@ -3250,7 +3306,8 @@ def settings_import(deps, request, body):
             if why:
                 skipped[key] = why
                 del incoming[key]
-    settings = deps.settings.update(incoming)
+    with deps.lock:
+        settings = deps.settings.update(incoming)
     return {"applied": sorted(incoming), "skipped": skipped, "settings": settings}
 
 
@@ -3258,10 +3315,12 @@ def data_export(deps, request, body):
     """All-data export (5.10): VACUUM INTO writes one coherent snapshot. An
     existing destination needs the explicit overwrite flag - the UI's native
     save dialog already asked; the sidecar never clobbers silently."""
-    dest = _export_destination(deps, body)
-    with appdb.staged_export(dest, overwrite=body.get("overwrite") is True) as staged:
-        appdb.export_data(deps.conn, staged)
-        appdb.validate_import_source(staged)
+    _reach(_body_path(body), write=True)
+    with deps.lock:
+        dest = _export_destination(deps, body)
+        with appdb.staged_export(dest, overwrite=body.get("overwrite") is True) as staged:
+            appdb.export_data(deps.conn, staged)
+            appdb.validate_import_source(staged)
     return {"path": str(dest)}
 
 
@@ -3283,7 +3342,7 @@ def _replace_app_database(deps):
             "SELECT 1 FROM acquisition_jobs WHERE status = 'running' LIMIT 1"
         ).fetchone()
     ):
-        raise ConflictError("Wait for the active acquisition before replacing application data")
+        raise ConflictError("acquisition_active")
 
     deps.db_generation += 1
     for current in (worker, deps.link_import_worker):
@@ -3301,16 +3360,43 @@ def _replace_app_database(deps):
         deps._cache_db = None
 
 
+def _data_file(deps, body) -> Path:
+    """The file of an all-data import, once every check of the import passed."""
+    if deps.app_db_path is None:
+        raise ValueError("all-data import needs a file-backed app DB")
+    source = _body_path(body, must_exist=True)
+    if source.samefile(deps.app_db_path):
+        raise ValueError("data_file_live")
+    _reach(source)
+    try:
+        appdb.validate_restore_source(source)
+    except ValueError as exc:
+        log.warning("data file refused: %s", exc)
+        newer = isinstance(exc, appdb.NewerSchemaError)
+        raise ValueError("data_file_newer" if newer else "data_file_unreadable") from exc
+    return source
+
+
+def data_inspect(deps, request, body):
+    """What an import would replace, before it is agreed to. Reads only."""
+    source = _data_file(deps, body)
+    then = appdb.count_file(source)
+    with deps.lock:
+        return {"now": appdb.count_rows(deps.conn), "then": then}
+
+
 def data_import(deps, request, body):
     """All-data import (5.10): the incoming file is checked (Syncbox schema +
     integrity_check in appdb.import_data), the current DB is safety-backed-up,
     then the live connection swaps to the new file - open_app_db migrates it,
-    so an export from an older version imports fine."""
-    if deps.app_db_path is None:
-        raise ValueError("all-data import needs a file-backed app DB")
-    source = _body_path(body, must_exist=True)
-    with _replace_app_database(deps):
-        backup = appdb.import_data(deps.app_db_path, source)
+    so an export from an older version imports fine. The folders of this
+    computer hold: those of the file are the ones of another."""
+    source = _data_file(deps, body)
+    with deps.lock:
+        paths = _machine_paths(deps)
+        with _replace_app_database(deps):
+            backup = appdb.import_data(deps.app_db_path, source, settings=paths)
+    log.info("all data replaced, the previous one is in %s", backup.name if backup else "none")
     return {"backup": str(backup) if backup else None}
 
 
@@ -3334,7 +3420,7 @@ def _performances_refresh(deps) -> dict:
     if deps.performance_metadata_lock.acquire(blocking=False):
         try:
             info['resolved_titles'] = performances.resolve_spotify_titles(
-                conn, client if signed_in else None, lock=deps.lock,
+                conn, client if signed_in else None, lock=deps.lock, asked=deps.spotify_asked,
                 current=lambda: (
                     deps.conn is conn and deps.db_generation == generation
                     and not link_recovery.pending(conn)
@@ -3561,30 +3647,102 @@ def doctor_links_accept(deps, request, body):
 
 
 def doctor_backups(deps, request, body):
-    _require_storage(deps)
-    return {"backups": list_backups(deps.backups_root, verify_hashes=False)}
+    _require_mounted_storage(deps)  # an unplugged drive is not "no backup"
+    root = deps.backups_root
+    return {
+        "folder": str(root),
+        "backups": [
+            # what this quick look finds wrong now is worth more than a past check
+            {**one, **(deps.checked_backups.get(root / one["name"], {})
+                       if one["verification"] == "unchecked" else {})}
+            for one in list_backups(root, verify_hashes=False)
+        ],
+    }
+
+
+def doctor_backup_check(deps, request, body):
+    """Read a backup in full, and say what going back to it would change. Same
+    checks as the restore, which makes them again. Outside the lock: a backup
+    can weigh hundreds of megabytes."""
+    with deps.lock:
+        _require_rekordbox(deps)
+        _require_mounted_storage(deps)
+        root, db_path, app_db = deps.backups_root, Path(deps.db_path), deps.app_db_path
+        now = appdb.count_rows(deps.conn)
+    name = request.path_params["name"]
+    found = {"verified": False}
+    answer = {}
+    try:
+        source, manifest = verify_backup(name, root, db_path)
+        copy = source / "syncbox" / Path(app_db).name if app_db else None
+        if copy and not copy.is_file():
+            raise ValueError("no Syncbox database")
+        if copy:
+            appdb.validate_restore_source(copy)
+        with tempfile.TemporaryDirectory(prefix="syncbox-check-") as directory:
+            # never in place: SQLite could leave a file beside it, and the
+            # backup would not match its own list of files any more
+            for part in source.glob(f"{db_path.name}*"):
+                shutil.copyfile(part, Path(directory) / part.name)
+            state = live_digests(db_path)
+            then_db = Path(directory) / db_path.name
+            answer = {
+                "now": {**(count_rows(db_path) or {}), **now},
+                "then": {
+                    **(count_rows(then_db) or {}),
+                    **(appdb.count_file(copy) if copy else {}),
+                },
+                "changed": count_changed(db_path, then_db),
+                "live": is_live(manifest, db_path, state),
+                # the same as before a restore whose answer was lost: it did
+                # not happen. Neither this nor live: nobody can tell
+                "state": "+".join(state.values()),
+            }
+        found = {"verification": "verified", "verified": True}
+    except ValueError as exc:
+        newer = isinstance(exc, appdb.NewerSchemaError)
+        found["verification"] = "newer" if newer else "invalid"
+        log.warning("backup %s failed its check: %s", name, exc)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError("backup_gone") from exc
+    except (OSError, sqlite3.Error) as exc:
+        # a full disk, or one that does not answer: the copy may be good
+        log.warning("backup %s could not be checked: %s", name, link_recovery.where(exc))
+        raise ConflictError("backup_unreadable") from exc
+    deps.checked_backups[root / name] = found
+    return {**found, **answer}
 
 
 def doctor_restore(deps, request, body):
     _require_rekordbox(deps)
+    _require_mounted_storage(deps)
     name = request.path_params["name"]
     backups_root = deps.backups_root
     db_path = deps.db_path
     cache = deps.cache()
-    if deps.app_db_path is None:
-        snapshot = restore_backup(
-            name, backups_root, db_path, journal_dir=deps.data_dir
-        )
-    else:
-        with _replace_app_database(deps):
+    paths = _machine_paths(deps)
+    try:
+        if deps.app_db_path is None:
             snapshot = restore_backup(
-                name,
-                backups_root,
-                db_path,
-                app_db_path=deps.app_db_path,
-                journal_dir=deps.data_dir,
-                validate_app=appdb.validate_restore_source,
+                name, backups_root, db_path, journal_dir=deps.data_dir
             )
+        else:
+            with _replace_app_database(deps):
+                snapshot = restore_backup(
+                    name,
+                    backups_root,
+                    db_path,
+                    app_db_path=deps.app_db_path,
+                    journal_dir=deps.data_dir,
+                    validate_app=appdb.validate_restore_source,
+                    prepare_app=lambda staged: appdb.write_settings(staged, paths),
+                )
+    except ValueError as exc:
+        log.warning("backup %s was not restored: %s", name, exc)
+        newer = isinstance(exc, appdb.NewerSchemaError)
+        raise ValueError("backup_newer" if newer else "backup_invalid") from exc
+    except FileNotFoundError as exc:
+        raise FileNotFoundError("backup_gone") from exc
     cache.invalidate()
     deps._cache = None
     deps._cache_db = None
@@ -3649,7 +3807,7 @@ _PLAYLISTS_MAX_PAGES = 20  # 50/page bounds one request to 1,000 playlists.
 
 def spotify_playlists(deps, request, body):
     """R5 (owner-approved 2026-07-07): the connected account's playlists for
-    the AddSourceModal picker - read-only /me/playlists walk (the existing
+    the picker that follows a playlist - read-only /me/playlists walk (the existing
     read scopes cover it, 5.9 D3). Link-paste stays the other add path.
     409 spotify_not_connected / 502 spotify_api_error map automatically."""
     client = _sync_client(deps)
@@ -3756,7 +3914,7 @@ def spotify_disconnect(deps, request, body):
 
 
 def spotify_playlist_preview(deps, request, body):
-    """G5: read-only playlist preview for AddSourceModal, resolved BEFORE
+    """G5: read-only preview of a playlist to follow, resolved BEFORE
     following. 409 spotify_not_connected / 502 spotify_api_error map
     automatically (404 = private playlist, actionable)."""
     client = _sync_client(deps)
@@ -3778,14 +3936,12 @@ def spotify_playlist_preview(deps, request, body):
 
 
 def routes(deps: Deps) -> list[Route]:
-    def r(path: str, handler, methods: list[str], *, owns_lock=False) -> Route:
-        return Route(
-            path, _endpoint(deps, path, handler, owns_lock=owns_lock), methods=methods
-        )
+    def r(path: str, handler, methods: list[str], **rules) -> Route:
+        return Route(path, _endpoint(deps, path, handler, **rules), methods=methods)
 
     return [
         r("/api/status", status_get, ["GET"], owns_lock=True),
-        r("/api/acquisition/web-audio/install", acquisition_web_component_install, ["POST"]),
+        r("/api/acquisition/web-audio/install", acquisition_web_component_install, ["POST"], owns_lock=True),
         r("/api/sources", sources_list, ["GET"]),
         r("/api/sources", sources_add, ["POST"]),
         r("/api/sources/sync", sources_sync_all, ["POST"], owns_lock=True),
@@ -3793,7 +3949,7 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/sources/{source_id:int}", sources_remove, ["DELETE"]),
         r("/api/sources/{source_id:int}/sync", sources_sync_one, ["POST"], owns_lock=True),
         r("/api/library/tracks", library_tracks, ["GET"]),
-        r("/api/library/apply", library_apply, ["POST"]),
+        r("/api/library/apply", library_apply, ["POST"], sends=True),
         r("/api/library/tracks/tags", tracks_tag_delta, ["POST"]),
         r("/api/library/tracks/{track_id:int}/candidates", track_candidates, ["GET"]),
         r("/api/library/tracks/{track_id:int}/match", track_match_manual, ["POST"]),
@@ -3845,12 +4001,12 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/events/{event_id:int}/claim", events_claim, ["POST"]),
         r("/api/events/{event_id:int}/unlisted", events_unlisted, ["GET"]),
         r("/api/events/{event_id:int}/unlisted/trash", events_unlisted_trash, ["POST"]),
-        r("/api/events/{event_id:int}/apply", events_apply, ["POST"]),
-        r("/api/events/{event_id:int}/reapply", events_reapply, ["POST"]),
+        r("/api/events/{event_id:int}/apply", events_apply, ["POST"], sends=True),
+        r("/api/events/{event_id:int}/reapply", events_reapply, ["POST"], sends=True),
         r(
             "/api/events/{event_id:int}/tracks/remove",
             events_tracks_remove,
-            ["POST"],
+            ["POST"], sends=True,
         ),
         r("/api/events/{event_id:int}/delete", events_delete, ["POST"]),
         r("/api/performances", performances_list, ["GET"], owns_lock=True),
@@ -3865,21 +4021,20 @@ def routes(deps: Deps) -> list[Route]:
         r(
             "/api/performances/{performance_id:int}/export-playlist",
             performances_export_playlist,
-            ["POST"],
+            ["POST"], sends=True,
         ),
         r("/api/missing/collection/{content_id}/relink", missing_relink, ["POST"]),
         r("/api/missing/collection/{content_id}/remove", missing_remove, ["POST"]),
-        r("/api/missing/{scope}", missing_list, ["GET"]),
+        r("/api/missing/{scope}", missing_list, ["GET"], owns_lock=True),
         r("/api/missing/{scope}/{row_id:int}/status", missing_status, ["POST"]),
-        r("/api/missing/{scope}/{row_id:int}/restore", missing_restore, ["POST"]),
         r("/api/acquisition/deezer", acquisition_status, ["GET"]),
-        r("/api/acquisition/deezer/search", acquisition_deezer_search, ["GET"]),
+        r("/api/acquisition/deezer/search", acquisition_deezer_search, ["GET"], owns_lock=True),
         r("/api/acquisition/deezer/arl", acquisition_arl_set, ["PUT"]),
         r("/api/acquisition/deezer/arl", acquisition_arl_delete, ["DELETE"]),
         r(
             "/api/acquisition/component/install",
             acquisition_component_install,
-            ["POST"],
+            ["POST"], owns_lock=True,
         ),
         r("/api/acquisition/jobs", acquisition_job_start, ["POST"]),
         r("/api/acquisition/jobs", acquisition_jobs_list, ["GET"]),
@@ -3887,7 +4042,7 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/acquisition/jobs/{job_id:int}", acquisition_job_get, ["GET"]),
         r("/api/duplicates", duplicates_list, ["GET"]),
         r("/api/collection/summary", collection_summary, ["GET"]),
-        r("/api/duplicates/resolve", duplicates_resolve, ["POST"]),
+        r("/api/duplicates/resolve", duplicates_resolve, ["POST"], sends=True),
         r("/api/duplicates/dismiss", duplicates_dismiss, ["POST"]),
         r("/api/untagged", untagged_list, ["GET"]),
         r("/api/untagged/tag", untagged_tag, ["POST"]),
@@ -3897,15 +4052,17 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/mytags", mytags_get, ["GET"]),
         r("/api/settings", settings_get, ["GET"]),
         r("/api/settings", settings_update, ["PUT"]),
-        r("/api/settings/export", settings_export, ["POST"]),
-        r("/api/settings/import", settings_import, ["POST"]),
-        r("/api/data/export", data_export, ["POST"]),
-        r("/api/data/import", data_import, ["POST"]),
-        r("/api/doctor/links/recover", doctor_links_recover, ["POST"]),
+        r("/api/settings/export", settings_export, ["POST"], owns_lock=True, waits=False),
+        r("/api/settings/import", settings_import, ["POST"], owns_lock=True),
+        r("/api/data/export", data_export, ["POST"], owns_lock=True, waits=False),
+        r("/api/data/inspect", data_inspect, ["POST"], owns_lock=True),
+        r("/api/data/import", data_import, ["POST"], owns_lock=True),
+        r("/api/doctor/links/recover", doctor_links_recover, ["POST"], waits=False),
         r("/api/doctor/links/review", doctor_links_review, ["GET"]),
-        r("/api/doctor/links/accept", doctor_links_accept, ["POST"]),
+        r("/api/doctor/links/accept", doctor_links_accept, ["POST"], waits=False),
         r("/api/doctor/backups", doctor_backups, ["GET"]),
-        r("/api/doctor/backups/{name}/restore", doctor_restore, ["POST"]),
+        r("/api/doctor/backups/{name}/check", doctor_backup_check, ["GET"], owns_lock=True),
+        r("/api/doctor/backups/{name}/restore", doctor_restore, ["POST"], waits=False),
         r("/api/doctor/logs", doctor_logs, ["GET"]),
         r("/api/spotify/authorize", spotify_authorize, ["GET"]),
         r("/api/spotify/session", spotify_disconnect, ["DELETE"]),

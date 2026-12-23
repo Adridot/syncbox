@@ -9,6 +9,7 @@ import NoticeBar from './components/NoticeBar.vue'
 import RecoveryModal from './components/RecoveryModal.vue'
 import SetupOverlay from './components/SetupOverlay.vue'
 import TitleBar from './components/TitleBar.vue'
+import { announcement } from './lib/announce'
 import { useDownloadsStore } from './stores/downloads'
 import { useSettingsStore } from './stores/settings'
 import { useStatusStore } from './stores/status'
@@ -60,7 +61,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 <template>
   <div class="app">
-    <TitleBar :inert="settings.setupOpen" />
+    <p class="sr-only" role="status">{{ announcement }}</p>
+    <TitleBar :inert="settings.setupOpen || status.backendDown" />
     <main class="main" :inert="settings.setupOpen">
       <p v-if="status.recoveryPending" class="no-folders" role="alert">
         <template v-if="status.recovery?.kind">
@@ -82,7 +84,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
            silently (useRefreshOnReturn) -->
       <router-view v-if="status.loaded" v-slot="{ Component }">
         <keep-alive>
-          <component :is="Component" class="screen" />
+          <component :is="Component" class="screen" :inert="status.backendDown" />
         </keep-alive>
       </router-view>
       <BackendDownOverlay v-if="status.backendDown" />

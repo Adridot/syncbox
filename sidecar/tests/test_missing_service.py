@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from syncbox import appdb, missing_service, repos
+from syncbox import appdb, missing_service, relink, repos
 from syncbox.missing_service import (
     AnlzConsentRequired,
     list_missing,
+    add_leads,
     relink_collection_file,
-    restore_missing,
     set_missing_status,
 )
 
@@ -81,27 +81,24 @@ def test_library_scope_lists_missing_family_only_with_gated_links(conn):
     seed_library(
         conn,
         ["missing", "acquisition_failed", "purchase_link_unavailable",
-         "manual_relink_needed", "matched", "removed_from_source", "ignored"],
+         "matched", "removed_from_source", "ignored"],
     )
-    entries = list_missing(conn, "library")
+    entries = add_leads(list_missing(conn, "library"), None)
     assert [e["status"] for e in entries] == [
         "missing", "acquisition_failed", "purchase_link_unavailable",
-        "manual_relink_needed"
     ]
-    # B2 remains available after an acquisition failure. The manual-relink
-    # failure does not expose links, and removed_from_source never reaches the
-    # center.
-    for entry in entries[:3]:
+    # B2 remains available after an acquisition failure, and
+    # removed_from_source never reaches the center.
+    for entry in entries:
         assert len(entry["purchase_links"]) == 2
     assert {l["store"] for l in entries[0]["purchase_links"]} == {"Beatport", "Bandcamp"}
     assert entries[0]["spotify_track_id"] == "t0"
-    assert entries[3]["purchase_links"] == []
 
 
 def test_event_scope_lists_missing_event_tracks(conn):
     seed_event_track(conn, "missing")
     seed_event_track(conn, "applied")
-    entries = list_missing(conn, "event")
+    entries = add_leads(list_missing(conn, "event"), None)
     assert len(entries) == 1
     assert entries[0]["scope"] == "event"
     assert entries[0]["title"] == "First Dance"
@@ -123,9 +120,8 @@ def test_collection_scope_reads_snapshot_file_missing_rows(conn, tmp_path):
              "file_path": "spotify:track:4uLU6hMCjMI75M1A2tKUQC"},
         ]
     )
-    entries = list_missing(
-        conn, "collection", cache=cache, storage_root=tmp_path / "storage"
-    )
+    storage = tmp_path / "storage"
+    entries = add_leads(list_missing(conn, "collection", cache=cache, storage_root=storage), storage)
     assert [e["content_id"] for e in entries] == ["C1"]
     assert entries[0]["status"] == "missing"
     assert len(entries[0]["purchase_links"]) == 2
@@ -136,30 +132,29 @@ def test_collection_scope_reads_snapshot_file_missing_rows(conn, tmp_path):
         list_missing(conn, "nope")
 
 
-def test_relink_candidates_come_from_inbox_and_user_roots(conn, tmp_path):
-    tracks = seed_library(conn, ["missing"])
+def test_relink_candidates_come_from_files_opened_once(conn, tmp_path, monkeypatch):
+    tracks = seed_library(conn, ["missing"] * 5)
     storage = tmp_path / "storage"
     inbox = storage / "_syncbox" / "inbox"
     inbox.mkdir(parents=True)
     (inbox / "deadmau5 - Song 0.mp3").write_bytes(b"\x00")
-    user_dir = tmp_path / "downloads"
-    user_dir.mkdir()
-    (user_dir / "deadmau5 - Song 0 (extended).mp3").write_bytes(b"\x00")
+    (inbox / "._deadmau5 - Song 0.mp3").write_bytes(b"macOS")  # beside each file on some drives
     acquisition_dir = storage / "_syncbox" / "acquisition" / "job-1"
     acquisition_dir.mkdir(parents=True)
     (acquisition_dir / "deadmau5 - Song 0 (acquired).mp3").write_bytes(b"\x00")
 
-    entries = list_missing(
-        conn, "library", storage_root=storage, user_roots=[user_dir]
-    )
+    opened = []
+    monkeypatch.setattr(relink, "_file_tags", lambda path: opened.append(path) or (None, None))
+    entries = add_leads(list_missing(conn, "library", storage_root=storage), storage)
+    assert len(opened) == 2  # not once per track
     paths = [c["path"] for c in entries[0]["relink_candidates"]]
     assert any("inbox" in p for p in paths)
     assert any("acquisition" in p for p in paths)
-    assert any("downloads" in p for p in paths)
+    assert len(paths) == 2
     assert tracks[0]["status"] == "missing"
 
     # without roots there is no scan at all
-    no_roots = list_missing(conn, "library")
+    no_roots = add_leads(list_missing(conn, "library"), None)
     assert no_roots[0]["relink_candidates"] == []
 
 
@@ -168,9 +163,6 @@ def test_relink_candidates_come_from_inbox_and_user_roots(conn, tmp_path):
 
 def test_transitions_missing_to_resolutions_and_failures(conn):
     tracks = seed_library(conn, ["missing", "missing", "missing"])
-    assert set_missing_status(conn, "library", tracks[0]["id"], "purchase_linked")[
-        "status"
-    ] == "purchase_linked"
     relinked = set_missing_status(
         conn, "library", tracks[1]["id"], "relinked", path="/music/mine.mp3"
     )
@@ -183,39 +175,31 @@ def test_transitions_missing_to_resolutions_and_failures(conn):
     )
     assert failed["status"] == "purchase_link_unavailable"
     # a failure status is still missing-family: it can be resolved later
-    assert set_missing_status(conn, "library", tracks[2]["id"], "purchase_linked")[
-        "status"
-    ] == "purchase_linked"
+    assert set_missing_status(conn, "library", tracks[2]["id"], "ignored")["status"] == "ignored"
 
 
-def test_ignored_stores_prior_and_restore_returns_it_never_new(conn):
+def test_ignored_stores_prior(conn):
     tracks = seed_library(conn, ["missing"])
     ignored = set_missing_status(conn, "library", tracks[0]["id"], "ignored")
     assert ignored["status"] == "ignored"
     assert ignored["prior_status"] == "missing"
-    restored = restore_missing(conn, "library", tracks[0]["id"])
-    assert restored["status"] == "missing"  # never 'new' (D22)
-    assert restored["prior_status"] is None
-    with pytest.raises(ValueError):
-        restore_missing(conn, "library", tracks[0]["id"])  # nothing stored
 
 
 def test_event_scope_transitions_share_the_same_rules(conn):
     row_id = seed_event_track(conn, "missing")
     assert set_missing_status(conn, "event", row_id, "ignored")["prior_status"] == "missing"
-    assert restore_missing(conn, "event", row_id)["status"] == "missing"
 
 
 def test_invalid_transitions_are_rejected(conn):
     tracks = seed_library(conn, ["matched", "missing"])
     with pytest.raises(ValueError, match="not a missing-family"):
-        set_missing_status(conn, "library", tracks[0]["id"], "purchase_linked")
+        set_missing_status(conn, "library", tracks[0]["id"], "ignored")
     with pytest.raises(ValueError, match="invalid missing resolution"):
         set_missing_status(conn, "library", tracks[1]["id"], "imported")
     with pytest.raises(ValueError):
-        set_missing_status(conn, "collection", 1, "purchase_linked")
+        set_missing_status(conn, "collection", 1, "ignored")
     with pytest.raises(KeyError):
-        set_missing_status(conn, "library", 99999, "purchase_linked")
+        set_missing_status(conn, "library", 99999, "ignored")
     # a relink that forgets its file is what used to lose the track
     with pytest.raises(ValueError, match="a path goes with"):
         set_missing_status(conn, "library", tracks[1]["id"], "relinked")

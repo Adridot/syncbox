@@ -2,7 +2,7 @@
    while the review is open, including between the click and the engine taking
    its lock: the difference is shown, and a new plan needs a new agreement. */
 
-import { type Ref, computed, onMounted, ref, watch } from 'vue'
+import { type Ref, computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { ApiError, NetworkError } from '../api/client'
@@ -13,9 +13,18 @@ import { describeError } from './errors'
    second click of a double click must not reach it.
    ponytail: the default delay of macOS, longer if someone set theirs slower */
 const DOUBLE_CLICK_MS = 500
-export function useDoubleClickGuard(): Ref<boolean> {
+/** `shown`: what brings the button back under the pointer, and guards it anew */
+export function useDoubleClickGuard(shown: () => unknown = () => null): Ref<boolean> {
   const ready = ref(false)
-  onMounted(() => setTimeout(() => (ready.value = true), DOUBLE_CLICK_MS))
+  watch(
+    shown,
+    (_now, _was, onCleanup) => {
+      ready.value = false
+      const timer = setTimeout(() => (ready.value = true), DOUBLE_CLICK_MS)
+      onCleanup(() => clearTimeout(timer))
+    },
+    { immediate: true },
+  )
   return ready
 }
 

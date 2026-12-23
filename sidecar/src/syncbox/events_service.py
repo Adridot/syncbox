@@ -551,7 +551,7 @@ def claim_staged_files(conn, event) -> list[dict]:
     for track in tracks:
         if track["staging_file_path"]:
             claims.setdefault(_real_path(track["staging_file_path"], folders), _isrc(track["isrc"]))
-    files = sorted(relink.iter_audio_files([staging]))
+    files = relink.read_files([staging])
     now = _now()
     claimed = []
     for track in tracks:
@@ -579,7 +579,7 @@ def claim_staged_files(conn, event) -> list[dict]:
             "isrc": track["isrc"],
         }
         scored = sorted(
-            ((relink.score_candidate(want, path), str(path)) for path in files),
+            ((relink.score_candidate(want, file), str(file[0])) for file in files),
             key=lambda pair: (-pair[0], pair[1]),
         )
         isrc = _isrc(track["isrc"])

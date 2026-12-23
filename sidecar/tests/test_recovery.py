@@ -259,6 +259,13 @@ def test_startup_releases_instance_on_blocked_recovery(monkeypatch):
     socket.close.assert_called_once_with()
 
 
+def test_a_failed_start_leaves_its_cause_in_the_log(monkeypatch, caplog):
+    monkeypatch.setattr(server, "bind_api_socket", Mock())
+    monkeypatch.setattr(__main__, "compose", Mock(side_effect=RuntimeError("schema 21 is newer")))
+    assert __main__.main([]) == 1
+    assert "schema 21 is newer" in caplog.text
+
+
 @pytest.mark.parametrize("operation", ["restore", "import"])
 @pytest.mark.parametrize("running_row", [True, False])
 def test_database_swap_refuses_active_downloads(deps, operation, running_row):
@@ -273,11 +280,12 @@ def test_database_swap_refuses_active_downloads(deps, operation, running_row):
         deps.acquisition_worker.active = True
     original = deps.conn
     request = SimpleNamespace(path_params={"name": "unreached"})
-    with deps.lock, pytest.raises(api.ConflictError, match="active acquisition"):
+    with deps.lock, pytest.raises(api.ConflictError, match="acquisition_active"):
         if operation == "restore":
             api.doctor_restore(deps, request, {})
         else:
-            api.data_import(deps, request, {"path": str(deps.app_db_path)})
+            exported = appdb.export_data(deps.conn, deps.data_dir / "exported.db")
+            api.data_import(deps, request, {"path": str(exported)})
     assert deps.db_generation == 0
     assert deps.conn is original
     assert original.execute("SELECT 1").fetchone()[0] == 1
@@ -349,7 +357,7 @@ def test_invalid_restore_keeps_both_live_databases(deps):
     deps.settings.update({"language": "fr"})
     Path(deps.db_path).write_bytes(b"current")
     request = SimpleNamespace(path_params={"name": saved.name})
-    with deps.lock, pytest.raises(ValueError, match="newer than supported"):
+    with deps.lock, pytest.raises(ValueError, match="backup_newer"):
         api.doctor_restore(deps, request, {})
     assert deps.settings.get("language") == "fr"
     assert Path(deps.db_path).read_bytes() == b"current"
@@ -504,7 +512,7 @@ def test_restore_refuses_incomplete_schema_before_touching_live_files(deps):
     deps.settings.update({"language": "fr"})
     Path(deps.db_path).write_bytes(b"current")
     request = SimpleNamespace(path_params={"name": saved.name})
-    with deps.lock, pytest.raises(ValueError, match="canonical Syncbox schema"):
+    with deps.lock, pytest.raises(ValueError, match="backup_invalid"):
         api.doctor_restore(deps, request, {})
     assert deps.settings.get("language") == "fr"
     assert Path(deps.db_path).read_bytes() == b"current"

@@ -521,7 +521,6 @@ def test_an_event_to_finish_accepts_nothing_else(sent, monkeypatch):
         ("POST", f"{ROOT}/unlisted/trash", {"files": [{"path": "x", "mark": "x"}]}),
         ("POST", f"{ROOT}/apply", {"review": {}}), ("DELETE", f"{ROOT}/tracks/{track}", None),
         ("POST", f"{ROOT}/tracks/{track}/match", {"content_id": None}),
-        ("POST", f"/api/missing/event/{track}/restore", {}),
         ("POST", f"/api/missing/event/{track}/status", {"status": "wont_fix"}),
     ):
         refused = client.request(method, path, json=body)
@@ -724,3 +723,40 @@ def test_a_deletion_never_has_the_playlist_file_rewritten(tmp_path):
     event_delete._execute_rekordbox_plan(
         db, {"tag_id": None, "tracks": [], "playlists": [], "validation": {}}, tmp_path)
     assert db.playlist_xml is None
+
+
+def test_a_file_called_the_same_elsewhere_is_no_business_of_the_event(sent, tmp_path):
+    """"01 Intro.mp3" exists in a hundred albums."""
+    _, collection, client, audio, trash = sent
+    album = tmp_path / "album" / "Lumen - Riviera.wav"
+    album.parent.mkdir()
+    album.write_bytes((audio / "Lumen - Riviera.wav").read_bytes())
+    with closing(sqlite3.connect(collection)) as db, db:
+        db.execute("INSERT INTO djmdContent (ID, Title, FolderPath, rb_local_deleted)"
+                   " VALUES ('album', 'Another Riviera', ?, 0)", (str(album),))
+    plan = client.post(f"{ROOT}/delete", json={}).json()
+    assert "album" not in {track["content_id"] for track in plan["tracks"]}
+    assert _delete(client, plan).status_code == 200
+    assert _entry(collection, "Another Riviera")[1:] == (str(album), 0)
+    assert album.is_file() and sorted(trash) == ["Lumen - Ondes.wav", "Lumen - Riviera.wav"]
+
+
+def test_what_macos_writes_beside_a_file_goes_with_the_event(sent):
+    _, _, client, audio, trash = sent
+    (audio / "._Lumen - Riviera.wav").write_bytes(b"macOS")
+    assert client.get(f"{ROOT}/unlisted").json()["unlisted"] == []
+    plan = client.post(f"{ROOT}/delete", json={}).json()
+    assert not any("._" in path for path in plan["expected_file_deletions"])
+    assert _delete(client, plan).status_code == 200
+    assert not audio.exists() and sorted(trash) == ["Lumen - Ondes.wav", "Lumen - Riviera.wav"]
+
+
+def test_an_applied_track_that_left_the_playlist_is_still_in_rekordbox(sent):
+    """Its row says that it left, not that it was taken out: only the reviewed
+    removal may let go of it."""
+    deps, _, client, _, _ = sent
+    (track,) = _ids(client, "Riviera")
+    deps.conn.execute(
+        "UPDATE event_tracks SET prior_status = status, status = 'removed_upstream' WHERE id = ?", (track,))
+    assert client.delete(f"{ROOT}/tracks/{track}").status_code == 409
+    assert _ids(client, "Riviera") == [track]

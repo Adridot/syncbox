@@ -9,16 +9,45 @@ unrelated; the safety net for this DB is VACUUM INTO: the export/import path,
 and the copy an update makes before it migrates.
 """
 
+import json
+import logging
 import os
 import re
 import shutil
 import sqlite3
 import tempfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from importlib import resources
 from pathlib import Path
 
+class NewerSchemaError(ValueError):
+    """The file was written by a later Syncbox: it is not damaged."""
+
+
+# These say that the disk did not follow, nothing of the file.
+_DISK_ERRORS = {
+    sqlite3.SQLITE_BUSY,
+    sqlite3.SQLITE_CANTOPEN,
+    sqlite3.SQLITE_FULL,
+    sqlite3.SQLITE_IOERR,
+    sqlite3.SQLITE_LOCKED,
+    sqlite3.SQLITE_NOMEM,
+}
+
+
+@contextmanager
+def _judging(verdict: str):
+    """A failure to read a database condemns it, unless the disk is at fault."""
+    try:
+        yield
+    except sqlite3.DatabaseError as exc:
+        if (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF in _DISK_ERRORS:
+            raise OSError(f"the database could not be read: {exc}") from exc
+        raise ValueError(verdict) from exc
+
+
+log = logging.getLogger(__name__)
 _SCRIPT_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 
 
@@ -120,9 +149,14 @@ def open_app_db(db_path) -> sqlite3.Connection:
     conn = connect(db_path)
     try:
         current = conn.execute("PRAGMA user_version").fetchone()[0]
-        if 0 < current < _scripts()[-1][0]:
-            _save_before_upgrade(conn, Path(f"{db_path}.v{current}"), current)
+        copy = Path(f"{db_path}.v{current}")
+        latest = _scripts()[-1][0]
+        if 0 < current < latest:
+            _save_before_upgrade(conn, copy, current)
         migrate(conn)
+        if 0 < current < latest:
+            log.info("database upgraded from v%d to v%d, the old one is in %s",
+                     current, latest, copy.name)
         return conn
     except BaseException:
         conn.close()
@@ -195,13 +229,26 @@ def export_data(conn: sqlite3.Connection, dest) -> Path:
     return dest
 
 
-def import_data(db_path, source) -> Path | None:
+def write_settings(path: Path, values: dict) -> None:
+    """Set these in a database that is not in use yet, of any version."""
+    with closing(connect(path)) as conn:
+        conn.execute("BEGIN")
+        conn.executemany(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [(key, json.dumps(value)) for key, value in values.items()],
+        )
+        conn.execute("COMMIT")
+
+
+def import_data(db_path, source, *, settings=()) -> Path | None:
     """Atomically import a validated DB after taking a durable safety backup.
 
     Returns the safety backup path. The incoming file is validated (it must
     open and pass integrity_check) before anything is touched. The source is
     copied and revalidated in the destination directory, then ``os.replace``
-    publishes it atomically. Caller must reopen connections afterwards.
+    publishes it atomically. ``settings`` hold over the ones of the file.
+    Caller must reopen connections afterwards.
     """
     db_path = Path(db_path)
     source = Path(source).resolve(strict=True)
@@ -217,10 +264,9 @@ def import_data(db_path, source) -> Path | None:
     staged = Path(staged_name)
     try:
         shutil.copy2(source, staged)
-        try:
+        with _judging("not a valid Syncbox data export"):
             _prepare_import(staged)
-        except sqlite3.DatabaseError as exc:
-            raise ValueError("not a valid Syncbox data export") from exc
+        write_settings(staged, dict(settings))
         _fsync_file(staged)
 
         backup = None
@@ -239,14 +285,14 @@ def import_data(db_path, source) -> Path | None:
 
 def validate_import_source(path: Path) -> None:
     """Reject incompatible Syncbox snapshots before importing or restoring."""
-    try:
+    with _judging("not a valid SQLite data export"):
         probe = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         try:
             _check_integrity(probe)
             current = probe.execute("PRAGMA user_version").fetchone()[0]
             latest = _scripts()[-1][0]
             if current > latest:
-                raise ValueError(
+                raise NewerSchemaError(
                     f"import schema version {current} is newer than supported {latest}"
                 )
             is_syncbox = probe.execute(
@@ -256,8 +302,6 @@ def validate_import_source(path: Path) -> None:
                 raise ValueError("not a Syncbox data export")
         finally:
             probe.close()
-    except sqlite3.DatabaseError as exc:
-        raise ValueError("not a valid SQLite data export") from exc
 
 
 def validate_restore_source(path: Path) -> None:
@@ -266,10 +310,26 @@ def validate_restore_source(path: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="syncbox-restore-") as directory:
         probe = Path(directory) / "syncbox.db"
         shutil.copyfile(path, probe)
-        try:
+        with _judging("the backup cannot be migrated to this version"):
             _prepare_import(probe)
-        except sqlite3.DatabaseError as exc:
-            raise ValueError("the backup cannot be migrated to this version") from exc
+
+
+def count_rows(conn: sqlite3.Connection) -> dict:
+    """What a Syncbox database holds, of any version, in numbers to compare."""
+    present = {
+        name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    return {
+        table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if table in present else 0
+        for table in ("events", "sources", "performances")
+    }
+
+
+def count_file(path: Path) -> dict:
+    """The same for a file nobody writes to: immutable leaves nothing beside it."""
+    uri = f"{path.resolve().as_uri()}?mode=ro&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as probe:
+        return count_rows(probe)
 
 
 def _prepare_import(path: Path) -> None:

@@ -23,14 +23,19 @@ function focusables(): HTMLElement[] {
 function onKeydown(event: KeyboardEvent) {
   const active = document.activeElement as HTMLElement | null
   // another dialog (a consent) or a menu is on top of this one: its turn
-  if (active && active !== document.body && !modal.value?.contains(active)) return
+  if (!modal.value?.contains(active) && active?.closest('[aria-modal], [popover]')) return
   if (event.key === 'Escape') {
     if (!active?.closest('[popover]')) close()
     return
   }
   if (event.key !== 'Tab') return
   const items = focusables()
-  if (!items.length) return
+  if (!items.length) {
+    // every button waits for the engine: nowhere to go, and not to the page behind
+    event.preventDefault()
+    modal.value?.focus()
+    return
+  }
   const first = items[0]
   const last = items[items.length - 1]
   // nowhere: the button that had the keyboard was disabled

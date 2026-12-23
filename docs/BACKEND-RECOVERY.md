@@ -11,17 +11,21 @@ separate copy for investigation. Database recovery cannot reconstruct audio.
 | Sync finished partially | Each successful playlist has its own committed data and history. Failed or skipped playlists have no new successful run. | Review the per-source result. Wait for any provider cooldown before retrying. |
 | The app stopped during a merge, library import, event apply or removal of tracks from an event | The two databases commit separately. Syncbox checks the saved operation before publishing its local links. | Reconnect the original drive, close Rekordbox and its agent, then choose **Check now** in the diagnosis, from the banner or from Settings > General. Check the result before repeating the action. |
 | The app stopped while deleting an event | The event keeps the reviewed plan. If Rekordbox was updated, only the folder is left to empty: files added, changed or used elsewhere since stay there and are named. If not, the deletion is planned again, never replayed. | Open the event and choose **Finish deleting…**. Syncbox checks the collection first and never writes twice. |
-| A restore stopped partway through | A recovery journal and the staged files describe the pending replacement. Startup first tries to complete it or return to its saved snapshot. | Keep these files intact. Close Rekordbox and restart one instance of Syncbox. If recovery is refused, preserve the entire directory for diagnosis. |
+| A restore stopped partway through | A recovery journal and the staged files describe the pending replacement. Startup first tries to complete it or return to its saved snapshot. | Keep these files intact. What Rekordbox wrote since the cut is saved first, as a backup named *Before finishing an interrupted return*. Close Rekordbox and restart one instance of Syncbox. If recovery is refused, preserve the entire directory for diagnosis. |
+| The answer to a restore was lost | Both databases are replaced together, or neither is. | While the dialog is open, choose **Check now**: it compares Rekordbox with the backup and says whether it went back. After a restart, open **Settings → Backups** and choose **Go back…** on the same backup: the review says if Rekordbox is in that state already. If it was before the restore too, or if Rekordbox was used since, nothing can tell: look at your events. |
 | Migration failed | Syncbox retains a consistent pre-upgrade copy under the old schema version. Repeated upgrades preserve prior copies with distinct suffixes. | Preserve the current database, any sidecars and all versioned copies together. Rehearse recovery on an isolated copy before replacing data. |
 
 Data and settings exports are prepared in a temporary file before publication.
 A failed preparation leaves the previous export in place. Check the destination
 after a system interruption and avoid saving exports inside a recovery folder.
 
-The backup list reads metadata to avoid hashing the entire history. A verified
-manifest covers its listed files at verification time. An unchecked listing
-still needs verification. A legacy backup may contain only Rekordbox data.
-Confirm which files are present before choosing a restore point.
+The backup list reads metadata to avoid hashing the entire history. **Go back…**
+reads the chosen copy in full first (`GET /api/doctor/backups/{name}/check`) and
+shows what would change. A verified manifest covers its listed files at
+verification time, so the restore verifies them again. A legacy backup without a
+manifest, or with Rekordbox data alone, is listed but not offered: the interface
+cannot prove its contents. Without the music folder, the list is refused rather
+than empty.
 
 ## Interrupted links
 

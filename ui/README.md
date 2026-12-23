@@ -1,6 +1,6 @@
 # ui — Vue 3 front end
 
-Four places and the settings: Events, Performances, Library, Collection (four
+Four places and the settings: Events, History (`performances` in the code), Library, Collection (four
 checks: duplicates, missing files, tracks without a tag, titles to clean up) and
 Settings (music services, folders, backups, general), plus one first page that
 asks for the folders. Vite + Vue 3 + TypeScript (strict), Pinia stores, vue-i18n
@@ -28,6 +28,9 @@ pnpm test         # vitest
 pnpm typecheck    # vue-tsc
 pnpm build        # typecheck + production build (used by tauri build)
 ```
+
+The sidecar it talks to uses your real data unless `SYNCBOX_DATA_DIR` names another
+folder: see [CONTRIBUTING.md](../CONTRIBUTING.md#dev-loop-and-tests).
 
 The app version is injected at build time from `package.json`
 (`__APP_VERSION__`) — the single version source for the whole repo.

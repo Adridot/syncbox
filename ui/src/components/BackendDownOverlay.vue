@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The engine stopped and could not be restarted: nothing below can work.
-import { onBeforeUnmount, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { restartSidecar } from '../shell'
@@ -9,8 +9,21 @@ import { useStatusStore } from '../stores/status'
 const { t } = useI18n()
 const status = useStatusStore()
 const restarting = ref(false)
+const button = ref<HTMLButtonElement | null>(null)
 let gone = false
-onBeforeUnmount(() => (gone = true))
+let opener: Element | null = null
+onMounted(() => {
+  opener = document.activeElement
+  // an open dialog is above, and keeps the keyboard
+  if (!document.querySelector('[aria-modal="true"]')) button.value?.focus()
+})
+onBeforeUnmount(() => {
+  gone = true
+  void nextTick(() => {
+    // the screen is no longer inert; an open dialog has kept its own focus
+    if (document.activeElement === document.body) (opener as HTMLElement | null)?.focus?.()
+  })
+})
 
 async function restart() {
   restarting.value = true
@@ -30,7 +43,7 @@ async function restart() {
       <p>
         {{ t(`backendDown.${status.backendDownReason === 'port_collision' ? 'port' : 'body'}`) }}
       </p>
-      <button class="btn-primary" :disabled="restarting" @click="restart">
+      <button ref="button" class="btn-primary" :disabled="restarting" @click="restart">
         {{ t(restarting ? 'backendDown.restarting' : 'backendDown.restart') }}
       </button>
     </div>

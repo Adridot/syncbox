@@ -32,7 +32,9 @@ _VERSION = re.compile(
 )
 
 
-@lru_cache(maxsize=16384)
+# a title and an artist per track, and the files beside: a whole collection fits,
+# or each pass would work every name out again
+@lru_cache(maxsize=131072)
 def normalize(text: str | None) -> str:
     """Fold Latin accents without dropping non-Latin titles or artists."""
     text = unicodedata.normalize("NFKD", text or "").casefold()
@@ -57,7 +59,7 @@ def similarity(a: str | None, b: str | None) -> float:
     return fuzz.token_sort_ratio(left, right) if left and right else 0
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=65536)
 def _version(title: str) -> str:
     for label in re.split(r"[\[\]()]+|\s[-–—]\s", title.casefold())[1:]:
         marker = _VERSION.search(label)

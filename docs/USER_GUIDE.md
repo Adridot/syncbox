@@ -42,7 +42,7 @@ settings and encrypted secrets remain available after an update.
 An update may add columns to that database, and an older version then refuses to
 open it. Syncbox first keeps a copy of it as it was, `syncbox.db.v12` for
 example. To go back to the older version, quit Syncbox and put that copy in the
-place of `syncbox.db`.
+place of `syncbox.db`. What you did in Syncbox since the update is not in that copy.
 
 ## Rekordbox write safety
 
@@ -79,7 +79,9 @@ or pin the event above the others.
 Syncbox reopens the last event and track on this Mac. Searches and filters
 last until you quit. Use **⌘F** to search for a title, artist or set number
 such as **#38**. Tab moves to the list. Use the arrow keys to move, Return
-to open a track and Escape to close the panel. In a narrow window the arrow
+to open a track and Escape to close the panel. The lists on the left of Events,
+History and Library work the same way: Tab reaches the open item, the arrow keys,
+Home and End move, and Return opens. In a narrow window the arrow
 beside the event name opens the event list.
 
 Paste one or several links to tracks, albums or playlists in the link field.
@@ -233,18 +235,33 @@ choose its new place in the settings.
 ### Settings
 
 - **Music services**: the Spotify connection, and the optional download add-ons.
-- **Folders**: the Rekordbox database and your music folder.
-- **Backups** lets you restore a database and choose how many recent backups
+- **Folders**: the Rekordbox database and your music folder, as on the first page.
+  Changing the music folder moves nothing: the backups and downloads made so far
+  stay in the previous one, which is named.
+- **Backups**: go back to an earlier state, and choose how many recent backups
   to keep (20 by default, 0 keeps everything). After a successful write,
   Syncbox also keeps one copy from each of the latest 48 hours, 30 days,
   12 weeks and 12 months with backups. These are periods with activity.
   An older copy can survive a long gap between sessions.
 - **General**: language, moving to another computer, and the log.
 
-The backup list reads metadata. An unchecked backup still needs its contents
-verified. Restoration compares the stored checksums when a manifest is
-available. Legacy copies without checksums cannot provide that assurance.
-Close Rekordbox and its agent and let active downloads finish before restoring.
+Each backup says what is known of its contents:
+
+- **Not verified**: its files are there, and Syncbox has not read them in full.
+- **Verified**: read in full since Syncbox started, and identical to what was saved.
+- **Damaged**: a file is missing or changed. It cannot be used.
+- **Too recent**: it comes from a newer Syncbox. Update to use it.
+- **No proof**: a copy from an old version, without a list of its files or
+  without the Syncbox database. Syncbox does not go back to it.
+
+**Go back…** reads the whole copy first, then compares the tracks, playlists,
+events and performances of now with those of then. Nothing is replaced before you
+confirm. Rekordbox and Syncbox go back together: everything changed since is
+undone in both, except the two folders chosen on this Mac. The present state is saved first, so you can come back to it.
+Audio files do not move, and deleted ones do not come back. Close Rekordbox and
+its agent, plug in the disk of your music folder and let active downloads finish.
+If the engine stops meanwhile, **Check now** says whether Syncbox went back.
+
 If Syncbox stopped during a merge, library import or event apply, quit
 Rekordbox and its agent, reconnect the original drive, then open **Diagnosis** from the banner or from Settings >
 General and choose **Check now**. Syncbox can repair its links when Rekordbox
@@ -258,7 +275,10 @@ See [Recovering an interrupted operation](BACKEND-RECOVERY.md).
 
 The settings file contains no secret. The complete export is one coherent copy
 of the Syncbox database. Neither contains the Spotify or Deezer session.
-Importing a complete export first saves the present data.
+Before a complete export is imported, Syncbox compares its events, playlists and
+performances with yours, and asks. The data it replaces is kept in a file that
+the message lets you open in the Finder. A file from a newer Syncbox, or that is
+not a Syncbox export, is refused and changes nothing.
 
 ### Optional downloads
 
@@ -290,10 +310,11 @@ Rekordbox metadata; they are not copies of your audio files.
 
 - Apple Silicon and macOS 14+ only;
 - no Developer ID, notarization, Keychain, Windows build, or auto-update;
-- the base app contains no streamrip component and works without it;
+- the base app contains no download component and works without them;
 - optional Deezer acquisition requires the matching GitHub Release asset,
   explicit enablement, a Premium credential, and an ISRC;
-- no SoundCloud interface or ffmpeg support;
+- YouTube and SoundCloud links need their own add-on, and there is no search
+  in either service;
 - the private automated Rekordbox fixtures and the owner-approved Rekordbox
   7.2.16 disposable-copy walkthrough pass with CommonCrypto; the untouched
   live data directory was restored exactly after the checks.

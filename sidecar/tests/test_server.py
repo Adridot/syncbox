@@ -304,3 +304,13 @@ def test_only_this_mac_can_ask_for_anything(headers, status):
         create_app(routes=[Route("/api/act", act, methods=["POST"])]), base_url="http://127.0.0.1")
     assert client.post("/api/act", headers=headers, content="{}").status_code == status
     assert len(asked) == (status == 200)
+
+
+def test_a_web_page_cannot_ask_with_an_image_or_a_link():
+    """These send no origin: only the browser says where they come from."""
+    client = TestClient(create_app(), base_url="http://127.0.0.1")
+    ask = lambda **headers: client.get("/health", headers=headers).status_code  # noqa: E731
+    assert ask(**{"Sec-Fetch-Site": "cross-site"}) == 403
+    # the window of the app is another site too, and says who it is
+    assert ask(**{"Sec-Fetch-Site": "cross-site", "Origin": "tauri://localhost"}) == 200
+    assert ask(**{"Sec-Fetch-Site": "none"}) == ask() == 200

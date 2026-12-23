@@ -13,7 +13,7 @@ import {
 import type { LibraryTrack, Source } from '../../api/types'
 import { useDownloadsStore } from '../../stores/downloads'
 import { usePlaceStore } from '../../stores/place'
-import { useStatusStore } from '../../stores/status'
+import { type UnavailablePath, useStatusStore } from '../../stores/status'
 import LibraryScreen from '../LibraryScreen.vue'
 
 beforeEach(() => localStorage.clear())
@@ -47,7 +47,7 @@ const TRACKS = [
 
 async function open(
   routes: Parameters<typeof stubEngine>[0] = {},
-  { sources = [source(2, 'Pop'), source(1, 'House')], tracks = TRACKS, connected = false } = {},
+  { sources = [source(2, 'Pop'), source(1, 'House')], tracks = TRACKS, connected = false, away = [] as UnavailablePath[] } = {},
 ) {
   const state = { sources, tracks: structuredClone(tracks) }
   const calls = stubEngine({
@@ -64,7 +64,7 @@ async function open(
     ...routes,
   })
   const wrapper = await show(LibraryScreen, {}, () => {
-    useStatusStore().spotifyConnected = connected
+    useStatusStore().$patch({ spotifyConnected: connected, unavailablePaths: away })
   })
   return { wrapper, calls, state }
 }
@@ -520,6 +520,16 @@ test('the playlists are read by themselves once a day, and quietly', async () =>
   expect(wrapper.get('[role="alert"]').text()).toContain('Check your internet connection')
 })
 
+test('the daily reading waits for the drive to be back', async () => {
+  const old = [source(1, 'House', { last_synced_at: '2026-01-01 10:00:00' })]
+  const { calls } = await open({}, { sources: old, connected: true, away: ['storage_root'] })
+  const reads = () => calls.filter((call) => call.path === '/api/sources/sync').length
+  expect(reads()).toBe(0)
+  useStatusStore().unavailablePaths = []
+  await flushPromises()
+  expect(reads()).toBe(1)
+})
+
 test('the daily reading adds at the end, and moves nothing one is reading', async () => {
   const old = [source(1, 'House', { last_synced_at: '2026-01-01 10:00:00' })]
   let release = () => {}
@@ -958,4 +968,12 @@ test('the shared tag takes the place of the wrong one only', async () => {
   await turnTo(wrapper, 'R&B Club')
   await press(wrapper, 'Use “Slow”')
   expect(calls.find((call) => call.method === 'PATCH')!.body).toEqual({ tags: ['R&B Club', 'Slow'] })
+})
+
+test('the list on the left is one stop for Tab', async () => {
+  const { wrapper } = await open()
+  const items = wrapper.findAll<HTMLElement>('.split-item')
+  expect(items.length).toBeGreaterThan(1)
+  expect(items.filter(({ element }) => element.tabIndex === 0)).toHaveLength(1)
+  wrapper.unmount()
 })

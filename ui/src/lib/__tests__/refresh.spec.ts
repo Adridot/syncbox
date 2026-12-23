@@ -59,3 +59,22 @@ test('an interrupted write that is settled moved links: what shows is read again
   await nextTick()
   expect(calls.count).toBe(2)
 })
+
+test('a component that shows up late in an active screen refreshes on its first return', async () => {
+  const calls = { count: 0 }
+  const Child = makeChild(calls)
+  const late = ref(false)
+  const show = ref(true)
+  const Screen = defineComponent({ setup: () => () => h('div', late.value ? [h(Child)] : []) })
+  mount(defineComponent({ setup: () => () => h(KeepAlive, null, [show.value ? h(Screen) : null]) }))
+  await nextTick()
+  late.value = true
+  await nextTick()
+  await nextTick()
+  expect(calls.count).toBe(1)
+  show.value = false
+  await nextTick()
+  show.value = true
+  await nextTick()
+  expect(calls.count).toBe(2)
+})

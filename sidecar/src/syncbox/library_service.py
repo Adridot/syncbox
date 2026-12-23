@@ -33,7 +33,7 @@ from syncbox.rb_write import (
 )
 from syncbox.safety.mutate import BackupRotation, mutate
 from syncbox.spotify import cover_of
-from syncbox.staging import reclassify_stale_ready
+from syncbox.staging import reclassify_stale_ready, staged_file_ok
 from syncbox.sync import sync_source
 
 # 'imported' too: a tag added since then has to reach Rekordbox as well
@@ -83,10 +83,7 @@ def _collect_tracks(spotify_client, first_payload: dict) -> list[dict]:
     if not isinstance(page, dict):
         page = first_payload.get("tracks")
     if not isinstance(page, dict):
-        raise ConflictError(
-            "Spotify did not return playlist items. Check playlist visibility "
-            "and access for the connected account."
-        )
+        raise ConflictError("spotify_playlist_unreadable")
     expected = page.get("total")
     received = 0
     visited = set()
@@ -106,10 +103,10 @@ def _collect_tracks(spotify_client, first_payload: dict) -> list[dict]:
         next_url = page.get("next")
         if not next_url:
             if expected is not None and received != expected:
-                raise ConflictError("Spotify returned an incomplete playlist")
+                raise ConflictError("spotify_playlist_unreadable")
             return tracks
         if not isinstance(next_url, str) or next_url in visited:
-            raise ConflictError("Spotify returned invalid playlist pagination")
+            raise ConflictError("spotify_playlist_unreadable")
         visited.add(next_url)
         page = spotify_client.get(next_url)
 
@@ -186,6 +183,9 @@ def _store_sync(conn, cache, storage_root, source, payload, spotify_tracks, star
     # come back actionable, so the diff sees the corrected state.
     stale = reclassify_stale_ready(conn, "library_tracks", previous)
     stored = {row["spotify_track_id"]: _to_db_row(row) for row in previous}
+    for row in previous:  # one that left can come back, not without its file
+        if row["status"] == "removed_from_source" and not staged_file_ok(row["staging_file_path"]):
+            row["staging_file_path"] = None
     unchanged = spotify_tracks is None
     if unchanged:
         spotify_tracks = [t for t in previous if t["status"] != "removed_from_source"]

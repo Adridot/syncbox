@@ -15,7 +15,7 @@
 https://github.com/user-attachments/assets/4b2f23a7-0b5d-4ef5-9db7-7492ef37c65e
 
 [Download the 22-second video](docs/assets/syncbox-launch.mp4?raw=true) · 1080p · Music, no narration.
-Source-based interface recreation with illustrative data. [Video credits](docs/assets/launch-video-credits.md).
+It shows an earlier interface, recreated from the source with illustrative data. [Video credits](docs/assets/launch-video-credits.md).
 
 ## What is Syncbox?
 
@@ -33,7 +33,7 @@ It runs entirely on your Mac. There is no account to create and no server to
 sign in to.
 
 Four places, in one window: **Events** for the gigs you prepare,
-**Performances** for the ones you played, **Library** for the playlists you
+**History** for the ones you played, **Library** for the playlists you
 follow, **Collection** for what needs fixing. Each one opens on what is left to
 do.
 
@@ -57,9 +57,10 @@ Honest limits, up front:
   [Install](#install) section shows what to do.
 - **No auto-update.** New versions are downloaded manually.
 - **Your data stays on your Mac.** No Syncbox account, no Syncbox server. The
-  only network traffic is the Spotify requests you authorize, the store
-  searches you open in your browser, and — if you ever enable it — the optional
-  component and its lookups. What is requested and where it is stored is
+  only network traffic is what you ask for: Spotify once you connect it, the
+  links you paste, covers from the image servers of Spotify and Deezer, the
+  store searches you open in your browser and, if you ever enable them, the
+  optional add-ons and their lookups. What is requested and where it is stored is
   itemised in [docs/PRIVACY.md](docs/PRIVACY.md).
 - **Free**, MIT-licensed, and built by one person.
 
@@ -87,11 +88,12 @@ nothing is applied silently.
 pile of playlists.
 
 Create an event from the playlist your client sent, or empty. Syncbox turns it
-into a MyTag and a smart playlist inside Rekordbox. A strip above the list shows
-the whole set at a glance, one cell per track: ready, or still to find. Each
-missing track carries its own actions: Beatport and Bandcamp searches, so you
-can buy from the store or the artist — purchase links remain the primary path —
-or a file you already have. Events stay open after you apply them: add tracks
+into a MyTag and a smart playlist inside Rekordbox. The top of the event says
+how far the set is and what is left, and one button leads to the next thing to
+do. When several recordings could be the one you asked for, they are listed with
+their length and quality. Each missing track carries its own actions: Beatport
+and Bandcamp searches, so you can buy from the store or the artist — purchase
+links remain the primary path — or a file you already have. Events stay open after you apply them: add tracks
 later, apply again, and only what changed is written. A recording you already
 own is never imported twice.
 
@@ -109,7 +111,7 @@ original. YouTube and SoundCloud use a separate, opt-in add-on, distributed
 alongside the application with pinned dependency notices. See
 [component setup and limits](web-audio-component/README.md).
 
-![Events screen: a set of 57 tracks shown as a strip of cells, the six that need you in orange; each of them has its own Buy or Pick button in the list below, and one green button applies the 51 others to Rekordbox](docs/assets/events.png)
+![Events screen: the dated events on the left, a set of 41 tracks in the middle with 40 of them applied, and on the right the recordings of the last one, side by side with their length and quality, to pick the right version](docs/assets/events.png)
 
 ### A clean collection
 
@@ -149,13 +151,14 @@ back from a USB stick lost its date: type it once. While Rekordbox is running
 you get a live tracklist, and any performance can become an ordered Rekordbox
 playlist, that you review before it is written.
 
-![Performances screen: past gigs rebuilt from the Rekordbox play history on the left, and the timed tracklist of the selected one on the right](docs/assets/history.png)
+![History screen: past sets rebuilt from the Rekordbox play history on the left, the timed tracklist of one of them in the middle, and on the right the playlist about to be created, with the track that stays out and the one that is streamed](docs/assets/history.png)
 
 ### Backups, logs and languages
 
 Every change to Rekordbox is preceded by a timestamped backup. The recent ones
-are all kept, the older ones thin out by themselves, and any of them can be
-restored from **Settings → Backups**. The logs are in **Settings → General**. The
+are all kept, the older ones thin out by themselves. In **Settings → Backups**,
+Syncbox reads a backup in full, shows what going back to it would change, then
+asks. It refuses a copy that is damaged or whose contents it cannot prove. The logs are in **Settings → General**. The
 interface is available in **French and English**, and starts in the language of
 your Mac.
 
@@ -294,8 +297,8 @@ settings, backups and history are kept.
 - **Automatic updates** — not implemented.
 - **Optional acquisition** — purchase links remain first. The Deezer component
   is explicit, disabled by default, distributed separately, and requires a
-  Premium credential kept in the encrypted store. SoundCloud and ffmpeg are not
-  exposed. Only acquire music when your account and local law allow it.
+  Premium credential kept in the encrypted store. YouTube and SoundCloud links
+  of an event use a second add-on, off by default too. Only acquire music when your account and local law allow it.
 - **Later** — previewing audio from your library, fingerprint-based duplicate
   detection, richer identifier enrichment.
 

@@ -70,11 +70,21 @@ function select(id: number) {
   if (selected.value) place.visit(selected.value, events.value ?? [])
 }
 const column = ref<HTMLElement | null>(null)
-/** From the panel, that closes with it: the keyboard goes on in the column. */
-async function selectFromPanel(id: number) {
-  select(id)
+/** What had the keyboard goes away: it goes on in the column, on the open
+    event or the first one. */
+async function focusColumn() {
   await nextTick()
-  column.value?.querySelector<HTMLElement>('[aria-current="true"]')?.focus()
+  const at = column.value?.querySelector<HTMLElement>('[aria-current="true"], [type="checkbox"]')
+  ;(at ?? column.value?.querySelector<HTMLElement>('.split-item'))?.focus()
+}
+/** From the panel, that closes with it. */
+function selectFromPanel(id: number) {
+  select(id)
+  void focusColumn()
+}
+function pickEvents(ids: number[] | null) {
+  picked.value = ids
+  void focusColumn()
 }
 
 async function onSaved(event: EventSummary) {
@@ -89,7 +99,7 @@ function onDeleted(n: number) {
   picked.value = null
   void downloads.resume() // theirs went with them
   notice.value = { tone: 'success', text: t('deleteEvents.done', n) }
-  void load()
+  void load().then(focusColumn)
 }
 /** An interrupted deletion can turn back into a plain event: read them again. */
 function closeDeletion() {
@@ -127,12 +137,12 @@ const pickedEvents = computed(
       <div class="split-head">
         <h2 class="dim">{{ t('events.mine') }}</h2>
         <span class="spacer" />
-        <button v-if="picked" class="btn-quiet" @click="picked = null">
+        <button v-if="picked" class="btn-quiet" @click="pickEvents(null)">
           {{ t('common.done') }}
         </button>
         <template v-else-if="!status.recoveryPending">
           <MenuButton v-if="events && events.length > 1" :label="t('common.more')">
-            <button role="menuitem" @click="picked = []">{{ t('events.pickToDelete') }}</button>
+            <button role="menuitem" @click="pickEvents([])">{{ t('events.pickToDelete') }}</button>
           </MenuButton>
           <button
             class="btn-icon"
