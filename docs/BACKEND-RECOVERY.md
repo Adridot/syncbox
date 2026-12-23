@@ -61,6 +61,10 @@ the operation, changes a playlist XML file, moves audio or automatically restore
 a backup. After a removal, the files that were to be trashed stay in the folder
 of the event, among its files outside the list.
 
+Exporting a set from the history changes no link of Syncbox, so it has no journal
+either. A repeated export gets another name, `… (2)`: once the engine is back, the
+name the next one would get tells whether the interrupted one was written.
+
 Removing tracks that were never applied writes nothing to Rekordbox, so it has no
 journal. Their files go to the trash first. After a cut, the tracks are still in
 the list: remove them again.

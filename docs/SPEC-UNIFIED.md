@@ -119,7 +119,7 @@ Entities that survive regardless of the technology (details SPEC-01 §6):
 - **MyTag** — Rekordbox tag system (categories → tags). “Situation” for events, “Genre” by default otherwise.
 - **Duplicate group** — ≥2 identical (ISRC) or close (fuzzy) contents, with a *keeper*. Group identity = sorted set of contentIds. *(A2 dedup by audio fingerprint is deferred to v2; no integration is planned in v1 and the group key is unchanged.)*
 - **Rekordbox backup** — a timestamped folder under `<storage_root>/_syncbox/backups/` with the database, sidecars and any included application and support files. Keep the N latest backups (default 20, 0 keeps everything) plus the newest backup in each of the last 48 occupied hourly, 30 daily, 12 weekly and 12 monthly buckets, as in 0.10.0. Preserve pinned recovery points. Rotate after successful completion only.
-- **Performance** — a set rebuilt from the Rekordbox history. Name, hidden flag, and `played_on`: the real date of a set copied back from a USB stick, typed by the user, used for its place in the list and for the name of the exported playlist.
+- **Performance** — a set rebuilt from the Rekordbox history. Name, favorite and hidden flags, and `played_on`: the real date of a set copied back from a USB stick, typed by the user, used for its place in the list and for the name of the exported playlist.
 - **Settings** — Spotify client ID, two paths (`rekordbox_db_path`, `storage_root`), `backup_retention`, `language` (empty = the language of the system), and the two add-on switches. OAuth tokens and the Deezer ARL are never settings; they are stored only in encrypted secrets (§6.7).
 
 **Storage layout**: `<storage_root>/rekordbox/{Collection, Collection manuelle}` is `permanent_library`; only audio under the Syncbox `events` and `inbox` working directories is `app_managed`; every other location is `external`. The application database lives in the OS application-data directory (§6.9).
@@ -436,6 +436,12 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     of the list that the file was not replaced since). A file
     that a collection entry, another event or the library plays is not named,
     and none is while the collection cannot be read.
+  - History lists the set in progress, the favorites, then the rest by date. Sets
+    of 10 tracks or more show; named, starred and live ones show at any length.
+    What the user typed follows a set whose first plays are synced late.
+  - The export of a set is read first (`GET …/performances/{id}/export-playlist`)
+    and sent back whole to be written (`POST`, `{plan}`). Any other plan is
+    refused with `stale_snapshot`. Order and repeats are those of the set.
   - Covers come only from the image hosts of Spotify and Deezer. Disconnecting
     Spotify clears its cover addresses and its links kept by the interface.
   - The event review covers every matched or ready row, including those

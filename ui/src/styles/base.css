@@ -526,6 +526,66 @@ input[type='radio'] {
   min-width: 0;
 }
 
+/* a set: who made what, on one line, or on two where the room is short */
+.stage {
+  flex: 1;
+  container-type: inline-size;
+}
+.stage .end {
+  text-align: right;
+}
+.stage .track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.stage .names {
+  flex: 1;
+  min-width: 0;
+}
+.names .name {
+  font-weight: 600;
+}
+.names .artist-under {
+  display: none;
+}
+@container (max-width: 670px) {
+  .stage .artist {
+    display: none;
+  }
+  .names .artist-under {
+    display: block;
+    margin-top: -1px;
+    font-size: var(--size-small);
+    line-height: 15px;
+  }
+}
+/* above the bar, never above the list: no row moves under the pointer */
+.stage .notice.outcome {
+  margin: 0;
+}
+/* the bar under the list: what it holds, and the next thing to do */
+.next {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 9px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-raised);
+}
+.next button {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 16px;
+}
+.next .dim,
+.next .cue {
+  white-space: nowrap;
+}
+
 /* a cue button blinks while the player gets ready */
 @keyframes cue {
   50% {

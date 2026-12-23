@@ -1024,10 +1024,6 @@ onBeforeUnmount(unlisten)
   min-width: 0;
   min-height: 0;
 }
-.stage {
-  flex: 1;
-  container-type: inline-size;
-}
 .detail-head {
   padding-bottom: 6px;
 }
@@ -1128,25 +1124,6 @@ h1 {
 .row:focus-visible {
   outline-offset: -2px;
 }
-.end {
-  text-align: right;
-}
-.track {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-.names {
-  flex: 1;
-  min-width: 0;
-}
-.name {
-  font-weight: 600;
-}
-.artist-under {
-  display: none;
-}
 .files {
   margin: 0;
   padding: 0;
@@ -1174,39 +1151,6 @@ h1 {
   .row {
     grid-template-columns: var(--index-width, 23px) minmax(0, 1fr) 44px 136px;
   }
-  .artist {
-    display: none;
-  }
-  .artist-under {
-    display: block;
-    margin-top: -1px;
-    font-size: var(--size-small);
-    line-height: 15px;
-  }
-}
-
-/* above the bar, never above the list: no row moves under the pointer */
-.outcome {
-  margin: 0;
-}
-.next {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 56px;
-  padding: 9px 20px;
-  border-top: 1px solid var(--line);
-  background: var(--bg-raised);
-}
-.next button {
-  flex: 0 1 auto;
-  min-width: 0;
-  min-height: 36px;
-  padding: 0 16px;
-}
-.next .dim,
-.next .cue {
-  white-space: nowrap;
 }
 .done {
   display: flex;

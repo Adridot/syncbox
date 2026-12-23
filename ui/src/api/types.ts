@@ -427,6 +427,7 @@ export interface PerformanceSummary {
   id: number
   name: string | null
   hidden: number
+  favorite: number
   /** the day the gig was really played, for the ones copied from a USB stick */
   played_on: string | null
   /** UTC 'YYYY-MM-DD HH:MM:SS' — render in local time */
@@ -456,13 +457,22 @@ export interface PerformanceDetail extends PerformanceSummary {
   event: { id: number; name: string; played: number; total: number } | null
 }
 
+/** What the export would write now. Sent back whole to confirm it: the engine
+    refuses any other. */
+export interface PerformanceExportPlan {
+  folder: string
+  playlist: string
+  /** each play, in order. revive and stream: no file, a Spotify reference */
+  tracks: Array<{
+    uuid: string
+    content_id: string | null
+    action: 'keep' | 'revive' | 'stream' | 'missing'
+  }>
+}
 export interface PerformanceExport {
   playlist: string
   folder: string
   tracks: number
-  spotify_revived: number
-  spotify_recovered: number
-  skipped_missing: number
 }
 
 export interface PerformanceLive {

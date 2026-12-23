@@ -346,33 +346,18 @@ def test_live_status_reflects_freshness(conn):
     assert after["performance"]["track_count"] == 2
 
 
-def test_export_plan_orders_dedupes_revives_spotify_and_flags_missing():
-    tracks = [
-        {"content_id": "1"},
-        {"content_id": "2"},
-        {"content_id": "1"},  # replayed later in the set: first spin wins
-        {"content_id": None},  # play whose content row vanished entirely
-        {"content_id": "9"},  # LOCAL file soft-deleted: recoverable slot
-        {"content_id": "5"},  # Spotify content RB soft-deleted: revived IN
-        {"content_id": "3"},
-    ]
-    states = {
-        "1": {"deleted": False, "spotify": False},
-        "2": {"deleted": False, "spotify": False},
-        "3": {"deleted": False, "spotify": False},
-        "9": {"deleted": True, "spotify": False},
-        "5": {"deleted": True, "spotify": True},
-    }
-    slots, duplicates = export_plan(tracks, states)
-    assert [(s["content_id"], s["action"]) for s in slots] == [
-        ("1", "keep"),
-        ("2", "keep"),
-        (None, "missing"),
-        ("9", "missing"),
-        ("5", "revive"),
-        ("3", "keep"),
-    ]
-    assert duplicates == 1
+def test_export_plan_keeps_the_order_and_repeats_and_says_what_is_gone():
+    played = ["1", "2", "1", None, "9", "5", "8"]
+    gone, stream = {"deleted": True, "spotify": False}, {"deleted": True, "spotify": True}
+    here = {"deleted": False, "spotify": False}
+    plan = export_plan(
+        [{"uuid": f"u{n}", "content_id": content} for n, content in enumerate(played)],
+        {"1": here, "2": here, "9": gone, "5": stream, "8": gone},
+        {"8": ("spotify_id", None)},
+    )
+    assert [t["content_id"] for t in plan] == played
+    assert [t["action"] for t in plan] == [
+        "keep", "keep", "keep", "missing", "missing", "revive", "stream"]
 
 
 def test_spotify_links_prefers_event_rows(conn):

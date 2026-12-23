@@ -2,28 +2,31 @@
 // What was played, one gig at a time, rebuilt from the Rekordbox history. It
 // is only ever read, so it also works while Rekordbox plays: the gig in
 // progress shows up by itself.
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { api } from '../api/client'
 import type {
   PerformanceDetail,
   PerformanceExport,
+  PerformanceExportPlan,
   PerformanceLive,
   PerformanceSummary,
 } from '../api/types'
 import EditableTitle from '../components/EditableTitle.vue'
+import ExportPanel from '../components/ExportPanel.vue'
+import Icon from '../components/Icon.vue'
 import MenuButton from '../components/MenuButton.vue'
 import NoticeBar, { type Notice } from '../components/NoticeBar.vue'
 import SpotifyAttributionLink from '../components/SpotifyAttributionLink.vue'
+import TrackSleeve from '../components/TrackSleeve.vue'
 import { capital, formatDate, formatDay, formatShort, formatTime, fromUtc } from '../lib/dates'
 import { describeError } from '../lib/errors'
 import { useRefreshOnReturn } from '../lib/refresh'
 import { useStatusStore } from '../stores/status'
 
-// Two years of real history have a clear gap at 25 tracks: rehearsals and
-// tests below, gigs above. Every gig someone cared to name has 48 or more.
-const GIG_MIN_TRACKS = 25
+/** The shortest set worth showing: the user can ask for longer ones, or all. */
+const SIZES = [10, 25]
 const LIVE_POLL_MS = 30_000
 
 const { t } = useI18n()
@@ -33,10 +36,12 @@ const performances = ref<PerformanceSummary[] | null>(null)
 const liveId = ref<number | null>(null)
 const selectedId = ref<number | null>(null)
 const detail = ref<PerformanceDetail | null>(null)
-const filter = ref<'gigs' | 'all'>('gigs')
+/** 0: every set, the hidden ones too */
+const atLeast = ref(SIZES[0])
 const loadError = ref('')
 const notice = ref<Notice | null>(null)
-const creating = ref(false)
+const exporting = ref(false)
+const plan = ref<PerformanceExportPlan | null>(null)
 
 const complain = (cause: unknown) => (notice.value = { tone: 'error', text: describeError(cause) })
 
@@ -48,8 +53,11 @@ async function load() {
     ])
     performances.value = list.performances
     liveId.value = live.active ? (live.performance?.id ?? null) : null
-    if (!visible.value.some((one) => one.id === selectedId.value))
-      selectedId.value = visible.value[0]?.id ?? null
+    if (!list.performances.some((one) => one.id === selectedId.value)) {
+      // never another one in its stead without a word
+      if (selectedId.value !== null) notice.value = { tone: 'info', text: t('performances.replaced') }
+      turnTo(sections.value[0]?.list[0].id ?? null)
+    }
     loadError.value = ''
     await read()
   } catch (cause) {
@@ -61,10 +69,19 @@ async function read() {
   const found = id === null ? null : await api.get<PerformanceDetail>(`/api/performances/${id}`)
   if (id === selectedId.value) detail.value = found
 }
-function open(id: number) {
+/** Nothing of a set outlives it: neither its plan, nor its buttons, that a
+    quick click would still find while the other one is read. */
+function turnTo(id: number | null) {
+  if (id === selectedId.value) return
+  stopExport()
   selectedId.value = id
+  detail.value = null
+}
+function open(id: number) {
+  turnTo(id)
   notice.value = null
-  read().catch(complain)
+  loadError.value = ''
+  read().catch((cause) => (loadError.value = describeError(cause)))
 }
 useRefreshOnReturn(load)
 
@@ -80,17 +97,33 @@ onActivated(start)
 onDeactivated(stop)
 onBeforeUnmount(stop)
 
-const isGig = (one: PerformanceSummary) =>
-  !one.hidden && (Boolean(one.name) || one.id === liveId.value || one.track_count >= GIG_MIN_TRACKS)
-const gigs = computed(() => performances.value?.filter(isGig) ?? [])
-const visible = computed(() => (filter.value === 'gigs' ? gigs.value : (performances.value ?? [])))
-const byYear = computed(() => {
-  const years = new Map<number, PerformanceSummary[]>()
+/** What the user named or starred, and the one in progress, show at any length. */
+const shows = (one: PerformanceSummary, size: number) =>
+  !size ||
+  (!one.hidden &&
+    (Boolean(one.name || one.favorite) || one.id === liveId.value || one.track_count >= size))
+const countOf = (size: number) => performances.value?.filter((one) => shows(one, size)).length ?? 0
+/** The open one stays: hiding it, or asking for longer sets, can be undone. */
+const visible = computed(
+  () =>
+    performances.value?.filter((one) => shows(one, atLeast.value) || one.id === selectedId.value) ?? [],
+)
+const others = computed(() => (performances.value?.length ?? 0) - visible.value.length)
+const sections = computed(() => {
+  const found = new Map<string, PerformanceSummary[]>([
+    [t('performances.now'), []],
+    [t('performances.favorites'), []],
+  ])
   for (const one of visible.value) {
-    const year = playedAt(one).getFullYear()
-    years.set(year, [...(years.get(year) ?? []), one])
+    const key =
+      one.id === liveId.value
+        ? t('performances.now')
+        : one.favorite
+          ? t('performances.favorites')
+          : String(playedAt(one).getFullYear())
+    found.set(key, [...(found.get(key) ?? []), one])
   }
-  return [...years]
+  return [...found].filter(([, list]) => list.length).map(([title, list]) => ({ title, list }))
 })
 
 const playedAt = (one: PerformanceSummary) =>
@@ -132,55 +165,64 @@ const overlaps = computed(
 )
 const cuts = computed(() => new Map(detail.value?.cuts.map((cut) => [cut.resumed, cut])))
 
-async function change(values: { name?: string; hidden?: boolean; played_on?: string }) {
+async function change(values: { name?: string; hidden?: boolean; favorite?: boolean; played_on?: string }) {
+  if (!detail.value) return
   notice.value = null
-  await api.patch(`/api/performances/${selectedId.value}`, values).catch(complain)
+  await api.patch(`/api/performances/${detail.value.id}`, values).catch(complain)
   await load()
 }
 /** The field reports each date on the way: 0002, 0020 and 0202 before 2026. */
 function setDate({ value, validity }: HTMLInputElement) {
   if (validity.valid) void change({ played_on: value })
 }
-async function createPlaylist() {
+
+/** Rekordbox adds to it at any moment: a plan would not hold. */
+const playing = computed(() => status.rbOpen && detail.value?.id === liveId.value)
+const stage = ref<HTMLElement | null>(null)
+async function startExport() {
   notice.value = null
-  creating.value = true
-  try {
-    const done = await api.post<PerformanceExport>(
-      `/api/performances/${selectedId.value}/export-playlist`,
-    )
-    const streamed = done.spotify_revived + done.spotify_recovered
-    notice.value = {
-      tone: 'success',
-      text: [
-        t('performances.created', { n: done.tracks, name: done.playlist, folder: done.folder }, done.tracks),
-        streamed && t('performances.streamed', streamed),
-        done.skipped_missing && t('performances.skipped', done.skipped_missing),
-      ]
-        .filter(Boolean)
-        .join(' '),
-    }
-  } catch (cause) {
-    complain(cause)
-  } finally {
-    creating.value = false
-  }
+  exporting.value = true
+  await nextTick()
+  stage.value?.parentElement?.querySelector<HTMLElement>('.side-panel')?.focus({ preventScroll: true })
 }
+function stopExport() {
+  exporting.value = false
+  plan.value = null
+}
+/** Back to the set, where it was left. */
+async function closeExport() {
+  const inside = document.activeElement?.closest('.side-panel')
+  stopExport()
+  await nextTick()
+  if (inside) stage.value?.querySelector<HTMLElement>('.next button')?.focus()
+}
+function onCreated({ playlist, folder, tracks }: PerformanceExport) {
+  void closeExport()
+  notice.value = { tone: 'success', text: t('performances.created', { n: tracks, name: playlist, folder }, tracks) }
+}
+/** What the plan does with a play, where it is not simply to include it. */
+const marks = computed(
+  () =>
+    new Map(
+      plan.value?.tracks.filter(({ action }) => action !== 'keep').map(({ uuid, action }) => [uuid, action]),
+    ),
+)
 </script>
 
 <template>
   <div class="split">
-    <aside class="split-list">
-      <div class="split-head" role="group" :aria-label="t('performances.filters')">
-        <button class="filter" :aria-pressed="filter === 'gigs'" @click="filter = 'gigs'">
-          {{ t('performances.gigs') }} <span class="n">{{ gigs.length }}</span>
-        </button>
-        <button class="filter" :aria-pressed="filter === 'all'" @click="filter = 'all'">
-          {{ t('performances.all') }} <span class="n">{{ performances?.length ?? 0 }}</span>
-        </button>
+    <aside class="split-list" :aria-label="t('nav.performances')">
+      <div class="split-head">
+        <select v-model.number="atLeast" :aria-label="t('performances.filters')">
+          <option v-for="size in SIZES" :key="size" :value="size">
+            {{ t('performances.atLeast', { size, n: countOf(size) }) }}
+          </option>
+          <option :value="0">{{ t('performances.all', { n: countOf(0) }) }}</option>
+        </select>
       </div>
       <div class="split-items">
-        <section v-for="[year, list] in byYear" :key="year">
-          <h2 class="year">{{ year }}</h2>
+        <section v-for="{ title: heading, list } in sections" :key="heading">
+          <h2 class="year">{{ heading }}</h2>
           <button
             v-for="one in list"
             :key="one.id"
@@ -197,100 +239,163 @@ async function createPlaylist() {
           </button>
         </section>
       </div>
+      <div v-if="others" class="split-foot">
+        <span class="dim">{{ t('performances.others', others) }}</span>
+        <button class="btn-quiet" @click="atLeast = 0">{{ t('performances.showAll') }}</button>
+      </div>
     </aside>
 
-    <div v-if="loadError" class="split-detail">
-      <div class="empty">
+    <div v-if="!performances || (loadError && !detail)" class="split-detail">
+      <div v-if="loadError" class="empty">
         <p role="alert">{{ loadError }}</p>
         <button class="btn-secondary" @click="load">{{ t('common.retry') }}</button>
       </div>
+      <p v-else class="empty" role="status">{{ t('common.loading') }}</p>
     </div>
-    <div v-else-if="performances && !performances.length" class="split-detail">
+    <div v-else-if="!performances.length" class="split-detail">
       <div class="empty">
         <h2>{{ t('performances.noneTitle') }}</h2>
         <p>{{ t('performances.noneBody') }}</p>
       </div>
     </div>
-    <section v-else-if="detail" class="split-detail" :aria-label="title(detail)">
-      <header class="detail-head">
-        <div>
-          <EditableTitle
-            :key="detail.id"
-            :title="title(detail)"
-            :value="detail.name ?? ''"
-            :label="t('performances.rename')"
-            @rename="(name) => change({ name })"
-          />
-          <p class="soft">{{ summary }}</p>
-        </div>
-        <button class="btn-play" :disabled="status.rbOpen || creating" @click="createPlaylist">
-          {{ t(status.rbOpen ? 'status.closeFirst' : creating ? 'performances.creating' : 'performances.create') }}
-        </button>
-        <MenuButton v-if="detail.hidden || isGig(detail)" :label="t('common.more')">
-          <button role="menuitem" @click="change({ hidden: !detail.hidden })">
-            {{ t(detail.hidden ? 'performances.show' : 'performances.hide') }}
+    <div v-else-if="detail" class="set">
+      <section ref="stage" class="split-detail stage" :aria-label="title(detail)">
+        <header class="detail-head">
+          <div>
+            <EditableTitle
+              :key="detail.id"
+              :title="title(detail)"
+              :value="detail.name ?? ''"
+              :label="t('performances.rename')"
+              @rename="(name) => change({ name })"
+            />
+            <p class="soft">{{ summary }}</p>
+          </div>
+          <button
+            class="btn-icon star"
+            :aria-pressed="Boolean(detail.favorite)"
+            :aria-label="t('performances.favorite')"
+            :title="t(detail.favorite ? 'performances.unfavorite' : 'performances.favorite')"
+            @click="change({ favorite: !detail.favorite })"
+          >
+            <Icon name="star" />
           </button>
-        </MenuButton>
-      </header>
+          <MenuButton :label="t('common.more')">
+            <button role="menuitem" @click="change({ hidden: !detail.hidden })">
+              {{ t(detail.hidden ? 'performances.show' : 'performances.hide') }}
+            </button>
+          </MenuButton>
+        </header>
+        <p v-if="detail.bulk_import" class="hint">
+          {{ t('performances.usb') }}
+          <label class="check">
+            {{ t('performances.playedOn') }}
+            <input
+              type="date"
+              :value="detail.played_on"
+              min="2000-01-01"
+              :max="detail.started_at.slice(0, 10)"
+              @change="setDate($event.target as HTMLInputElement)"
+            />
+          </label>
+        </p>
 
-      <NoticeBar :notice="notice" @close="notice = null" />
-      <p v-if="detail.event && !detail.name" class="hint">
-        {{ t('performances.suggestion', detail.event) }}
-        <button class="btn-secondary" @click="change({ name: detail.event.name })">
-          {{ t('performances.useName', { name: detail.event.name }) }}
-        </button>
-      </p>
-      <p v-if="detail.bulk_import" class="hint">
-        {{ t('performances.usb') }}
-        <label class="check">
-          {{ t('performances.playedOn') }}
-          <input
-            type="date"
-            :value="detail.played_on"
-            min="2000-01-01"
-            :max="detail.started_at.slice(0, 10)"
-            @change="setDate($event.target as HTMLInputElement)"
-          />
-        </label>
-      </p>
-      <p v-else-if="overlaps" class="hint">{{ t('performances.overlap') }}</p>
-
-      <div class="table">
-        <ol class="table-body" :class="{ timed: !detail.bulk_import }">
-          <template v-for="(track, index) in detail.tracks" :key="track.uuid">
-            <li v-if="cuts.has(track.played_at)" class="cut-line cue">
-              {{
-                t('performances.cut', {
-                  ended: formatTime(fromUtc(cuts.get(track.played_at)!.ended)),
-                  resumed: formatTime(fromUtc(track.played_at)),
-                })
-              }}
+        <div class="table">
+          <ol :key="detail.id" class="table-body" :class="{ timed: !detail.bulk_import }" tabindex="0" :aria-label="title(detail)">
+            <li class="table-head" aria-hidden="true">
+              <span class="end">#</span>
+              <span>{{ t('events.column.title') }}</span>
+              <span class="artist">{{ t('events.column.artist') }}</span>
+              <span v-if="!detail.bulk_import" class="end">{{ t('performances.played') }}</span>
             </li>
-            <li class="row hover-reveal">
-              <span class="dim">{{ index + 1 }}</span>
-              <span v-if="!detail.bulk_import" class="dim">
-                {{ formatTime(fromUtc(track.played_at)) }}
-              </span>
-              <span class="title-line">
-                <span class="cut" :title="track.title ?? ''">
-                  {{ track.title ?? t('performances.unknownTrack') }}
+            <template v-for="(track, index) in detail.tracks" :key="track.uuid">
+              <li v-if="cuts.has(track.played_at)" class="cut-line cue">
+                {{
+                  t('performances.cut', {
+                    ended: formatTime(fromUtc(cuts.get(track.played_at)!.ended)),
+                    resumed: formatTime(fromUtc(track.played_at)),
+                  })
+                }}
+              </li>
+              <li class="row hover-reveal">
+                <span class="end dim">{{ index + 1 }}</span>
+                <span class="track">
+                  <TrackSleeve :title="track.title" :artist="track.artist" />
+                  <span class="names">
+                    <span class="title-line">
+                      <span class="cut name" :title="track.title ?? ''">
+                        {{ track.title ?? t('performances.unknownTrack') }}
+                      </span>
+                      <SpotifyAttributionLink
+                        v-if="track.spotify_track_id"
+                        kind="track"
+                        :spotify-id="track.spotify_track_id"
+                      />
+                      <!-- on the line that is there: no row moves with the panel -->
+                      <span v-if="marks.has(track.uuid)" class="mark cue">
+                        {{ t(`export.action.${marks.get(track.uuid)}`) }}
+                      </span>
+                    </span>
+                    <span class="artist-under cut dim">{{ track.artist }}</span>
+                  </span>
                 </span>
-                <SpotifyAttributionLink
-                  v-if="track.spotify_track_id"
-                  kind="track"
-                  :spotify-id="track.spotify_track_id"
-                />
-              </span>
-              <span class="cut soft" :title="track.artist ?? ''">{{ track.artist }}</span>
-            </li>
-          </template>
-        </ol>
-      </div>
-    </section>
+                <span class="artist cut dim" :title="track.artist ?? ''">{{ track.artist }}</span>
+                <span v-if="!detail.bulk_import" class="end dim">
+                  {{ formatTime(fromUtc(track.played_at)) }}
+                </span>
+              </li>
+            </template>
+          </ol>
+        </div>
+
+        <!-- what can appear by itself goes under the list: reading goes on -->
+        <NoticeBar
+          class="outcome"
+          :notice="loadError ? { tone: 'error', text: loadError } : notice"
+          @close="loadError ? (loadError = '') : (notice = null)"
+        />
+        <p v-if="detail.event && !detail.name" class="hint under">
+          {{ t('performances.suggestion', detail.event) }}
+          <button class="btn-secondary" @click="change({ name: detail.event.name })">
+            {{ t('performances.useName', { name: detail.event.name }) }}
+          </button>
+        </p>
+        <p v-if="overlaps && !detail.bulk_import" class="hint under">{{ t('performances.overlap') }}</p>
+        <footer v-if="!exporting" class="next">
+          <span class="dim cut">{{ t('performances.playback', detail.tracks.length) }}</span>
+          <span class="spacer" />
+          <button class="btn-primary" :disabled="playing || status.recoveryPending" @click="startExport">
+            <Icon name="review" />
+            <span class="cut">{{ t(playing ? 'status.closeFirst' : 'export.prepare') }}</span>
+          </button>
+        </footer>
+      </section>
+      <ExportPanel
+        v-if="exporting"
+        :key="detail.id"
+        v-model:plan="plan"
+        :performance="detail"
+        :undated="undated(detail)"
+        @close="closeExport"
+        @created="onCreated"
+      />
+    </div>
+    <p v-else-if="selectedId === null" class="empty">{{ t('performances.pickOne') }}</p>
   </div>
 </template>
 
 <style scoped>
+.set {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.split-head select {
+  flex: 1;
+}
+.split-foot {
+  justify-content: space-between;
+}
 .year {
   position: sticky;
   top: 0;
@@ -303,21 +408,49 @@ async function createPlaylist() {
 .off {
   opacity: 0.6;
 }
-.table-body {
+.star[aria-pressed='true'] {
+  color: var(--cue);
+}
+.star[aria-pressed='true'] .icon {
+  fill: currentColor;
+}
+ol {
   margin: 0;
   padding: 0;
   list-style: none;
 }
+ol:focus-visible {
+  outline-offset: -2px;
+}
+.table-head,
 .row {
-  grid-template-columns: 26px minmax(0, 5fr) minmax(0, 3fr);
+  grid-template-columns: 26px minmax(0, 1.9fr) minmax(0, 1fr);
 }
-.timed .row {
-  grid-template-columns: 26px 60px minmax(0, 5fr) minmax(0, 3fr);
+.timed > .table-head,
+.timed > .row {
+  grid-template-columns: 26px minmax(0, 1.9fr) minmax(0, 1fr) 62px;
 }
-.row > .dim {
-  text-align: right;
+@container (max-width: 670px) {
+  .table-head,
+  .row {
+    grid-template-columns: 26px minmax(0, 1fr);
+  }
+  .timed > .table-head,
+  .timed > .row {
+    grid-template-columns: 26px minmax(0, 1fr) 62px;
+  }
+}
+.mark {
+  flex: none;
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: var(--size-small);
 }
 .cut-line {
   padding: 6px 20px 6px 60px;
+}
+.under {
+  padding: 8px 20px;
+  border-top: 1px solid var(--line);
 }
 </style>

@@ -41,7 +41,7 @@ import urllib.error
 import uuid as uuidlib
 from collections import deque
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import anyio.from_thread
@@ -84,6 +84,7 @@ from syncbox.rb_write import (
     audio_metadata,
     create_plain_playlist,
     ensure_playlist_folder,
+    free_name,
     open_rekordbox,
     reactivate_content,
     reassign_memberships,
@@ -3281,11 +3282,15 @@ def performances_update(deps, request, body):
         if not isinstance(body["hidden"], bool):
             raise ValueError("hidden must be a boolean")
         updates["hidden"] = int(body["hidden"])
+    if "favorite" in body:
+        if not isinstance(body["favorite"], bool):
+            raise ValueError("favorite must be a boolean")
+        updates["favorite"] = int(body["favorite"])
     if "played_on" in body:
         day = body["played_on"]
         updates["played_on"] = date.fromisoformat(day).isoformat() if day else None
     if not updates:
-        raise ValueError("nothing to update: send name, hidden and/or played_on")
+        raise ValueError("nothing to update: send name, hidden, favorite and/or played_on")
     assignments = ", ".join(f"{column} = ?" for column in updates)
     cursor = deps.conn.execute(
         f"UPDATE performances SET {assignments} WHERE id = ?",
@@ -3296,25 +3301,19 @@ def performances_update(deps, request, body):
     return performances.get_performance(deps.conn, performance_id)
 
 
-def performances_export_playlist(deps, request, body):
-    """Export a prestation as an ordered PLAIN playlist under the
-    'Historique' folder (owner request 17/07/2026) - the keep-this-set
-    archive. Standard write path: mutate guard, so Rekordbox must be
-    closed; the fingerprint comes from the live snapshot cache."""
+def _performance_export(deps, request) -> tuple[dict, dict]:
+    """The export of a set as it would be written now, and the Spotify tracks
+    behind the files that are gone."""
     _require_rekordbox(deps)
     performance = performances.get_performance(
         deps.conn, request.path_params["performance_id"]
     )
     # "YYYY-MM-DD - Name": the owner's existing convention inside the
     # Historiques folder (e.g. "2024-01-13 - Rallye Fontainebleau #1"),
-    # which also keeps the folder chronologically sorted.
-    custom = (body.get("name") or "").strip() or performance["name"]
-    day = performance["played_on"] or performance["started_at"][:10]
-    name = f"{day} - {custom or 'Prestation'}"
-    # Content states read directly (fingerprint taken FIRST, re-asserted by
-    # mutate): soft-deleted Spotify contents are revived into the playlist,
-    # soft-deleted local files stay out.
-    expected = fingerprint(deps.db_path)
+    # which also keeps the folder chronologically sorted. The day is the one
+    # the list shows, where the set was played: started_at is UTC.
+    started = datetime.fromisoformat(performance["started_at"]).replace(tzinfo=timezone.utc)
+    day = performance["played_on"] or started.astimezone().date().isoformat()
     content_ids = [t["content_id"] for t in performance["tracks"] if t["content_id"]]
     states = {}
     ro = open_readonly(deps.db_path)
@@ -3331,27 +3330,51 @@ def performances_export_playlist(deps, request, body):
                     "deleted": bool(deleted),
                     "spotify": str(path or "").startswith(SPOTIFY_TRACK_PREFIX),
                 }
+        # the folder ensure_playlist_folder will pick
+        taken = {
+            row[0]
+            for row in ro.execute(
+                "SELECT Name FROM djmdPlaylist WHERE COALESCE(rb_local_deleted, 0) = 0"
+                " AND ParentID = (SELECT ID FROM djmdPlaylist WHERE Name = ?"
+                " AND ParentID = 'root' AND Attribute = 1 ORDER BY rb_local_deleted LIMIT 1)",
+                (performances.EXPORT_FOLDER,),
+            )
+        }
     finally:
         ro.close()
-    slots, duplicates = performances.export_plan(performance["tracks"], states)
-    # A missing local play may still be recoverable as a STREAMING reference
-    # (owner request 17/07: no audio, just the Spotify link) when Syncbox's
-    # own event/library mappings remember which Spotify track the deleted
-    # file came from.
     links = performances.spotify_links(
-        deps.conn,
-        [s["content_id"] for s in slots if s["action"] == "missing" and s["content_id"]],
+        deps.conn, [one for one in content_ids if states.get(one, {"deleted": True})["deleted"]]
     )
-    if not any(
-        s["action"] in ("keep", "revive")
-        or (s["action"] == "missing" and s["content_id"] in links)
-        for s in slots
-    ):
+    return {
+        "folder": performances.EXPORT_FOLDER,
+        "playlist": free_name(f"{day} - {performance['name'] or 'Prestation'}", taken),
+        "tracks": performances.export_plan(performance["tracks"], states, links),
+    }, links
+
+
+def performances_export_plan(deps, request, body):
+    """What the export would write. A read: Rekordbox can be open."""
+    return _performance_export(deps, request)[0]
+
+
+def performances_export_playlist(deps, request, body):
+    """Export a set as an ordered PLAIN playlist under the 'Historiques'
+    folder (owner request 17/07/2026) - the keep-this-set archive. The body
+    echoes the plan the user read: anything else than what would be written
+    now is refused. Standard write path: mutate guard, so Rekordbox must be
+    closed."""
+    # taken FIRST, re-asserted by mutate: the plan is the one that is written
+    _require_rekordbox(deps)
+    expected = fingerprint(deps.db_path)
+    plan, links = _performance_export(deps, request)
+    if body.get("plan") != plan:
+        raise StaleSnapshotError("the set or the collection changed since review")
+    actions = {t["content_id"]: t["action"] for t in plan["tracks"] if t["action"] != "missing"}
+    if not actions:
         raise ConflictError(
             "none of this performance's tracks are still in the collection"
         )
     cache = deps.cache()
-    revived = recovered = missing = 0
     with mutate(
         deps.db_path,
         deps.backups_root,
@@ -3362,39 +3385,20 @@ def performances_export_playlist(deps, request, body):
         app_db_path=deps.app_db_path,
         backup_reason="performance_export",
     ) as db:
-        ordered = []
-        for slot in slots:
-            content_id = slot["content_id"]
-            if slot["action"] == "revive":
+        entries = {}
+        for content_id, action in actions.items():
+            entries[content_id] = content_id
+            if action == "revive":
                 reactivate_content(db, content_id)
-                revived += 1
-            elif slot["action"] == "missing":
-                link = links.get(content_id)
-                if link is None:
-                    missing += 1
-                    continue
-                track_id, duration_ms = link
-                row = add_streaming_content(
-                    db, track_id, (duration_ms or 0) / 1000 or None
+            elif action == "stream":
+                track_id, duration_ms = links[content_id]
+                entries[content_id] = str(
+                    add_streaming_content(db, track_id, (duration_ms or 0) / 1000 or None).ID
                 )
-                content_id = str(row.ID)
-                recovered += 1
-            if content_id in ordered:
-                duplicates += 1  # two deleted files mapping to one track
-                continue
-            ordered.append(content_id)
-        folder = ensure_playlist_folder(db, performances.EXPORT_FOLDER)
-        playlist = create_plain_playlist(db, name, folder.ID, ordered)
-        playlist_name = playlist.Name
-    return {
-        "playlist": playlist_name,
-        "folder": performances.EXPORT_FOLDER,
-        "tracks": len(ordered),
-        "spotify_revived": revived,
-        "spotify_recovered": recovered,
-        "skipped_duplicates": duplicates,
-        "skipped_missing": missing,
-    }
+        ordered = [entries[t["content_id"]] for t in plan["tracks"] if t["action"] != "missing"]
+        folder = ensure_playlist_folder(db, plan["folder"])
+        create_plain_playlist(db, plan["playlist"], folder.ID, ordered)
+    return {"playlist": plan["playlist"], "folder": plan["folder"], "tracks": len(ordered)}
 
 
 # --- doctor (5.10/F9) ----------------------------------------------------------------
@@ -3733,6 +3737,11 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/performances/live", performances_live, ["GET"], owns_lock=True),
         r("/api/performances/{performance_id:int}", performances_get, ["GET"]),
         r("/api/performances/{performance_id:int}", performances_update, ["PATCH"]),
+        r(
+            "/api/performances/{performance_id:int}/export-playlist",
+            performances_export_plan,
+            ["GET"],
+        ),
         r(
             "/api/performances/{performance_id:int}/export-playlist",
             performances_export_playlist,

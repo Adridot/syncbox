@@ -147,10 +147,20 @@ writes twice, and a file left behind shows among the files outside the list.
 
 ### History
 
-Your sets, rebuilt from the Rekordbox history. **Gigs** shows those of 25 tracks
-or more and those you named; **All** shows everything. A set copied from a USB
-stick lost its date: type it. **Create the Rekordbox playlist** writes the
-tracklist in the order it was played.
+Your sets, rebuilt from the Rekordbox history: the one in progress, your
+favorites, then the others by date. The list shows sets of 10 tracks or more,
+and shorter ones when you named or starred them. Ask for 25 tracks or for all
+sets above it; the bottom of the list says how many are left out. The star keeps
+a set on top. **Hide this set** takes it out of the list until you ask for all
+sets, where the same menu brings it back. A set copied from a USB stick lost its
+date: type it.
+
+**Review export** shows the playlist before it is written: its folder, its name,
+how many tracks, the repeats, and what stays out because it left your collection.
+The list beside it marks those tracks. A track played twice is in the playlist
+twice. A track without a file goes in as a Spotify stream when Syncbox knows
+which one it was. If the set or the collection changes before you confirm,
+nothing is written and Syncbox shows what changed.
 
 ### Library
 

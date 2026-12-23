@@ -262,13 +262,18 @@ def smartlist_payload(playlist_id: str, tag_id: str) -> str:
 
 
 def ensure_playlist_folder(db, name: str, parent_id: str = "root"):
-    """Playlist FOLDER (Attribute=1), e.g. 'Event Imports' (5.7)."""
+    """Playlist FOLDER (Attribute=1), e.g. 'Event Imports' (5.7). One deleted
+    in Rekordbox comes back: what is written inside would not show."""
     row = (
         db.query(tables.DjmdPlaylist)
         .filter_by(Name=name, ParentID=parent_id, Attribute=1)
-        .one_or_none()
+        .order_by(tables.DjmdPlaylist.rb_local_deleted)
+        .first()
     )
     if row is not None:
+        if int(row.rb_local_deleted or 0):
+            _apply(row, reactivate_values())
+            db.flush()
         return row
     from datetime import datetime
 
@@ -330,6 +335,15 @@ def create_or_repair_smart_playlist(db, name: str, parent_id: str, tag_id: str):
     return row
 
 
+def free_name(name: str, taken) -> str:
+    """The name a new playlist gets among those of its folder."""
+    final_name, suffix = name, 2
+    while final_name in taken:
+        final_name = f"{name} ({suffix})"
+        suffix += 1
+    return final_name
+
+
 def create_plain_playlist(db, name: str, parent_id: str, content_ids):
     """Ordered PLAIN playlist (Attribute=0) - the performance export
     (owner-approved 17/07/2026). Unlike the event smart playlist, a name
@@ -342,11 +356,7 @@ def create_plain_playlist(db, name: str, parent_id: str, content_ids):
         for row in db.query(tables.DjmdPlaylist).filter_by(ParentID=parent_id).all()
         if not int(row.rb_local_deleted or 0)
     }
-    final_name = name
-    suffix = 2
-    while final_name in taken:
-        final_name = f"{name} ({suffix})"
-        suffix += 1
+    final_name = free_name(name, taken)
     now = datetime.now()
     playlist_id = _new_id(db, tables.DjmdPlaylist)
     row = tables.DjmdPlaylist.create(

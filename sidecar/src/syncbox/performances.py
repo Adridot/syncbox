@@ -254,8 +254,8 @@ def _cluster(plays: list[dict]) -> list[dict]:
 
 
 def rebuild(conn) -> None:
-    """Recompute performances from plays; name/hidden survive through the
-    anchor (first play UUID). Full recluster every time: 6.5k plays take
+    """Recompute performances from plays; what the user typed survives through
+    the anchor (first play UUID). Full recluster every time: 6.5k plays take
     ~50 ms; make it incremental only if the archive grows 100x."""
     plays = [
         dict(row)
@@ -268,10 +268,28 @@ def rebuild(conn) -> None:
     conn.execute("BEGIN")
     try:
         anchors = []
+        # the one the user named or starred first, should two become one
+        known = [
+            row[0]
+            for row in conn.execute(
+                "SELECT anchor_uuid FROM performances"
+                " ORDER BY name IS NULL, favorite DESC, id"
+            )
+        ]
         for cluster in clusters:
             rows = cluster["plays"]
             anchor = rows[0]["uuid"]
             anchors.append(anchor)
+            if anchor not in known:
+                # plays synced late can start a set earlier than it was known
+                # to: same set, new anchor
+                uuids = {play["uuid"] for play in rows}
+                before = next((one for one in known if one in uuids), None)
+                if before:
+                    conn.execute(
+                        "UPDATE performances SET anchor_uuid = ? WHERE anchor_uuid = ?",
+                        (anchor, before),
+                    )
             conn.execute(
                 "INSERT INTO performances (anchor_uuid, started_at, ended_at,"
                 " track_count, session_count, cuts, bulk_import, updated_at)"
@@ -300,8 +318,7 @@ def rebuild(conn) -> None:
                 "UPDATE plays SET performance_id = ? WHERE uuid = ?",
                 [(performance_id, p["uuid"]) for p in rows],
             )
-        # A late-merging session can steal a cluster's anchor; the orphaned
-        # row (and its custom name) is dropped rather than re-matched.
+        # What is left was swallowed by a set that already had its own row.
         placeholders = ",".join("?" for _ in anchors) or "''"
         conn.execute(
             f"DELETE FROM performances WHERE anchor_uuid NOT IN ({placeholders})",
@@ -331,7 +348,7 @@ def list_performances(conn, include_hidden=False) -> list[dict]:
     rows = [
         dict(row)
         for row in conn.execute(
-            "SELECT id, anchor_uuid, name, hidden, played_on, started_at, ended_at,"
+            "SELECT id, anchor_uuid, name, hidden, favorite, played_on, started_at, ended_at,"
             " track_count, session_count, cuts, bulk_import FROM performances"
             " ORDER BY COALESCE(played_on, started_at) DESC"
         )
@@ -354,7 +371,7 @@ def list_performances(conn, include_hidden=False) -> list[dict]:
 
 def get_performance(conn, performance_id: int) -> dict:
     row = conn.execute(
-        "SELECT id, anchor_uuid, name, hidden, played_on, started_at, ended_at,"
+        "SELECT id, anchor_uuid, name, hidden, favorite, played_on, started_at, ended_at,"
         " track_count, session_count, cuts, bulk_import FROM performances WHERE id = ?",
         (performance_id,),
     ).fetchone()
@@ -411,34 +428,28 @@ def performance_tracks(conn, performance_id: int) -> list[dict]:
     ]
 
 
-def export_plan(tracks, content_states) -> tuple[list[dict], int]:
-    """Ordered export slots, first occurrence wins (Rekordbox refuses the
-    same track twice in one playlist). content_states maps content_id ->
-    {"deleted": bool, "spotify": bool}. Actions:
+def export_plan(tracks, content_states, links) -> list[dict]:
+    """What the export does with each play, in the order of the set. A track
+    played twice is there twice. content_states maps content_id ->
+    {"deleted": bool, "spotify": bool}, links is what spotify_links found.
     - "keep": content is active, straight into the playlist;
     - "revive": soft-deleted SPOTIFY content - Rekordbox soft-deletes
       streaming rows after playback, reactivating restores the reference;
-    - "missing": local file gone (or content row gone entirely) - the
-      caller may still recover it as a streaming reference through the
-      Syncbox spotify_links mapping (owner request 17/07).
-    Returns (slots, duplicates)."""
-    slots, seen = [], set()
-    duplicates = 0
+    - "stream": local file gone, but Syncbox remembers which Spotify track it
+      came from: a streaming reference, no audio (owner request 17/07);
+    - "missing": nothing left to point at, the play stays out."""
+    plan = []
     for track in tracks:
-        content_id = track.get("content_id")
-        if content_id in seen:
-            duplicates += 1
-            continue
-        if content_id:
-            seen.add(content_id)
-        state = content_states.get(content_id) if content_id else None
-        if state is None or (state["deleted"] and not state["spotify"]):
-            slots.append({"content_id": content_id, "action": "missing"})
-        elif state["deleted"]:
-            slots.append({"content_id": content_id, "action": "revive"})
+        content_id = track["content_id"]
+        state = content_states.get(content_id)
+        if state and not state["deleted"]:
+            action = "keep"
+        elif state and state["spotify"]:
+            action = "revive"
         else:
-            slots.append({"content_id": content_id, "action": "keep"})
-    return slots, duplicates
+            action = "stream" if content_id in links else "missing"
+        plan.append({"uuid": track["uuid"], "content_id": content_id, "action": action})
+    return plan
 
 
 def spotify_links(conn, content_ids) -> dict:

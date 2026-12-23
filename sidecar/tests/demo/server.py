@@ -2,6 +2,7 @@
 
     uv run --locked python tests/demo/server.py [--reset] [--no-downloads]
                                                 [--stop-before-commit | --stop-after-commit]
+                                                [--live]
 
 then `pnpm --dir ui dev` and http://localhost:5173. The databases live in a
 temporary folder of their own and the "Rekordbox database" is a plain SQLite
@@ -24,6 +25,10 @@ renamed one and gained two; the next time, one of the lost is back. Its tracks
 are in the collection, one owned before, one tagged "Favoris" as well, one that
 Club Atlas is about to send. What is deleted goes to the trash folder next to
 the databases, never to the one of the Mac.
+
+The history holds six sets. The one of 18 tracks of December 18 plays its first
+track twice, one that left the collection and one streamed from Spotify. --live
+adds a set in progress, that gains a track every 20 seconds.
 """
 
 import asyncio
@@ -35,8 +40,10 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import wave
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,7 +57,7 @@ from sqlalchemy import event  # noqa: E402
 from test_synthetic_collection import _CollectionSession, _create_schema, _engine  # noqa: E402
 
 from syncbox import (  # noqa: E402
-    acquisition, api, appdb, event_delete, event_remove, events_service, rb_write, server,
+    acquisition, api, appdb, event_delete, event_remove, events_service, performances, rb_write, server,
 )
 from syncbox.music_links import LinkError, parse_link  # noqa: E402
 
@@ -271,6 +278,66 @@ def play_studio(deps, collection: Path) -> None:
         db.commit()
 
 
+SETS = [  # name typed by the user, start (UTC), number of tracks, seconds between two
+    ("Atelier Nord", "2026-12-19 21:08:00", 46, 240),
+    (None, "2026-12-18 22:17:00", 18, 240),
+    (None, "2026-12-12 19:55:00", 63, 240),
+    ("Disco Club", "2026-12-20 18:42:00", 6, 240),
+    (None, "2026-12-08 14:00:00", 4, 240),
+    (None, "2026-12-14 10:00:00", 30, 0),  # copied from a USB stick
+]
+
+
+def played(collection: Path, session: str, position: int, content: str, at: datetime) -> None:
+    with contextlib.closing(sqlite3.connect(collection)) as db, db:
+        db.execute("INSERT OR IGNORE INTO djmdHistory (ID, Name, Attribute, rb_local_deleted)"
+                   " VALUES (?, ?, 0, 0)", (session, f"HISTORY {session}"))
+        db.execute(
+            "INSERT INTO djmdSongHistory (ID, UUID, HistoryID, ContentID, TrackNo, created_at,"
+            " rb_local_deleted) VALUES (?, ?, ?, ?, ?, ?, 0)",
+            (f"{session}-{position}", f"{session}-{position}", session, content, position,
+             f"{at:%Y-%m-%d %H:%M:%S}.000 +00:00"))
+
+
+def play_sets(deps, collection: Path) -> None:
+    """A history to rebuild: call it once use_collection leads to this file."""
+    tracks = next(e for e in NIGHTS["events"] if e["name"] == "Maud & Léo")["tracks"][:30]
+    with _CollectionSession(_engine(collection), info={"ids": Ids()}) as db:
+        if db.query(tables.DjmdContent).filter_by(ID="played-0").count():
+            return
+        for n, (title, artist, duration, _) in enumerate(tracks):
+            audio = Path(deps.storage_root) / "collection" / f"{artist} - {title}.wav"
+            silent_file(audio)
+            gone = {"rb_local_deleted": 1} if n in (4, 7) else {}
+            db.add(tables.DjmdContent.create(
+                ID=f"played-{n}", UUID=f"played-{n}", Title=title,
+                ArtistID=rb_write.find_or_create_artist(db, artist).ID, Length=duration // 1000,
+                FolderPath="spotify:track:" + "7" * 22 if n == 7 else str(audio),
+                **{**rb_write.NEW_ROW_STATUS, **gone},
+            ))
+        db.commit()
+    for number, (_, start, size, gap) in enumerate(SETS):
+        for n in range(size):
+            content = 0 if (number, n) == (1, 11) else n % len(tracks)
+            if number != 1 and content in (4, 7):
+                content += 20
+            played(collection, f"set-{number}", n + 1, f"played-{content}",
+                   datetime.fromisoformat(start) + timedelta(seconds=n * gap))
+    performances.refresh(deps.conn, str(collection), resolve_metadata=False)
+    for number, (name, *_) in enumerate(SETS):
+        deps.conn.execute(
+            "UPDATE performances SET name = ? WHERE anchor_uuid = ?", (name, f"set-{number}-1"))
+
+
+def keep_playing(collection: Path) -> None:
+    session, now = f"live-{time.time():.0f}", datetime.now(timezone.utc)
+    for n in range(100_000):
+        played(collection, session, n + 1, f"played-{8 + n % 20}",
+               now - timedelta(minutes=2 * (12 - n)) if n < 12 else datetime.now(timezone.utc))
+        if n >= 12:
+            time.sleep(20)
+
+
 def to_demo_trash(path, *, consent_to_permanent_delete=False):
     trash = HOME / "trash"
     trash.mkdir(exist_ok=True)
@@ -318,6 +385,9 @@ if __name__ == "__main__":
             module.delete_file = to_demo_trash
         use_collection(HOME / "collection.db", stop=next(
             (side for side in ("before", "after") if f"--stop-{side}-commit" in sys.argv), None))
+        play_sets(deps, HOME / "collection.db")
+        if "--live" in sys.argv:
+            threading.Thread(target=keep_playing, args=(HOME / "collection.db",), daemon=True).start()
         api.recover_links(deps)  # as __main__._serve does, before the workers
         api.LinkImportWorker(deps).start()
         api.AcquisitionWorker(deps).start()
