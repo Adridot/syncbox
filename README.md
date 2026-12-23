@@ -139,11 +139,11 @@ reconstruct it.
 
 Syncbox archives your Rekordbox play history locally and groups it into
 performances — surviving Rekordbox restarts and keeping overlapping sessions
-apart. Real gigs are told from the tracks you tried at home. When the event you
-had prepared was played that night, its name is one click away. A set copied
+apart. Short sets stay out of the way, one click from view, and your favorites
+stay on top. When the event you had prepared was played that night, its name is one click away. A set copied
 back from a USB stick lost its date: type it once. While Rekordbox is running
 you get a live tracklist, and any performance can become an ordered Rekordbox
-playlist.
+playlist, that you review before it is written.
 
 ![Performances screen: past gigs rebuilt from the Rekordbox play history on the left, and the timed tracklist of the selected one on the right](docs/assets/history.png)
 

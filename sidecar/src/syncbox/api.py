@@ -85,6 +85,7 @@ from syncbox.rb_write import (
     create_plain_playlist,
     ensure_playlist_folder,
     free_name,
+    names_in_folder,
     open_rekordbox,
     reactivate_content,
     reassign_memberships,
@@ -683,7 +684,8 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
                             _require_whole_event(deps, event_id)
                 return handler(deps, request, body)
             sends = not preview and handler in (
-                duplicates_resolve, library_apply, events_apply, events_reapply, events_tracks_remove)
+                duplicates_resolve, library_apply, events_apply, events_reapply, events_tracks_remove,
+                performances_export_playlist)
             with deps.lock:
                 told = deps.recovery_result
                 if writes:
@@ -3231,12 +3233,13 @@ def _performances_refresh(deps) -> dict:
         info = performances.refresh(deps.conn, deps.db_path, resolve_metadata=False)
         conn, generation, client = deps.conn, deps.db_generation, deps.spotify_client
         session = _spotify_session(deps)
+        signed_in = deps.spotify_auth is None or deps.spotify_auth.connected()
     # Concurrent live/list refreshes may ingest, but do not repeat the same
     # network batch. Reset/import can replace the DB while resolution runs.
     if deps.performance_metadata_lock.acquire(blocking=False):
         try:
             info['resolved_titles'] = performances.resolve_spotify_titles(
-                conn, client, lock=deps.lock,
+                conn, client if signed_in else None, lock=deps.lock,
                 current=lambda: (
                     deps.conn is conn and deps.db_generation == generation
                     and not link_recovery.pending(conn)
@@ -3301,6 +3304,15 @@ def performances_update(deps, request, body):
     return performances.get_performance(deps.conn, performance_id)
 
 
+def _is_exported(deps, playlist: str) -> bool:
+    """Whether a reviewed playlist was written: its name was free until then."""
+    ro = open_readonly(deps.db_path)
+    try:
+        return playlist in names_in_folder(ro, performances.EXPORT_FOLDER)
+    finally:
+        ro.close()
+
+
 def _performance_export(deps, request) -> tuple[dict, dict]:
     """The export of a set as it would be written now, and the Spotify tracks
     behind the files that are gone."""
@@ -3330,16 +3342,7 @@ def _performance_export(deps, request) -> tuple[dict, dict]:
                     "deleted": bool(deleted),
                     "spotify": str(path or "").startswith(SPOTIFY_TRACK_PREFIX),
                 }
-        # the folder ensure_playlist_folder will pick
-        taken = {
-            row[0]
-            for row in ro.execute(
-                "SELECT Name FROM djmdPlaylist WHERE COALESCE(rb_local_deleted, 0) = 0"
-                " AND ParentID = (SELECT ID FROM djmdPlaylist WHERE Name = ?"
-                " AND ParentID = 'root' AND Attribute = 1 ORDER BY rb_local_deleted LIMIT 1)",
-                (performances.EXPORT_FOLDER,),
-            )
-        }
+        taken = names_in_folder(ro, performances.EXPORT_FOLDER)
     finally:
         ro.close()
     links = performances.spotify_links(
@@ -3353,7 +3356,13 @@ def _performance_export(deps, request) -> tuple[dict, dict]:
 
 
 def performances_export_plan(deps, request, body):
-    """What the export would write. A read: Rekordbox can be open."""
+    """What the export would write. A read: Rekordbox can be open. With
+    ?written=, whether the playlist of a plan sent before is there instead: the
+    plan of now cannot tell, its name also follows the name and day of the set."""
+    sent = request.query_params.get("written")
+    if sent is not None:
+        _require_rekordbox(deps)
+        return {"written": _is_exported(deps, sent)}
     return _performance_export(deps, request)[0]
 
 
@@ -3368,37 +3377,53 @@ def performances_export_playlist(deps, request, body):
     expected = fingerprint(deps.db_path)
     plan, links = _performance_export(deps, request)
     if body.get("plan") != plan:
-        raise StaleSnapshotError("the set or the collection changed since review")
-    actions = {t["content_id"]: t["action"] for t in plan["tracks"] if t["action"] != "missing"}
-    if not actions:
+        raise StaleSnapshotError("export_plan_changed")
+    kept = [track for track in plan["tracks"] if track["action"] != "missing"]
+    if not kept:
         raise ConflictError(
             "none of this performance's tracks are still in the collection"
         )
     cache = deps.cache()
-    with mutate(
-        deps.db_path,
-        deps.backups_root,
-        retention=deps.retention,
-        expected_fingerprint=expected,
-        open_db=open_rekordbox,
-        invalidate_cache=cache.invalidate,
-        app_db_path=deps.app_db_path,
-        backup_reason="performance_export",
-    ) as db:
-        entries = {}
-        for content_id, action in actions.items():
-            entries[content_id] = content_id
-            if action == "revive":
-                reactivate_content(db, content_id)
-            elif action == "stream":
-                track_id, duration_ms = links[content_id]
-                entries[content_id] = str(
-                    add_streaming_content(db, track_id, (duration_ms or 0) / 1000 or None).ID
-                )
-        ordered = [entries[t["content_id"]] for t in plan["tracks"] if t["action"] != "missing"]
-        folder = ensure_playlist_folder(db, plan["folder"])
-        create_plain_playlist(db, plan["playlist"], folder.ID, ordered)
-    return {"playlist": plan["playlist"], "folder": plan["folder"], "tracks": len(ordered)}
+    prepared = False
+    # before: a cut leaves this line, and none for the request
+    actions = [track["action"] for track in plan["tracks"]]
+    log.info(
+        "Writing history export: set %d, %d tracks, %d revived, %d streamed, %d missing",
+        request.path_params["performance_id"], len(kept),
+        *(actions.count(action) for action in ("revive", "stream", "missing")),
+    )
+    try:
+        with mutate(
+            deps.db_path,
+            deps.backups_root,
+            retention=deps.retention,
+            expected_fingerprint=expected,
+            open_db=open_rekordbox,
+            invalidate_cache=cache.invalidate,
+            app_db_path=deps.app_db_path,
+            backup_reason="performance_export",
+        ) as db:
+            entries = {}
+            for content_id, track in {track["content_id"]: track for track in kept}.items():
+                entries[content_id] = content_id
+                if track["action"] == "revive":
+                    reactivate_content(db, content_id)
+                elif track["action"] == "stream":
+                    _, duration_ms = links[content_id]
+                    entries[content_id] = str(add_streaming_content(
+                        db, track["spotify_track_id"], (duration_ms or 0) / 1000 or None).ID)
+            ordered = [entries[track["content_id"]] for track in kept]
+            folder = ensure_playlist_folder(db, plan["folder"])
+            create_plain_playlist(db, plan["playlist"], folder.ID, ordered)
+            prepared = True
+    except Exception as exc:
+        # pyrekordbox commits, then saves the playlist XML: an error there comes
+        # after the playlist, and a second try would write another one
+        if not prepared or not _is_exported(deps, plan["playlist"]):
+            raise
+        cache.invalidate()
+        log.warning("History export written, then failed (%s)", link_recovery.where(exc))
+    return {"playlist": plan["playlist"], "folder": plan["folder"], "tracks": len(kept)}
 
 
 # --- doctor (5.10/F9) ----------------------------------------------------------------

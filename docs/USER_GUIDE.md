@@ -157,10 +157,14 @@ date: type it.
 
 **Review export** shows the playlist before it is written: its folder, its name,
 how many tracks, the repeats, and what stays out because it left your collection.
-The list beside it marks those tracks. A track played twice is in the playlist
+The list beside it marks those tracks. The set in progress waits until you quit
+Rekordbox: it could still change. A track played twice is in the playlist
 twice. A track without a file goes in as a Spotify stream when Syncbox knows
 which one it was. If the set or the collection changes before you confirm,
-nothing is written and Syncbox shows what changed.
+nothing is written and Syncbox shows what changed. If the engine stops during the
+export, **Review export** on that set says whether the playlist was created, before
+it offers another one. Once Syncbox has been closed, look in the Rekordbox folder
+**Historiques** instead.
 
 ### Library
 

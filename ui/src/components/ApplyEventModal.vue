@@ -13,6 +13,7 @@ import { wasApplied } from '../lib/groups'
 import { formatDuration, trackName } from '../lib/tracks'
 import { useStatusStore } from '../stores/status'
 import ModalShell from './ModalShell.vue'
+import RefusedPlan from './RefusedPlan.vue'
 
 const props = defineProps<{
   event: EventSummary
@@ -59,6 +60,8 @@ const refused = ref<'stale' | 'lost' | 'unsent' | null>(null)
 const changed = computed(
   () => refused.value !== null || JSON.stringify(freeze().review) !== JSON.stringify(plan.value.review),
 )
+const difference = (row: EventRow, why: string) =>
+  ({ key: row.id, n: row.n, name: trackName(row.track) || t('track.untitled'), why })
 /** What is not as reviewed any more, title by title. */
 const differences = computed(() => {
   if (!changed.value) return []
@@ -72,10 +75,10 @@ const differences = computed(() => {
         : track.status !== row.track.status || track.content_id !== row.track.content_id ||
           track.staging_file_path !== row.track.staging_file_path ? t('apply.otherFile')
         : ''
-      return why ? [{ row, why }] : []
+      return why ? [difference(row, why)] : []
     }),
     ...props.rows.filter((row) => row.work === 'ready' && !planned.has(row.id))
-      .map((row) => ({ row, why: t('apply.added') })),
+      .map((row) => difference(row, t('apply.added'))),
   ]
 })
 const names = (rows: EventRow[]) =>
@@ -156,20 +159,13 @@ async function apply() {
 <template>
   <ModalShell :title="t('apply.title', { name: plan.review.name })" :busy="busy" @close="emit('close')">
     <template v-if="changed">
-      <p class="cue" role="alert">{{ t(`apply.${refused ?? 'stale'}`) }}</p>
-      <ul v-if="differences.length" :aria-label="t('apply.differences')">
-        <li v-for="{ row, why } of differences.slice(0, pageSize)" :key="row.id">
-          <span class="dim">#{{ row.n }}</span>
-          <span>{{ trackName(row.track) || t('track.untitled') }}</span>
-          <span class="cue">{{ why }}</span>
-        </li>
-      </ul>
-      <p v-if="differences.length > pageSize">{{ t('apply.moreDifferences', differences.length - pageSize) }}</p>
-      <!-- here, not in the foot: a double click must never land on the button
-           that writes -->
-      <button class="btn-secondary again" :disabled="busy" @click="review">
-        {{ t(refused === 'lost' ? 'recovery.check' : 'apply.refresh') }}
-      </button>
+      <RefusedPlan
+        :message="t(!refused || refused === 'stale' ? 'plan.stale' : `apply.${refused}`)"
+        :differences="differences"
+        :lost="refused === 'lost'"
+        :busy="busy"
+        @again="review"
+      />
     </template>
     <template v-else>
       <p v-if="!plan.ready.length" class="cue" role="status">{{ t('apply.nothing') }}</p>
@@ -241,9 +237,6 @@ async function apply() {
 }
 .effect {
   display: block;
-}
-.again {
-  align-self: flex-start;
 }
 ul {
   list-style: none;

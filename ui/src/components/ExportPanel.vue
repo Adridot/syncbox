@@ -2,7 +2,7 @@
 // What the export of a set would write, before it does. The list beside it stays
 // the reference: this only counts, and names what stays out. The plan is the
 // one the engine will write or refuse; another one needs a new agreement.
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { ApiError, NetworkError, api } from '../api/client'
@@ -10,17 +10,28 @@ import type { PerformanceDetail, PerformanceExport, PerformanceExportPlan } from
 import { describeError } from '../lib/errors'
 import { trackName } from '../lib/tracks'
 import { useStatusStore } from '../stores/status'
+import RefusedPlan from './RefusedPlan.vue'
 import SidePanel from './SidePanel.vue'
 
 const props = defineProps<{ performance: PerformanceDetail; undated: boolean }>()
 /** read by the list, that marks its rows with it */
 const plan = defineModel<PerformanceExportPlan | null>('plan', { required: true })
+/** the plan that was sent and got no answer: the screen keeps it when this
+    closes, so that the same set is never offered again before it is settled */
+const sent = defineModel<PerformanceExportPlan | null>('sent', { required: true })
+/** neither this nor the set can be left meanwhile */
+const writing = defineModel<boolean>('writing', { required: true })
 const emit = defineEmits<{ close: []; created: [done: PerformanceExport] }>()
 const { t } = useI18n()
 const status = useStatusStore()
 
 const url = `/api/performances/${props.performance.id}/export-playlist`
 const SHOWN = 10
+/* The button that writes comes under the pointer that asked for the review: the
+   second click of a double click must not reach it.
+   ponytail: the default delay of macOS, longer if someone set theirs slower */
+const DOUBLE_CLICK_MS = 500
+const ready = ref(false)
 const busy = ref(false)
 const error = ref('')
 /** stale: not what was read any more. lost: no answer, it may be written.
@@ -51,16 +62,25 @@ function nameOf(uuid: string) {
 const differences = computed(() => {
   if (!plan.value || !next.value) return []
   const now = new Map(next.value.tracks.map((track) => [track.uuid, track]))
-  const read = new Set(plan.value.tracks.map((track) => track.uuid))
+  const planned = new Set(plan.value.tracks.map((track) => track.uuid))
+  const difference = (uuid: string, why: string) => ({ key: uuid, ...nameOf(uuid), why })
   return [
-    ...plan.value.tracks.flatMap(({ uuid, action, content_id }) => {
-      const found = now.get(uuid)
-      if (found?.action === action && found.content_id === content_id) return []
-      return [{ uuid, why: t(found ? `export.action.${found.action}` : 'export.gone') }]
+    ...plan.value.tracks.flatMap((track) => {
+      const found = now.get(track.uuid)
+      if (JSON.stringify(found) === JSON.stringify(track)) return []
+      const why = !found ? 'export.gone'
+        : found.action === track.action ? 'apply.otherFile'
+        : `export.action.${found.action}`
+      return [difference(track.uuid, t(why))]
     }),
-    ...next.value.tracks.filter(({ uuid }) => !read.has(uuid)).map(({ uuid }) => ({ uuid, why: t('export.added') })),
+    ...next.value.tracks.filter(({ uuid }) => !planned.has(uuid)).map(({ uuid }) => difference(uuid, t('export.added'))),
   ]
 })
+
+function announce(done: PerformanceExport) {
+  status.acknowledge()
+  emit('created', done)
+}
 
 const read = () => api.get<PerformanceExportPlan>(url)
 /** The first reading, or the new plan once the user asked to see it. */
@@ -80,16 +100,17 @@ async function review() {
 /** Has the plan changed since it was read? Never replaces it by itself: the
     button that writes would then write something nobody read. */
 async function compare() {
+  if (refused.value === 'lost' && plan.value) {
+    const { playlist, folder } = plan.value
+    const { written } = await api.get<{ written: boolean }>(`${url}?written=${encodeURIComponent(playlist)}`)
+    sent.value = null
+    if (written) return announce({ playlist, folder, tracks: counted.value.inside })
+    refused.value = 'unsent'
+  }
   const now = await read()
   next.value = now
-  if (refused.value === 'lost') {
-    // a second playlist would get another name: this one is there
-    if (plan.value && now.playlist !== plan.value.playlist) {
-      const { playlist, folder } = plan.value
-      return emit('created', { playlist, folder, tracks: counted.value.inside })
-    }
-    refused.value = 'unsent'
-  } else if (JSON.stringify(now) !== JSON.stringify(plan.value)) refused.value = 'stale'
+  if (refused.value === 'unsent') return
+  if (JSON.stringify(now) !== JSON.stringify(plan.value)) refused.value = 'stale'
 }
 const check = () => compare().catch((cause) => void (error.value = describeError(cause)))
 /** Only the answer was lost: once the engine is back, the collection tells. */
@@ -101,7 +122,14 @@ async function settle() {
   busy.value = false
 }
 
-onMounted(review)
+onMounted(async () => {
+  if (sent.value) {
+    plan.value = sent.value
+    refused.value = 'lost'
+    await settle()
+  } else await review()
+  setTimeout(() => (ready.value = true), DOUBLE_CLICK_MS)
+})
 watch(
   () => [props.performance.name, props.performance.played_on, props.performance.track_count],
   () => plan.value && !busy.value && refused.value !== 'lost' && void check(),
@@ -111,15 +139,27 @@ watch(
   (failures) => failures || busy.value || refused.value !== 'lost' || void check(),
 )
 
+// the button that was pressed goes away with what it was about: the keyboard
+// stays in the panel, and Escape with it
+const panel = useTemplateRef('panel')
+watch(
+  [plan, refused],
+  () => document.activeElement === document.body && panel.value?.$el.focus({ preventScroll: true }),
+  { flush: 'post' },
+)
+
 async function create() {
-  if (busy.value || refused.value || !plan.value || status.rbOpen || status.recoveryPending) return
+  if (!ready.value || busy.value || refused.value || !plan.value || status.rbOpen || status.recoveryPending) return
   busy.value = true
+  writing.value = true
   error.value = ''
   try {
-    emit('created', await api.post<PerformanceExport>(url, { plan: plan.value }))
+    announce(await api.post<PerformanceExport>(url, { plan: plan.value }))
   } catch (cause) {
     if (cause instanceof NetworkError) {
       refused.value = 'lost'
+      sent.value = plan.value
+      writing.value = false
       await settle()
     } else if (cause instanceof ApiError && cause.code === 'stale_snapshot') {
       refused.value = 'stale'
@@ -127,12 +167,13 @@ async function create() {
     } else error.value = describeError(cause)
   } finally {
     busy.value = false
+    writing.value = false
   }
 }
 </script>
 
 <template>
-  <SidePanel :title="t('export.title')" @close="emit('close')">
+  <SidePanel ref="panel" :title="t('export.title')" :busy="writing" @close="emit('close')">
     <p v-if="error" class="field-error" role="alert">
       {{ error }}
       <button v-if="!plan" class="btn-secondary" :disabled="busy" @click="review">{{ t('common.retry') }}</button>
@@ -140,23 +181,15 @@ async function create() {
     <p v-else-if="!plan" class="dim" role="status">{{ t('common.loading') }}</p>
 
     <template v-if="plan && refused">
-      <p class="cue" role="alert">{{ t(`export.${refused}`) }}</p>
-      <template v-if="next">
-        <p v-if="next.playlist !== plan.playlist">{{ t('export.renamed', { name: next.playlist }) }}</p>
-        <ul v-if="differences.length" :aria-label="t('export.differences')">
-          <li v-for="{ uuid, why } in differences.slice(0, SHOWN)" :key="uuid">
-            <span class="dim">{{ nameOf(uuid).n }}</span>
-            <span>{{ nameOf(uuid).name }}</span>
-            <span class="cue">{{ why }}</span>
-          </li>
-        </ul>
-        <p v-if="differences.length > SHOWN">{{ t('apply.moreDifferences', differences.length - SHOWN) }}</p>
-      </template>
-      <!-- here, not in the foot: a double click must never land on the button
-           that writes -->
-      <button class="btn-secondary again" :disabled="busy" @click="refused === 'lost' ? settle() : review()">
-        {{ t(refused === 'lost' ? 'recovery.check' : 'export.refresh') }}
-      </button>
+      <RefusedPlan
+        :message="t(refused === 'stale' ? 'plan.stale' : `export.${refused}`)"
+        :differences="differences"
+        :lost="refused === 'lost'"
+        :busy="busy"
+        @again="refused === 'lost' ? settle() : review()"
+      >
+        <p v-if="next && next.playlist !== plan.playlist">{{ t('export.renamed', { name: next.playlist }) }}</p>
+      </RefusedPlan>
     </template>
 
     <template v-else-if="plan">
@@ -187,7 +220,7 @@ async function create() {
     </template>
 
     <template v-if="plan && !refused && counted.inside" #foot>
-      <button class="btn-primary" :disabled="busy || status.rbOpen || status.recoveryPending" @click="create">
+      <button class="btn-primary" :disabled="!ready || busy || status.rbOpen || status.recoveryPending" @click="create">
         {{ status.rbOpen ? t('status.closeFirst') : busy ? t('export.busy') : t('export.confirm', counted.inside) }}
       </button>
     </template>
@@ -220,8 +253,5 @@ dt {
 dd {
   margin: 0;
   text-align: right;
-}
-.again {
-  align-self: flex-start;
 }
 </style>

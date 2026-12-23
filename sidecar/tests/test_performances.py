@@ -195,6 +195,10 @@ def test_spotify_title_fallback_via_oembed_without_session(conn):
     assert row["title"] == "Beauty And A Beat"
     assert row["artist"] is None  # oEmbed has no artist field
 
+    # without a session there is no artist to find: it is not asked for again
+    assert resolve_spotify_titles(conn, None, transport=transport) == 0
+    assert len(calls) == 1
+
     # a Spotify session later completes the artist on the same row
     class FakeClient:
         def get(self, path):
@@ -470,3 +474,16 @@ def test_typed_gig_date_survives_the_reclustering_and_orders_the_list(conn):
     conn.execute("UPDATE performances SET played_on = '2026-08-01' WHERE id = ?", (imported,))
     rebuild(conn)
     assert [p["played_on"] for p in list_performances(conn)] == [None, "2026-08-01"]
+
+
+def test_a_set_that_shows_is_not_absorbed_by_a_hidden_one(conn):
+    ingest(conn, [play("short", "b", "2026-12-18 20:30:00"), play("long", "d", "2026-12-18 22:10:00")])
+    rebuild(conn)
+    assert len(list_performances(conn)) == 2
+    conn.execute("UPDATE performances SET hidden = 1 WHERE anchor_uuid = 'short'")
+    [shown] = list_performances(conn)
+    # synced late: they start it earlier, and join the two
+    ingest(conn, [play("first", "a", "2026-12-18 20:00:00"), play("between", "c", "2026-12-18 21:20:00")])
+    rebuild(conn)
+    [joined] = list_performances(conn)
+    assert (joined["id"], joined["track_count"]) == (shown["id"], 4)

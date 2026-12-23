@@ -42,18 +42,31 @@ const loadError = ref('')
 const notice = ref<Notice | null>(null)
 const exporting = ref(false)
 const plan = ref<PerformanceExportPlan | null>(null)
+const writing = ref(false)
+/** by set, the plans sent without an answer: closing the panel forgets none */
+const unsettled = ref(new Map<number, PerformanceExportPlan>())
+function setUnsettled(id: number, sent: PerformanceExportPlan | null) {
+  if (sent) unsettled.value.set(id, sent)
+  else unsettled.value.delete(id)
+}
 
 const complain = (cause: unknown) => (notice.value = { tone: 'error', text: describeError(cause) })
 
+/* The live poll, a change and the return to the screen can overlap: only the
+   last one asked is shown, or an old list would undo what was just done. */
+let lists = 0
+let details = 0
 async function load() {
+  const request = ++lists
   try {
     const [list, live] = await Promise.all([
       api.get<{ performances: PerformanceSummary[] }>('/api/performances?hidden=1'),
       api.get<PerformanceLive>('/api/performances/live'),
     ])
+    if (request !== lists) return
     performances.value = list.performances
     liveId.value = live.active ? (live.performance?.id ?? null) : null
-    if (!list.performances.some((one) => one.id === selectedId.value)) {
+    if (!writing.value && !list.performances.some((one) => one.id === selectedId.value)) {
       // never another one in its stead without a word
       if (selectedId.value !== null) notice.value = { tone: 'info', text: t('performances.replaced') }
       turnTo(sections.value[0]?.list[0].id ?? null)
@@ -61,13 +74,14 @@ async function load() {
     loadError.value = ''
     await read()
   } catch (cause) {
-    loadError.value = describeError(cause)
+    if (request === lists) loadError.value = describeError(cause)
   }
 }
 async function read() {
+  const request = ++details
   const id = selectedId.value
   const found = id === null ? null : await api.get<PerformanceDetail>(`/api/performances/${id}`)
-  if (id === selectedId.value) detail.value = found
+  if (request === details) detail.value = found
 }
 /** Nothing of a set outlives it: neither its plan, nor its buttons, that a
     quick click would still find while the other one is read. */
@@ -108,6 +122,12 @@ const visible = computed(
   () =>
     performances.value?.filter((one) => shows(one, atLeast.value) || one.id === selectedId.value) ?? [],
 )
+const size = ref<HTMLSelectElement | null>(null)
+/** The button goes away with what it was for: the keyboard goes to the choice. */
+function showAll() {
+  atLeast.value = 0
+  size.value?.focus()
+}
 const others = computed(() => (performances.value?.length ?? 0) - visible.value.length)
 const sections = computed(() => {
   const found = new Map<string, PerformanceSummary[]>([
@@ -167,8 +187,20 @@ const cuts = computed(() => new Map(detail.value?.cuts.map((cut) => [cut.resumed
 
 async function change(values: { name?: string; hidden?: boolean; favorite?: boolean; played_on?: string }) {
   if (!detail.value) return
+  const { id } = detail.value
   notice.value = null
-  await api.patch(`/api/performances/${detail.value.id}`, values).catch(complain)
+  try {
+    const { name, hidden, favorite, played_on } =
+      await api.patch<PerformanceDetail>(`/api/performances/${id}`, values)
+    // at once: reading the list again can wait for titles from Spotify
+    lists++
+    details++
+    const changed = { name, hidden, favorite, played_on }
+    performances.value = performances.value?.map((one) => (one.id === id ? { ...one, ...changed } : one)) ?? null
+    if (detail.value?.id === id) detail.value = { ...detail.value, ...changed }
+  } catch (cause) {
+    complain(cause)
+  }
   await load()
 }
 /** The field reports each date on the way: 0002, 0020 and 0202 before 2026. */
@@ -191,7 +223,8 @@ function stopExport() {
 }
 /** Back to the set, where it was left. */
 async function closeExport() {
-  const inside = document.activeElement?.closest('.side-panel')
+  // disabling the button during the write can move the focus to the body
+  const inside = document.activeElement === document.body || document.activeElement?.closest('.side-panel')
   stopExport()
   await nextTick()
   if (inside) stage.value?.querySelector<HTMLElement>('.next button')?.focus()
@@ -213,9 +246,9 @@ const marks = computed(
   <div class="split">
     <aside class="split-list" :aria-label="t('nav.performances')">
       <div class="split-head">
-        <select v-model.number="atLeast" :aria-label="t('performances.filters')">
-          <option v-for="size in SIZES" :key="size" :value="size">
-            {{ t('performances.atLeast', { size, n: countOf(size) }) }}
+        <select ref="size" v-model.number="atLeast" :aria-label="t('performances.filters')">
+          <option v-for="least in SIZES" :key="least" :value="least">
+            {{ t('performances.atLeast', { size: least, n: countOf(least) }) }}
           </option>
           <option :value="0">{{ t('performances.all', { n: countOf(0) }) }}</option>
         </select>
@@ -229,6 +262,7 @@ const marks = computed(
             class="split-item"
             :class="{ off: one.hidden }"
             :aria-current="one.id === selectedId"
+            :disabled="writing && one.id !== selectedId"
             @click="open(one.id)"
           >
             <span class="name cut">{{ title(one) }}</span>
@@ -241,7 +275,7 @@ const marks = computed(
       </div>
       <div v-if="others" class="split-foot">
         <span class="dim">{{ t('performances.others', others) }}</span>
-        <button class="btn-quiet" @click="atLeast = 0">{{ t('performances.showAll') }}</button>
+        <button class="btn-quiet" @click="showAll">{{ t('performances.showAll') }}</button>
       </div>
     </aside>
 
@@ -301,7 +335,7 @@ const marks = computed(
         </p>
 
         <div class="table">
-          <ol :key="detail.id" class="table-body" :class="{ timed: !detail.bulk_import }" tabindex="0" :aria-label="title(detail)">
+          <ol :key="detail.id" class="table-body" :class="{ timed: !detail.bulk_import }" tabindex="0" :aria-label="title(detail)" @keydown.esc="exporting && !writing && closeExport()">
             <li class="table-head" aria-hidden="true">
               <span class="end">#</span>
               <span>{{ t('events.column.title') }}</span>
@@ -374,13 +408,20 @@ const marks = computed(
         v-if="exporting"
         :key="detail.id"
         v-model:plan="plan"
+        v-model:writing="writing"
+        :sent="unsettled.get(detail.id) ?? null"
+        @update:sent="setUnsettled(detail.id, $event)"
         :performance="detail"
         :undated="undated(detail)"
         @close="closeExport"
         @created="onCreated"
       />
     </div>
-    <p v-else-if="selectedId === null" class="empty">{{ t('performances.pickOne') }}</p>
+    <div v-else-if="selectedId === null" class="empty">
+      <p>{{ t(visible.length ? 'performances.pickOne' : 'performances.allShort') }}</p>
+      <button v-if="!visible.length" class="btn-secondary" @click="showAll">{{ t('performances.showAll') }}</button>
+    </div>
+    <p v-else class="empty late" role="status">{{ t('common.loading') }}</p>
   </div>
 </template>
 
@@ -452,5 +493,14 @@ ol:focus-visible {
 .under {
   padding: 8px 20px;
   border-top: 1px solid var(--line);
+}
+/* most sets are there before it would be read */
+.late {
+  animation: late 0s 300ms backwards;
+}
+@keyframes late {
+  from {
+    visibility: hidden;
+  }
 }
 </style>

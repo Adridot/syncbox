@@ -467,6 +467,8 @@ export interface PerformanceExportPlan {
     uuid: string
     content_id: string | null
     action: 'keep' | 'revive' | 'stream' | 'missing'
+    /** stream: what is written in place of the file */
+    spotify_track_id?: string
   }>
 }
 export interface PerformanceExport {

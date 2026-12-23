@@ -14,6 +14,7 @@ Load-bearing mechanics owned by Syncbox, not pyrekordbox:
 - a soft-deleted artist found by name is self-healed (reactivated, 1.6).
 """
 
+import secrets
 import stat
 import uuid
 from pathlib import Path
@@ -55,6 +56,19 @@ def signed32(value: int) -> int:
 
 def _new_id(db, table) -> str:
     return str(db.generate_unused_id(table))
+
+
+def _new_ids(db, table, count: int) -> list[str]:
+    """Many at once, in the range pyrekordbox draws from: one by one, each asks
+    the database and flushes the row before it."""
+    taken = {str(row[0]) for row in db.query(table.ID)}
+    found = []
+    while len(found) < count:
+        one = str(100 + secrets.randbelow(2**28 - 100))
+        if one not in taken:
+            taken.add(one)
+            found.append(one)
+    return found
 
 
 def _apply(row, values: dict) -> None:
@@ -261,6 +275,21 @@ def smartlist_payload(playlist_id: str, tag_id: str) -> str:
     )
 
 
+def _revive_playlist(db, row) -> None:
+    """A playlist deleted in Rekordbox comes back as a new one would: at the end
+    of its parent, since the others were renumbered without it, and with a node
+    in the XML, where Rekordbox removed it."""
+    from datetime import datetime
+
+    now = datetime.now()
+    _apply(row, reactivate_values())
+    row.Seq = db.get_playlist(ParentID=row.ParentID).count()  # it is one of them
+    row.updated_at = now
+    if db.playlist_xml is not None and db.playlist_xml.get(row.ID) is None:
+        db.playlist_xml.add(row.ID, row.ParentID, row.Attribute, now)
+    db.flush()
+
+
 def ensure_playlist_folder(db, name: str, parent_id: str = "root"):
     """Playlist FOLDER (Attribute=1), e.g. 'Event Imports' (5.7). One deleted
     in Rekordbox comes back: what is written inside would not show."""
@@ -272,8 +301,7 @@ def ensure_playlist_folder(db, name: str, parent_id: str = "root"):
     )
     if row is not None:
         if int(row.rb_local_deleted or 0):
-            _apply(row, reactivate_values())
-            db.flush()
+            _revive_playlist(db, row)
         return row
     from datetime import datetime
 
@@ -297,6 +325,20 @@ def ensure_playlist_folder(db, name: str, parent_id: str = "root"):
     return row
 
 
+def names_in_folder(ro, name: str) -> set[str]:
+    """The playlists of the folder ensure_playlist_folder would pick, on a read
+    only connection: the two choose alike, the one that is not deleted first."""
+    return {
+        row[0]
+        for row in ro.execute(
+            "SELECT Name FROM djmdPlaylist WHERE COALESCE(rb_local_deleted, 0) = 0"
+            " AND ParentID = (SELECT ID FROM djmdPlaylist WHERE Name = ?"
+            " AND ParentID = 'root' AND Attribute = 1 ORDER BY rb_local_deleted LIMIT 1)",
+            (name,),
+        )
+    }
+
+
 def create_or_repair_smart_playlist(db, name: str, parent_id: str, tag_id: str):
     """Create the event smart playlist, or REPAIR the existing one in place
     (payload rewritten, never duplicated - 5.7/11.2)."""
@@ -306,10 +348,10 @@ def create_or_repair_smart_playlist(db, name: str, parent_id: str, tag_id: str):
         .one_or_none()
     )
     if existing is not None:
-        if int(existing.rb_local_deleted or 0):
-            _apply(existing, reactivate_values())
-        existing.SmartList = smartlist_payload(existing.ID, tag_id)
         existing.Attribute = 4
+        if int(existing.rb_local_deleted or 0):
+            _revive_playlist(db, existing)
+        existing.SmartList = smartlist_payload(existing.ID, tag_id)
         db.flush()
         return existing
     from datetime import datetime
@@ -346,23 +388,17 @@ def free_name(name: str, taken) -> str:
 
 def create_plain_playlist(db, name: str, parent_id: str, content_ids):
     """Ordered PLAIN playlist (Attribute=0) - the performance export
-    (owner-approved 17/07/2026). Unlike the event smart playlist, a name
-    collision is ' (n)'-suffixed, never repaired in place: two exports are
-    two snapshots of two gigs."""
+    (owner-approved 17/07/2026). Unlike the event smart playlist, it is never
+    repaired in place: two exports are two snapshots of two gigs, and the plan
+    that was reviewed holds a free_name."""
     from datetime import datetime
 
-    taken = {
-        row.Name
-        for row in db.query(tables.DjmdPlaylist).filter_by(ParentID=parent_id).all()
-        if not int(row.rb_local_deleted or 0)
-    }
-    final_name = free_name(name, taken)
     now = datetime.now()
     playlist_id = _new_id(db, tables.DjmdPlaylist)
     row = tables.DjmdPlaylist.create(
         ID=playlist_id,
         Seq=db.get_playlist(ParentID=parent_id).count() + 1,
-        Name=final_name,
+        Name=name,
         Attribute=0,
         ParentID=parent_id,
         SmartList=None,
@@ -374,10 +410,11 @@ def create_plain_playlist(db, name: str, parent_id: str, content_ids):
     db.add(row)
     if db.playlist_xml is not None:
         db.playlist_xml.add(playlist_id, parent_id, 0, now)
-    for track_no, content_id in enumerate(content_ids, start=1):
+    ids = _new_ids(db, tables.DjmdSongPlaylist, len(content_ids))
+    for track_no, (row_id, content_id) in enumerate(zip(ids, content_ids), start=1):
         db.add(
             tables.DjmdSongPlaylist.create(
-                ID=_new_id(db, tables.DjmdSongPlaylist),
+                ID=row_id,
                 PlaylistID=playlist_id,
                 ContentID=str(content_id),
                 TrackNo=track_no,

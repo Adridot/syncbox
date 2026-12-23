@@ -441,7 +441,10 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     What the user typed follows a set whose first plays are synced late.
   - The export of a set is read first (`GET …/performances/{id}/export-playlist`)
     and sent back whole to be written (`POST`, `{plan}`). Any other plan is
-    refused with `stale_snapshot`. Order and repeats are those of the set.
+    refused with `stale_snapshot`. Order and repeats are those of the set. A lost
+    file replaced by a Spotify stream has its `spotify_track_id` in the plan.
+    `GET …?written={playlist}` answers `{written}`: whether the playlist of a plan
+    whose answer was lost is in the folder.
   - Covers come only from the image hosts of Spotify and Deezer. Disconnecting
     Spotify clears its cover addresses and its links kept by the interface.
   - The event review covers every matched or ready row, including those

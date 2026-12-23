@@ -157,9 +157,12 @@ def resolve_spotify_titles(conn, client, transport=None, *, lock=None, current=l
             row["spotify_track_id"]: row["attempts"]
             for row in conn.execute(
                 "SELECT spotify_track_id, MAX(spotify_metadata_attempts) AS attempts FROM plays "
-                "WHERE spotify_track_id IS NOT NULL AND (title IS NULL OR artist IS NULL) "
+                # without a session only titles can be found: asking again for
+                # an artist would never end
+                "WHERE spotify_track_id IS NOT NULL AND (title IS NULL OR (artist IS NULL AND ?)) "
                 "GROUP BY spotify_track_id "
-                "ORDER BY attempts, MIN(title IS NOT NULL), spotify_track_id LIMIT 50"
+                "ORDER BY attempts, MIN(title IS NOT NULL), spotify_track_id LIMIT 50",
+                (client is not None,),
             )
         }
     if not pending:
@@ -268,12 +271,13 @@ def rebuild(conn) -> None:
     conn.execute("BEGIN")
     try:
         anchors = []
-        # the one the user named or starred first, should two become one
+        # should two become one: the one the user named or starred first, then
+        # one that shows, or a long set would vanish behind a short hidden one
         known = [
             row[0]
             for row in conn.execute(
                 "SELECT anchor_uuid FROM performances"
-                " ORDER BY name IS NULL, favorite DESC, id"
+                " ORDER BY name IS NULL, favorite DESC, hidden, id"
             )
         ]
         for cluster in clusters:
@@ -436,7 +440,8 @@ def export_plan(tracks, content_states, links) -> list[dict]:
     - "revive": soft-deleted SPOTIFY content - Rekordbox soft-deletes
       streaming rows after playback, reactivating restores the reference;
     - "stream": local file gone, but Syncbox remembers which Spotify track it
-      came from: a streaming reference, no audio (owner request 17/07);
+      came from: a streaming reference, no audio (owner request 17/07). The
+      plan names that track, for what is written to be what was reviewed;
     - "missing": nothing left to point at, the play stays out."""
     plan = []
     for track in tracks:
@@ -449,13 +454,16 @@ def export_plan(tracks, content_states, links) -> list[dict]:
         else:
             action = "stream" if content_id in links else "missing"
         plan.append({"uuid": track["uuid"], "content_id": content_id, "action": action})
+        if action == "stream":
+            plan[-1]["spotify_track_id"] = links[content_id][0]
     return plan
 
 
 def spotify_links(conn, content_ids) -> dict:
     """content_id -> (spotify_track_id, duration_ms) from Syncbox's own
     event/library mappings - the deterministic memory of which Spotify track
-    a locally-deleted file came from. Event rows win over library rows."""
+    a locally-deleted file came from. Event rows win over library rows, then
+    the latest one: the same answer each time it is asked."""
     if not content_ids:
         return {}
     placeholders = ",".join("?" for _ in content_ids)
@@ -464,7 +472,7 @@ def spotify_links(conn, content_ids) -> dict:
         for content_id, track_id, duration in conn.execute(
             f"SELECT content_id, spotify_track_id, duration_ms FROM {table}"
             f" WHERE content_id IN ({placeholders})"
-            f" AND spotify_track_id IS NOT NULL",
+            f" AND spotify_track_id IS NOT NULL ORDER BY id",
             list(content_ids),
         ):
             links[str(content_id)] = (track_id, duration)
@@ -476,7 +484,7 @@ def live_status(conn, now=None) -> dict:
     This is the crash-proof 'already played tonight' view."""
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     row = conn.execute(
-        "SELECT id, name, hidden, played_on, started_at, ended_at, track_count,"
+        "SELECT id, name, hidden, favorite, played_on, started_at, ended_at, track_count,"
         " session_count, cuts, bulk_import FROM performances ORDER BY ended_at DESC LIMIT 1"
     ).fetchone()
     if row is None:

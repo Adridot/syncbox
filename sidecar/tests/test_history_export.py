@@ -7,8 +7,10 @@ from contextlib import closing
 
 import pytest
 from demo import server as demo
+from pyrekordbox.db6.aux_files import MasterPlaylistXml
 from pyrekordbox.db6.registry import RekordboxAgentRegistry
 from starlette.testclient import TestClient
+from test_synthetic_collection import _CollectionSession
 
 from syncbox import api, appdb, performances
 from syncbox.safety import process_guard
@@ -80,7 +82,15 @@ def test_only_the_plan_that_was_read_is_written(env):
         "INSERT INTO event_tracks (event_id, spotify_track_id, content_id) VALUES (1, 'sp', 'played-2')")
     again = client.get(_url(one)).json()
     assert again["tracks"][2]["action"] == "stream"
+    assert again["tracks"][2]["spotify_track_id"] == "sp"
+    # that very track: another one was not reviewed either
+    deps.conn.execute("UPDATE event_tracks SET spotify_track_id = 'other' WHERE content_id = 'played-2'")
+    assert client.post(_url(one), json={"plan": again}).json()["error"] == "stale_snapshot"
+    deps.conn.execute("UPDATE event_tracks SET spotify_track_id = 'sp' WHERE content_id = 'played-2'")
     assert client.post(_url(one), json={"plan": again}).json()["tracks"] == 17
+    with closing(sqlite3.connect(collection)) as db:
+        assert db.execute("SELECT FolderPath, rb_local_deleted FROM djmdContent WHERE ID = ?",
+                          (_playlists(collection)[again["playlist"]][2],)).fetchone() == ("spotify:track:sp", 0)
     # sent twice, or after an answer that got lost: never a second playlist
     assert client.post(_url(one), json={"plan": again}).status_code == 409
     assert list(_playlists(collection)) == [again["playlist"]]
@@ -103,6 +113,38 @@ def test_a_collection_that_moves_during_the_last_check_is_not_written(env, monke
     assert _playlists(collection) == {}
 
 
+@pytest.mark.parametrize("durable", [True, False])
+def test_an_error_around_the_commit_says_what_the_collection_holds(env, monkeypatch, durable):
+    _, collection, client, one = env
+    plan = client.get(_url(one)).json()
+    commit = _CollectionSession.commit
+
+    def fails(self):  # pyrekordbox saves the playlist XML once the database is committed
+        if durable:
+            commit(self)
+        raise PermissionError("masterPlaylists6.xml")
+
+    monkeypatch.setattr(_CollectionSession, "commit", fails)
+    answer = client.post(_url(one), json={"plan": plan})
+    assert answer.status_code == (200 if durable else 500)
+    assert list(_playlists(collection)) == ([plan["playlist"]] if durable else [])
+
+
+def test_whether_a_plan_was_written_does_not_depend_on_the_name_of_the_set(env):
+    _, _, client, one = env
+    plan = client.get(_url(one)).json()
+
+    def written():
+        return client.get(_url(one), params={"written": plan["playlist"]}).json()
+
+    client.patch(f"/api/performances/{one['id']}", json={"name": "Other"})
+    assert client.get(_url(one)).json()["playlist"] != plan["playlist"]
+    assert written() == {"written": False}
+    client.patch(f"/api/performances/{one['id']}", json={"name": ""})
+    assert client.post(_url(one), json={"plan": plan}).status_code == 200
+    assert written() == {"written": True}
+
+
 def test_a_plan_can_be_read_but_not_written_while_rekordbox_is_open(env, monkeypatch):
     _, collection, client, one = env
     monkeypatch.setattr(process_guard, "is_rekordbox_running", lambda: True)
@@ -123,6 +165,78 @@ def test_a_deleted_folder_comes_back_with_the_playlist(env):
     with closing(sqlite3.connect(collection)) as db:
         assert db.execute(
             "SELECT COUNT(*) FROM djmdPlaylist WHERE Attribute = 1 AND rb_local_deleted = 0").fetchone()[0] == 1
+
+
+def test_a_deleted_folder_comes_back_as_a_new_one_would(env, monkeypatch, tmp_path):
+    _, collection, client, one = env
+    path = tmp_path / "masterPlaylists6.xml"
+    path.write_text('<MASTER_PLAYLIST Version="3.0.0" AutomaticSync="0"><PRODUCT Version="7"/><PLAYLISTS/>'
+                    "</MASTER_PLAYLIST>")
+    xml = MasterPlaylistXml(path)
+    monkeypatch.setattr(_CollectionSession, "playlist_xml", xml)
+    demo_ids = iter(range(1000, 2000))  # the file only takes numbers
+    monkeypatch.setattr(_CollectionSession, "generate_unused_id", lambda self, table: next(demo_ids))
+    client.post(_url(one), json={"plan": client.get(_url(one)).json()})
+    with closing(sqlite3.connect(collection)) as db, db:
+        folder = db.execute("SELECT ID FROM djmdPlaylist WHERE Name = 'Historiques'").fetchone()[0]
+        db.execute("UPDATE djmdPlaylist SET rb_local_deleted = 1 WHERE Name = 'Historiques'")
+        # Rekordbox drops the node, and gives the place to the next one
+        db.execute("INSERT INTO djmdPlaylist (ID, Name, ParentID, Attribute, Seq, rb_local_deleted)"
+                   " VALUES ('999', 'Next', 'root', 1, 1, 0)")
+    xml.remove(folder)
+    assert client.post(_url(one), json={"plan": client.get(_url(one)).json()}).status_code == 200
+    nodes = {node["Id"]: node["ParentId"] for node in xml.get_playlists()}
+    assert nodes[f"{int(folder):X}"] == "0"
+    assert set(nodes.values()) <= {"0", *nodes}
+    with closing(sqlite3.connect(collection)) as db:
+        places = [row[0] for row in db.execute(
+            "SELECT Seq FROM djmdPlaylist WHERE ParentID = 'root' AND rb_local_deleted = 0")]
+    assert len(places) == len(set(places)) >= 2
+
+
+def test_the_folder_in_use_wins_over_a_deleted_one_of_the_same_name(env):
+    _, collection, client, one = env
+    first = client.get(_url(one)).json()
+    client.post(_url(one), json={"plan": first})
+    with closing(sqlite3.connect(collection)) as db, db:
+        db.execute("INSERT INTO djmdPlaylist (ID, Name, ParentID, Attribute, Seq, rb_local_deleted)"
+                   " VALUES ('0', 'Historiques', 'root', 1, 1, 1)")
+    again = client.get(_url(one)).json()
+    assert again["playlist"] == f"{first['playlist']} (2)"
+    assert client.post(_url(one), json={"plan": again}).json()["playlist"] == again["playlist"]
+    with closing(sqlite3.connect(collection)) as db:
+        assert db.execute("SELECT COUNT(DISTINCT ParentID), MIN(ParentID) != '0' FROM djmdPlaylist"
+                          " WHERE Name LIKE '2026-12-18%'").fetchone() == (1, 1)
+
+
+def test_the_name_and_the_date_typed_by_the_user_name_the_playlist(env):
+    _, _, client, one = env
+    client.patch(f"/api/performances/{one['id']}", json={"name": "Mine", "played_on": "2026-08-01"})
+    assert client.get(_url(one)).json()["playlist"] == "2026-08-01 - Mine"
+
+
+def test_a_set_with_nothing_left_is_not_an_empty_playlist(env):
+    _, collection, client, one = env
+    with closing(sqlite3.connect(collection)) as db, db:
+        db.execute("UPDATE djmdContent SET rb_local_deleted = 1, FolderPath = '/gone.wav'")
+    plan = client.get(_url(one)).json()
+    assert {track["action"] for track in plan["tracks"]} == {"missing"}
+    assert client.post(_url(one), json={"plan": plan}).json()["error"] == "conflict"
+    assert _playlists(collection) == {}
+
+
+def test_a_cut_export_leaves_a_line_without_any_name(env, monkeypatch, caplog):
+    _, _, client, one = env
+    plan = client.get(_url(one)).json()
+
+    def cut(self):
+        raise SystemExit
+
+    monkeypatch.setattr(_CollectionSession, "commit", cut)
+    with caplog.at_level("INFO", logger="syncbox.api"), pytest.raises(BaseException):
+        client.post(_url(one), json={"plan": plan})
+    [line] = [one.getMessage() for one in caplog.records if "history export" in one.getMessage()]
+    assert line == f"Writing history export: set {one['id']}, 17 tracks, 1 revived, 0 streamed, 1 missing"
 
 
 def test_a_favorite_is_kept_and_stays_reversible(env):

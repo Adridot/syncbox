@@ -20,17 +20,18 @@ interface Call {
 export const refuse = (status: number, error: string, more: object = {}) =>
   Response.json({ error, message: error, ...more }, { status })
 
-/** Answers by "METHOD /path", and returns what was asked so far. */
+/** Answers by "METHOD /path", and returns what was asked so far. A function
+    gets the body, and the query of the address. */
 export function stubEngine(
-  routes: Record<string, object | ((body: Call['body']) => unknown)>,
+  routes: Record<string, object | ((body: Call['body'], query: URLSearchParams) => unknown)>,
 ): Call[] {
   const calls: Call[] = []
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
     const { method = 'GET', body } = init
-    const path = new URL(url).pathname
+    const { pathname: path, searchParams } = new URL(url)
     calls.push({ method, path, body: body && JSON.parse(String(body)) })
     const route = routes[`${method} ${path}`]
-    const answer = typeof route === 'function' ? await route(calls.at(-1)!.body) : route
+    const answer = typeof route === 'function' ? await route(calls.at(-1)!.body, searchParams) : route
     return answer instanceof Response ? answer : Response.json(answer ?? {})
   })
   return calls

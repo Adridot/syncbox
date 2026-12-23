@@ -7,6 +7,17 @@ The header of the selected set (name, date, times, star and menu) and the bar un
 - **WHEN** the user has scrolled to the bottom of a long tracklist
 - **THEN** the name, the star, the menu and the export are visible and operable without scrolling back up
 
+### Requirement: Existing behaviors are unchanged
+Selection, live polling, rename, and hide/unhide SHALL behave exactly as before the split layout. The playlist export is specified in `history-export`.
+
+#### Scenario: Live set updates while scrolled
+- **WHEN** the live poll appends tracks to the selected live performance
+- **THEN** the update appears in the tracklist pane without disturbing the frame layout or the left list's scroll position
+
+#### Scenario: A change during a refresh
+- **WHEN** the user stars a set while an older list is still being read
+- **THEN** the star shows at once and the older list does not take it back
+
 ## ADDED Requirements
 
 ### Requirement: Short sets stay within reach

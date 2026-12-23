@@ -5,13 +5,15 @@ import { useI18n } from 'vue-i18n'
 
 import Icon from './Icon.vue'
 
-defineProps<{ title: string }>()
+/** busy: as in ModalShell, a write is on its way: it stays to tell how it ended */
+const props = defineProps<{ title: string; busy?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
+const close = () => props.busy || emit('close')
 const { t } = useI18n()
 
 function onEscape(event: KeyboardEvent) {
   // a menu opened from here closes first
-  if (!(event.target as Element).closest('[popover]')) emit('close')
+  if (!(event.target as Element).closest('[popover]')) close()
 }
 </script>
 
@@ -23,7 +25,8 @@ function onEscape(event: KeyboardEvent) {
         class="btn-icon"
         :aria-label="t('common.closePanel')"
         :title="t('common.closePanel')"
-        @click="emit('close')"
+        :disabled="busy"
+        @click="close"
       >
         <Icon name="close" />
       </button>

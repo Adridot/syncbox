@@ -9,6 +9,7 @@
 - [x] 2.1 Limit the list by length, with the sets left out counted. Keep the open set.
 - [x] 2.2 Review the export in the side panel, and mark the list with it.
 - [x] 2.3 Settle a lost answer without sending again.
+- [x] 2.4 Keep the panel during the write, and an unsettled plan after it.
 
 ## 3. Verification
 

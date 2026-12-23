@@ -62,8 +62,13 @@ a backup. After a removal, the files that were to be trashed stay in the folder
 of the event, among its files outside the list.
 
 Exporting a set from the history changes no link of Syncbox, so it has no journal
-either. A repeated export gets another name, `… (2)`: once the engine is back, the
-name the next one would get tells whether the interrupted one was written.
+either. The name in a reviewed plan is free in the `Historiques` folder: once the
+engine is back, a playlist of that name there means that the export was written.
+The next name proves nothing, it also follows the name and the date of the set. An
+error after the commit, such as a playlist XML that cannot be saved, is settled in
+the same way and leaves the line `History export written, then failed` in the log.
+Every export starts with a line `Writing history export` that has the number of
+the set and its counts. No request line after it means that it was cut.
 
 Removing tracks that were never applied writes nothing to Rekordbox, so it has no
 journal. Their files go to the trash first. After a cut, the tracks are still in
@@ -105,8 +110,8 @@ both databases and can undo later edits. Leave the journal intact.
 
 Run the offline sidecar suite, UI tests, type check and locked shell build
 check. Use the [private fixture guide](../sidecar/tests/testdata/README.md)
-for full lifecycle tests. Check migration from schemas 12 and 14 to 17 to the
-latest one, and a second upgrade after restoring and editing the old copy. Compare ordered
+for full lifecycle tests. Check migration from schema 12 and from every schema
+since 14 to the latest one, and a second upgrade after restoring and editing the old copy. Compare ordered
 playlist positions, cues, tags, selected recordings and retained audio after
 both success and interruption. Keep private fixtures outside public CI.
 
