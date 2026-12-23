@@ -128,7 +128,8 @@ def test_untagged_writes_exclude_the_same_streaming_references_as_listing(
             "soft_deleted": [],
             "skipped": [{"content_id": "7", "reason": "streaming"}],
         }
-        tag = env.client.post("/api/untagged/tag", json={"tags": {"7": ["Rock"]}})
+        tag = env.client.post("/api/untagged/tag", json={
+            "tags": {"7": ["Rock"]}, "fingerprint": env.cache.current_fingerprint})
         assert tag.status_code == 409
         write.assert_not_called()
     finally:

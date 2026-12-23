@@ -66,7 +66,10 @@ useRefreshOnReturn(load)
       </ul>
     </nav>
 
-    <component :is="CHECKS[open]" v-if="open" @changed="load" />
+    <!-- kept: the tags picked in a check are still there on coming back -->
+    <keep-alive v-if="open">
+      <component :is="CHECKS[open]" @changed="load" />
+    </keep-alive>
     <div v-else class="split-detail">
       <div v-if="loadError" class="empty">
         <p role="alert">{{ loadError }}</p>
@@ -75,6 +78,7 @@ useRefreshOnReturn(load)
       <div v-else-if="summary" class="empty">
         <h2>{{ t('collection.fineTitle') }}</h2>
         <p>{{ t('collection.fineBody') }}</p>
+        <p v-if="summary.unplugged" class="cue">{{ t('collection.unplugged', summary.unplugged) }}</p>
       </div>
     </div>
   </div>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // What one looks at beside the list, without leaving it: nothing is covered,
 // the list stays usable. Only one is open at a time; Escape closes it.
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import Icon from './Icon.vue'
@@ -16,11 +16,16 @@ const { t } = useI18n()
    does not always look at a :has() again once the panel is gone. */
 const panel = ref<HTMLElement | null>(null)
 let split: Element | null | undefined
-onMounted(() => {
+const makeRoom = () => {
   split = panel.value?.closest('.split')
   split?.classList.add('with-panel')
-})
-onBeforeUnmount(() => split?.classList.remove('with-panel'))
+}
+const giveBack = () => split?.classList.remove('with-panel')
+onMounted(makeRoom)
+onBeforeUnmount(giveBack)
+// a check of the collection can be left with its panel open
+onActivated(makeRoom)
+onDeactivated(giveBack)
 
 function onEscape(event: KeyboardEvent) {
   // a menu opened from here closes first

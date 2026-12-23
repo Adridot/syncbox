@@ -1,5 +1,5 @@
 import { flushPromises } from '@vue/test-utils'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { type Shown, button, press, refuse, show, stubEngine } from '../../__tests__/engine'
 import type { DuplicateMember } from '../../api/types'
@@ -10,7 +10,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 async function open(check: string, routes: Parameters<typeof stubEngine>[0]) {
   const calls = stubEngine({
-    'GET /api/collection/summary': { tracks: 1515, duplicates: 1, missing: 1, untagged: 1, metadata: 1 },
+    'GET /api/collection/summary': { tracks: 1515, duplicates: 1, missing: 1, unplugged: 0, untagged: 1, metadata: 1 },
     ...routes,
   })
   const wrapper = await show(CollectionScreen, { check })
@@ -18,13 +18,19 @@ async function open(check: string, routes: Parameters<typeof stubEngine>[0]) {
 }
 const sent = (calls: ReturnType<typeof stubEngine>, path: string) =>
   calls.filter((call) => call.path === path && call.method === 'POST').map((call) => call.body)
-const act = async (wrapper: Shown) => {
-  await wrapper.get('.btn-play').trigger('click')
+/** the review opens, the double click guard lets go, and it is confirmed */
+async function confirm(wrapper: Shown, opener: string) {
+  await press(wrapper, opener)
+  vi.advanceTimersByTime(500)
+  await flushPromises()
+  await wrapper.get('.side-panel footer .btn-primary').trigger('click')
   await flushPromises()
 }
+beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }))
+afterEach(() => void vi.useRealTimers())
 
 test('the screen opens on the first check that found something', async () => {
-  let summary = { tracks: 1515, duplicates: 0, missing: 0, untagged: 2, metadata: 106 }
+  let summary = { tracks: 1515, duplicates: 0, missing: 0, unplugged: 0, untagged: 2, metadata: 106 }
   const routes = {
     'GET /api/collection/summary': () => summary,
     'GET /api/untagged': { tracks: [] },
@@ -35,7 +41,7 @@ test('the screen opens on the first check that found something', async () => {
   expect(wrapper.get('[aria-current="page"]').text()).toContain('No tag')
   expect(wrapper.get('.split-detail').text()).toContain('Every track has at least one tag.')
 
-  summary = { tracks: 1515, duplicates: 0, missing: 0, untagged: 0, metadata: 0 }
+  summary = { tracks: 1515, duplicates: 0, missing: 0, unplugged: 0, untagged: 0, metadata: 0 }
   expect((await open('', routes)).wrapper.get('.empty h2').text()).toBe('Nothing to fix')
 })
 
@@ -53,69 +59,76 @@ const copy = (content_id: string, over: Partial<DuplicateMember> = {}): Duplicat
   ...over,
 })
 
-test('duplicates: the selected entry replaces the others without removing files', async () => {
-  const { wrapper, calls } = await open('duplicates', {
-    'GET /api/duplicates': {
-      fingerprint: [['1700000000000000000', '4096']],
-      groups: [
-        {
-          key: 'k',
-          warning: false,
-          blocked_reason: null,
-          members: [copy('a'), copy('b', { play_count: 2, bit_rate: 192 }), copy('c')],
-          keeper: { content_id: 'a', reason: 'quality' },
-        },
-      ],
-    },
-  })
-  expect(wrapper.text()).toContain('All audio files stay on disk.')
-  expect(wrapper.text()).toContain('The suggested copy has a higher bitrate.')
-  const copies = wrapper.findAll<HTMLInputElement>('input[type="radio"]')
-  expect(copies.map(({ element }) => element.checked)).toEqual([true, false, false])
-  expect(wrapper.findAll('label.row')[1].text()).toContain('2 plays')
+const group = (key: string, members: DuplicateMember[], blocked_reason: string | null | undefined = null) => ({
+  key, warning: false, blocked_reason, members, keeper: { content_id: members[0].content_id, reason: 'quality' },
+})
+const club = (...positions: number[]) => [{ id: '7', name: 'Club', positions }]
 
-  await copies[1].setValue()
-  await act(wrapper)
-  expect(sent(calls, '/api/duplicates/resolve')).toEqual([
-    {
-      keeper_content_id: 'b',
-      loser_content_ids: ['a', 'c'],
-      fingerprint: [['1700000000000000000', '4096']],
-    },
+test('duplicates: the merge is read before it is written, then the next group comes', async () => {
+  let groups = [
+    group('v', [copy('x', { title: 'Velours', cue_count: 1 }), copy('y', { title: 'Velours', cue_count: 2 })], 'multiple_cued_tracks'),
+    group('k', [
+      copy('a', { cue_count: 2, tags: ['House'], playlists: club(2) }),
+      copy('b', { play_count: 3, tags: ['House', 'Favoris'], playlists: club(3, 8) }),
+    ]),
+  ]
+  const { wrapper, calls } = await open('duplicates', {
+    'GET /api/duplicates': () => ({ fingerprint: [['1700000000000000000', '4096']], groups }),
+    'POST /api/duplicates/resolve': () => { groups = groups.slice(0, 1); return {} },
+  })
+  // the first that can be merged, not the first of the list
+  expect(wrapper.get('h2').text()).toBe('Artist - Song')
+  expect(wrapper.findAll('optgroup').map((one) => one.attributes('label'))).toEqual([
+    'Can be merged (1)', 'To check in Rekordbox (1)',
   ])
-  expect(wrapper.get('.notice').text()).toBe('2 duplicates merged. All audio files kept.')
+  expect(wrapper.get('table').text()).toContain('Club (3, 8)')
+
+  await press(wrapper, 'Review the merge')
+  const panel = wrapper.get('.side-panel').text()
+  for (const said of [
+    'Copy A takes the place of copy B', '2, from copy A', '+ Favoris', 'Positions 3 and 8', 'A is already at 2',
+    '3 plays counted on what is replaced are not carried over.', '/music/a.mp3', '/music/b.mp3',
+    'No audio file is moved or deleted',
+  ]) expect(panel).toContain(said)
+  // the second click of a double click writes nothing
+  await wrapper.get('.side-panel footer .btn-primary').trigger('click')
+  await flushPromises()
+  expect(sent(calls, '/api/duplicates/resolve')).toHaveLength(0)
+  await wrapper.get('.side-panel').trigger('keydown', { key: 'Escape' })
+  expect(wrapper.find('.side-panel').exists()).toBe(false)
+
+  await confirm(wrapper, 'Review the merge')
+  expect(sent(calls, '/api/duplicates/resolve')).toEqual([
+    { keeper_content_id: 'a', loser_content_ids: ['b'], fingerprint: [['1700000000000000000', '4096']] },
+  ])
+  expect(wrapper.find('.side-panel').exists()).toBe(false)
+  expect(wrapper.get('.notice').text()).toBe('1 duplicate merged. All audio files kept.')
+  expect(wrapper.get('h2').text()).toBe('Artist - Velours')
+  expect(wrapper.text()).toContain('Several copies have cue points')
 
   await press(wrapper, 'Not duplicates')
-  expect(sent(calls, '/api/duplicates/dismiss')).toEqual([{ group_key: 'k' }])
+  expect(sent(calls, '/api/duplicates/dismiss')).toEqual([{ group_key: 'v' }])
 })
 
 test('only an available copy with the group’s cue points can be kept', async () => {
   const { wrapper, calls } = await open('duplicates', {
     'GET /api/duplicates': {
       fingerprint: [['1', '4096']],
-      groups: [{
-        key: 'a|b|c',
-        warning: false,
-        blocked_reason: null,
-        members: [copy('a', { cue_count: 3 }), copy('b'), copy('c', { file_missing: true })],
-        keeper: { content_id: 'a', reason: 'cues' },
-      }],
+      groups: [group('g', [copy('a', { cue_count: 3 }), copy('b'), copy('c', { file_missing: true, drive: 'TOUR' })])],
     },
   })
   const copies = wrapper.findAll<HTMLInputElement>('input[type="radio"]')
-  const merge = wrapper.get('.btn-play')
-  expect(wrapper.text()).toContain('Keep the copy with cue points.')
+  const merge = () => button(wrapper, 'Review the merge')!.attributes('disabled')
+  expect(wrapper.text()).toContain('On the drive “TOUR”, not plugged in')
   await copies[1].setValue()
-  expect(merge.attributes('disabled')).toBeDefined()
+  expect(merge()).toBeDefined()
   expect(wrapper.text()).toContain('Select the copy with cue points')
   await copies[2].setValue()
-  expect(merge.attributes('disabled')).toBeDefined()
+  expect(merge()).toBeDefined()
   expect(wrapper.text()).toContain('The selected file is unavailable.')
-  await act(wrapper)
-  expect(sent(calls, '/api/duplicates/resolve')).toHaveLength(0)
   await copies[0].setValue()
-  expect(merge.attributes('disabled')).toBeUndefined()
-  await act(wrapper)
+  expect(merge()).toBeUndefined()
+  await confirm(wrapper, 'Review the merge')
   expect(sent(calls, '/api/duplicates/resolve')).toHaveLength(1)
 })
 
@@ -126,42 +139,54 @@ test.each([
   ['cued_file_unavailable', 'copy with cue points is unavailable'],
   [undefined, 'Restart Syncbox'],
 ])('the merge is blocked with an explanation for %s', async (blocked_reason, message) => {
-  const { wrapper, calls } = await open('duplicates', {
+  const { wrapper } = await open('duplicates', {
     'GET /api/duplicates': {
       fingerprint: [['1', '4096']],
-      groups: [{
-        key: 'a|b',
-        warning: blocked_reason === 'incompatible_metadata',
-        blocked_reason,
-        members: [copy('a'), copy('b')],
-        keeper: { content_id: 'a', reason: 'date' },
-      }],
+      groups: [{ ...group('g', [copy('a'), copy('b')]), blocked_reason }],
     },
   })
   expect(wrapper.text()).toContain(message)
-  expect(wrapper.get('.btn-play').attributes('disabled')).toBeDefined()
-  await act(wrapper)
-  expect(sent(calls, '/api/duplicates/resolve')).toHaveLength(0)
+  expect(button(wrapper, 'Review the merge')!.attributes('disabled')).toBeDefined()
 })
 
-test('tracks without a tag: only those given one are written', async () => {
+test('tracks without a tag: only those given one are written, once read again', async () => {
   const track = (content_id: string, category: string) => ({ content_id, title: content_id, artist: null, category })
   const { wrapper, calls } = await open('untagged', {
-    'GET /api/untagged': { tracks: [track('a', 'review'), track('b', 'dup_of_tagged')] },
+    'GET /api/untagged': { tracks: [track('a', 'review'), track('b', 'dup_of_tagged')], fingerprint: 'f' },
     'GET /api/mytags': { tags: [{ name: 'House', category: 'Genre' }] },
+    'GET /api/missing/collection': { entries: [] },
   })
-  expect(wrapper.find('.btn-play').exists()).toBe(false) // nothing picked, nothing to apply
+  expect(button(wrapper, 'Review')).toBeUndefined() // nothing picked, nothing to review
   expect(wrapper.findAll('.row-note').map((note) => note.text())).toEqual([
     'Another copy of this track has tags.',
   ])
   await wrapper.get('select').setValue('House')
-  expect(button(wrapper, 'Apply 1 to Rekordbox')).toBeDefined()
-  await act(wrapper)
-  expect(sent(calls, '/api/untagged/tag')).toEqual([{ tags: { a: ['House'] } }])
+  // another check, and back: what was picked is still there
+  await wrapper.setProps({ check: 'missing' })
+  await flushPromises()
+  await wrapper.setProps({ check: 'untagged' })
+  await flushPromises()
+  await press(wrapper, 'Review 1 track')
+  expect(wrapper.findAll('.side-panel li').map((line) => line.text())).toEqual(['a + House'])
+  await press(wrapper, '') // closes the panel: the button with a cross
+  await confirm(wrapper, 'Review 1 track')
+  expect(sent(calls, '/api/untagged/tag')).toEqual([{ tags: { a: ['House'] }, fingerprint: 'f' }])
 })
 
+test('a track tagged elsewhere meanwhile is not said to be removed', async () => {
+  const { wrapper } = await open('untagged', {
+    'GET /api/untagged': { tracks: [{ content_id: 'a', title: 'a', artist: null, category: 'junk' }], fingerprint: 'f' },
+    'GET /api/mytags': { tags: [] },
+    'POST /api/untagged/delete': { soft_deleted: [], skipped: [{ content_id: 'a', reason: 'tagged' }] },
+  })
+  await press(wrapper, 'Remove from Rekordbox…')
+  await wrapper.get('.modal .btn-danger').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toContain('Nothing was written')
+})
+
+const change = (content_id: string, field: string, after: string) => ({ content_id, field, before: '', after })
 test('titles: what is unticked is left alone, the rest is written to the letter', async () => {
-  const change = (content_id: string, field: string, after: string) => ({ content_id, field, before: '', after })
   const payload = [
     change('a', 'title', 'Song'),
     change('a', 'artist', 'Artist, Guest'),
@@ -178,7 +203,6 @@ test('titles: what is unticked is left alone, the rest is written to the letter'
         c: { title: 'Tune (DJ X Remix)', artist: 'Zed' },
       },
     },
-    'POST /api/smartfixes/execute': {},
   })
   const rows = wrapper.findAll('label.row')
   expect(rows.map((row) => row.text())).toEqual([
@@ -188,8 +212,7 @@ test('titles: what is unticked is left alone, the rest is written to the letter'
     'Zed - Tune (DJ X Remix)  Remixer: DJ X',
   ])
   await rows[0].get('input').setValue(false)
-  expect(button(wrapper, 'Fix 2 tracks')).toBeDefined()
-  await act(wrapper)
+  await confirm(wrapper, 'Review 2 fixes')
   expect(sent(calls, '/api/smartfixes/execute')).toEqual([{ payload: payload.slice(2), fingerprint: 'f1' }])
 })
 
@@ -209,22 +232,68 @@ test('an entry whose file is gone leaves Rekordbox only after a clear question',
   expect(sent(calls, '/api/missing/collection/42/remove')).toHaveLength(1)
 })
 
-test('nothing is written with Rekordbox open, nor on a list that is out of date', async () => {
-  const { wrapper, calls } = await open('metadata', {
-    'GET /api/smartfixes': {
-      fingerprint: 'old',
-      payload: [{ content_id: 'a', field: 'title', before: 'a ', after: 'a' }],
-      tracks: { a: { title: 'a ', artist: null } },
-    },
-    'POST /api/smartfixes/execute': () => refuse(409, 'stale_snapshot'),
+test('an unplugged drive is named, and costs none of its tracks', async () => {
+  const entry = (id: string, drive: string | null) => ({
+    scope: 'collection', id, title: id, artist: null, file_path: `/x/${id}.mp3`, drive, purchase_links: [], relink_candidates: [],
   })
+  const { wrapper, calls } = await open('missing', {
+    'GET /api/missing/collection': { entries: [entry('far', 'TOUR'), entry('lost', null)] },
+  })
+  expect(wrapper.get('.hint').text()).toContain('The drive TOUR is not plugged in. Its files are not lost.')
+  const rows = wrapper.findAll('.row')
+  expect(rows.map((row) => row.text().includes('Remove from Rekordbox'))).toEqual([true, false])
+  expect(rows[1].text()).toContain('On the drive “TOUR”, not plugged in')
+  await press(wrapper, 'Check now')
+  expect(calls.filter((call) => call.path === '/api/missing/collection')).toHaveLength(2)
+})
+
+const oneFix = (fingerprint: string, after = 'a') => ({
+  fingerprint, payload: [change('a', 'title', after)], tracks: { a: { title: 'a ', artist: null } },
+})
+const WRITE = 'POST /api/smartfixes/execute'
+
+test('nothing is written with Rekordbox open, nor on a list that is out of date', async () => {
+  let list = oneFix('old')
+  const { wrapper, calls } = await open('metadata', {
+    'GET /api/smartfixes': () => list,
+    [WRITE]: () => { list = oneFix('new', 'A'); return refuse(409, 'stale_snapshot') },
+  })
+  await press(wrapper, 'Review 1 fix')
+  vi.advanceTimersByTime(500)
   useStatusStore().rbOpen = true
   await flushPromises()
-  expect(wrapper.get('.btn-play').attributes('disabled')).toBeDefined()
+  const write = () => wrapper.get('.side-panel footer .btn-primary')
+  expect(write().attributes('disabled')).toBeDefined()
   useStatusStore().rbOpen = false
   await flushPromises()
-  await act(wrapper)
-  expect(wrapper.get('[role="alert"]').text()).toContain('Nothing was written')
-  // and the list on screen is the new one
-  expect(calls.filter((call) => call.path === '/api/smartfixes')).toHaveLength(2)
+  await write().trigger('click')
+  await flushPromises()
+  // refused: what is different, and a new agreement to give
+  const panel = () => wrapper.get('.side-panel')
+  expect(panel().get('[role="alert"]').text()).toContain('Nothing was written')
+  expect(panel().get('li').text()).toContain('Something else would be written')
+  expect(panel().find('footer').exists()).toBe(false)
+  await press(wrapper, 'Review the new plan')
+  expect(panel().get('li').text()).toMatch(/a\s+Title: A/)
+  await write().trigger('click')
+  await flushPromises()
+  expect(sent(calls, '/api/smartfixes/execute').map((body) => body.fingerprint)).toEqual(['old', 'new'])
+})
+
+test.each([
+  ['written', 'fixed in Rekordbox'],
+  ['not written', 'The engine stopped before sending. Nothing was written.'],
+])('the engine stops during a write that was %s: the list tells', async (outcome, said) => {
+  let list: object = oneFix('f')
+  const { wrapper } = await open('metadata', {
+    'GET /api/smartfixes': () => list,
+    'GET /api/status': { rekordbox_running: false },
+    [WRITE]: () => {
+      if (outcome === 'written') list = { fingerprint: 'g', payload: [], tracks: {} }
+      throw new TypeError('connection lost')
+    },
+  })
+  await confirm(wrapper, 'Review 1 fix')
+  expect(wrapper.text()).toContain(said)
+  expect(wrapper.find('.side-panel').exists()).toBe(outcome !== 'written')
 })

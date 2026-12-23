@@ -290,7 +290,7 @@ def test_collection_summary_counts_work_and_leaves_streaming_references_out(tmp_
         ],
     )
     assert env.client.get("/api/collection/summary").json() == {
-        "tracks": 4, "duplicates": 1, "missing": 1, "untagged": 1, "metadata": 1,
+        "tracks": 4, "duplicates": 1, "missing": 1, "unplugged": 0, "untagged": 1, "metadata": 1,
     }
     # exported performance playlists are made of these references: listing
     # them as junk offered to delete tracks out of those playlists
@@ -1710,7 +1710,10 @@ def test_untagged_tag_gives_each_track_its_tags_in_one_mutate(tmp_path, monkeypa
     )
 
     def tag(tags):
-        return env.client.post("/api/untagged/tag", json={"tags": tags})
+        return env.client.post(
+            "/api/untagged/tag",
+            json={"tags": tags, "fingerprint": env.cache.current_fingerprint},
+        )
 
     assert tag({"1": ["Rock"], "2": ["Rock", "Pop"]}).json() == {"tagged": ["1", "2"]}
     assert mutations == ["untagged_tag"]

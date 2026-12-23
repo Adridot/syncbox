@@ -2059,15 +2059,20 @@ def missing_list(deps, request, body):
     return {"scope": scope, "entries": entries}
 
 
+def _local_audio(body) -> Path:
+    path = _body_path(body, must_exist=True).resolve()
+    if path.suffix.lower() not in FILE_TYPE_BY_EXT or not audio_metadata(path):
+        raise ValueError("invalid_local_audio_file")
+    return path
+
+
 def missing_status(deps, request, body):
     scope, row_id = request.path_params["scope"], request.path_params["row_id"]
     _require_whole_event_of(deps, scope, row_id)
     status = _require(body, "status")
     if status != "relinked":
         return missing_service.set_missing_status(deps.conn, scope, row_id, status)
-    path = _body_path(body, must_exist=True).resolve()
-    if path.suffix.lower() not in FILE_TYPE_BY_EXT or not audio_metadata(path):
-        raise ValueError("invalid_local_audio_file")
+    path = _local_audio(body)
     return missing_service.set_missing_status(
         deps.conn, scope, row_id, status, path=path, sha256=_file_sha256(path)
     )
@@ -2079,23 +2084,27 @@ def missing_restore(deps, request, body):
     return missing_service.restore_missing(deps.conn, scope, row_id)
 
 
-def missing_remove(deps, request, body):
-    """G3: 'remove' a missing collection entry = SOFT-DELETE through mutate
-    (423-guarded, backup, reversible). Never touches audio files."""
-    _require_rekordbox(deps)
-    content_id = str(request.path_params["content_id"])
-    cache = deps.cache()
+def _missing_row(deps, content_id: str) -> dict:
     row = next(
-        (r for r in cache.get(deps.storage_root) if r["content_id"] == content_id),
+        (r for r in deps.cache().get(deps.storage_root) if r["content_id"] == content_id),
         None,
     )
     if row is None:
         raise KeyError(f"content {content_id} not found in the Rekordbox snapshot")
     if not row["file_missing"]:
-        raise ConflictError(
-            f"content {content_id} has a present file; remove applies to "
-            "missing entries only (5.8)"
-        )
+        raise ConflictError("file_is_back")
+    return row
+
+
+def missing_remove(deps, request, body):
+    """G3: 'remove' a missing collection entry = SOFT-DELETE through mutate
+    (423-guarded, backup, reversible). Never touches audio files, and never
+    takes an unplugged drive for lost files."""
+    _require_paths(deps)
+    content_id = str(request.path_params["content_id"])
+    cache = deps.cache()
+    if missing_service.unplugged_drive(_missing_row(deps, content_id), deps.storage_root):
+        raise ConflictError("drive_unplugged")
     with mutate(
         deps.db_path,
         deps.backups_root,
@@ -2111,7 +2120,10 @@ def missing_remove(deps, request, body):
 
 
 def missing_relink(deps, request, body):
-    _require_rekordbox(deps)
+    _require_paths(deps)
+    if body.get("anlz_consent"):  # without it, the refusal below asks for it
+        _missing_row(deps, str(request.path_params["content_id"]))
+        _local_audio(body)
     stored = missing_service.relink_collection_file(
         deps.db_path,
         deps.backups_root,
@@ -2139,6 +2151,10 @@ def _decorate_acquisition(deps, entries: list[dict]) -> None:
     component = acquisition.component_status(deps.data_dir)
     ready = enabled and has_arl and bool(component.get("installed"))
     for entry in entries:
+        if entry.get("drive"):  # the file may well be there: nothing to replace
+            entry["acquisition"] = {
+                "provider": "deezer", "available": False, "reason": "drive_unplugged"}
+            continue
         reason = None
         provider = entry.get("source_provider") if source_identity.exact_source(entry) else "deezer"
         if provider in {"youtube", "soundcloud"}:
@@ -2293,6 +2309,8 @@ def _acquisition_entry(
         )
         if row is None or not row["file_missing"]:
             raise KeyError(f"missing collection content {ref} not found")
+        if missing_service.unplugged_drive(row, deps.storage_root):
+            raise ConflictError("drive_unplugged")
         return {
             "scope": scope,
             "ref": str(row["content_id"]),
@@ -2843,6 +2861,8 @@ def duplicates_list(deps, request, body):
             {**row, "file_missing": not _duplicate_file_available(row, deps.storage_root)}
             for row in (by_id[content_id] for content_id in group.content_ids)
         ]
+        for member in members:
+            member["drive"] = missing_service.unplugged_drive(member, deps.storage_root)
         keeper, reason = dedup.choose_keeper(members)
         blocked_reason = None
         if group.warning:
@@ -2882,10 +2902,15 @@ def collection_summary(deps, request, body):
     """How much work each Collection check holds, from the one cached snapshot."""
     rows, groups = _duplicate_groups(deps)
     fixes = smartfixes_run.dry_run(deps.cache(), deps.storage_root)
+    lost = [r for r in rows if r["file_missing"]]
+    unplugged = sum(
+        1 for r in lost if missing_service.unplugged_drive(r, deps.storage_root)
+    )
     return {
         "tracks": len(rows),
         "duplicates": len(groups),
-        "missing": sum(1 for r in rows if r["file_missing"]),
+        "missing": len(lost) - unplugged,
+        "unplugged": unplugged,  # on a drive that is not there: not a loss
         "untagged": sum(1 for r in rows if not r["tags"]),
         "metadata": len(fixes["tracks"]),
     }
@@ -2893,7 +2918,7 @@ def collection_summary(deps, request, body):
 
 def duplicates_resolve(deps, request, body):
     """Replace one complete reviewed group. All physical audio stays in place."""
-    _require_rekordbox(deps)
+    _require_paths(deps)
     keeper = str(_require(body, "keeper_content_id"))
     losers = [str(c) for c in _require_list(body, "loser_content_ids")]
     ids = {keeper, *losers}
@@ -2918,9 +2943,7 @@ def duplicates_resolve(deps, request, body):
     if not identity:
         raise ConflictError("duplicate_unavailable")
     if not source_identity.preserves_selections(deps.conn, losers, by_id[keeper], deps.storage_root):
-        raise ConflictError(
-            "This merge would replace a selected recording. Keep that copy or review the selection first."
-        )
+        raise ConflictError("duplicate_selected_recording")
     files = []
     for loser in losers:
         path = _duplicate_path(by_id[loser], deps.storage_root)
@@ -2979,20 +3002,24 @@ def untagged_list(deps, request, body):
     tracks = untagged.categorize(
         [r for r in rows if not r["tags"]], [r for r in rows if r["tags"]]
     )
-    return {"tracks": tracks}
+    # it goes back to /tag: what was read is what gets the tags
+    return {"tracks": tracks, "fingerprint": deps.cache().current_fingerprint}
 
 
 def untagged_tag(deps, request, body):
     """Give collection entries existing MyTags, each its own (add only, D16):
-    {tags: {content_id: [names]}}."""
-    _require_rekordbox(deps)
+    {tags: {content_id: [names]}, fingerprint}, as they were reviewed."""
+    _require_paths(deps)
     tags = _require(body, "tags")
+    expected = _fingerprint_tuple(_require(body, "fingerprint"))
     if not isinstance(tags, dict) or not tags or not all(
         names and isinstance(names, list) for names in tags.values()
     ):
         raise ValueError("field 'tags' must give a list of tags for each content id")
     cache = deps.cache()
     by_id = {row["content_id"]: row for row in cache.get(deps.storage_root)}
+    if expected != cache.current_fingerprint:
+        raise StaleSnapshotError("the collection changed since the tags were reviewed")
     for content_id in tags:
         row = by_id.get(content_id)
         if row is None:
@@ -3006,7 +3033,7 @@ def untagged_tag(deps, request, body):
         deps.db_path,
         deps.backups_root,
         retention=deps.retention,
-        expected_fingerprint=cache.current_fingerprint,
+        expected_fingerprint=expected,
         open_db=open_rekordbox,
         invalidate_cache=cache.invalidate,
         app_db_path=deps.app_db_path,
@@ -3025,7 +3052,7 @@ def untagged_delete(deps, request, body):
     Stale not-found or now-tagged rows are skipped and reported. Ownership
     does not affect this reversible database-only operation.
     """
-    _require_rekordbox(deps)
+    _require_paths(deps)
     content_ids = dict.fromkeys(str(c) for c in _require_list(body, "content_ids"))
     cache = deps.cache()
     by_id = {row["content_id"]: row for row in cache.get(deps.storage_root)}
@@ -3070,7 +3097,7 @@ def smartfixes_execute(deps, request, body):
     """Executes EXACTLY the confirmed dry-run payload (B10); the dry-run
     fingerprint re-asserts freshness (stale -> 409) and the payload is
     re-checked server-side against the freshly derived plan."""
-    _require_rekordbox(deps)
+    _require_paths(deps)
     dry = {
         "payload": _require_list(body, "payload"),
         "fingerprint": _fingerprint_tuple(_require(body, "fingerprint")),
@@ -3082,6 +3109,7 @@ def smartfixes_execute(deps, request, body):
         deps.storage_root,
         dry,
         retention=deps.retention,
+        open_db=open_rekordbox,
         app_db_path=deps.app_db_path,
     )
 

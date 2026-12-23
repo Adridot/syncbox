@@ -1,48 +1,58 @@
 <script setup lang="ts">
 // Entries without any tag: no playlist built on tags will ever show them. Each
-// one gets its own tags, and all of them are written at once.
+// one gets its own tags, and all of them are read again, then written at once.
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { api } from '../../api/client'
-import type { MyTag, UntaggedTrack } from '../../api/types'
+import { ApiError, api } from '../../api/client'
+import type { MyTag, UntaggedList, UntaggedTrack } from '../../api/types'
 import MenuButton from '../../components/MenuButton.vue'
 import TagPicker from '../../components/TagPicker.vue'
 import { useCheck } from '../../lib/check'
+import { useRefreshOnReturn } from '../../lib/refresh'
 import { trackName } from '../../lib/tracks'
 import { useVirtualRows } from '../../lib/virtualRows'
-import { useStatusStore } from '../../stores/status'
 import CheckFrame from './CheckFrame.vue'
 import RemoveModal from './RemoveModal.vue'
+import ReviewPanel from './ReviewPanel.vue'
 
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
-const status = useStatusStore()
-const check = useCheck<{ tracks: UntaggedTrack[] }>('/api/untagged', () => emit('changed'))
+const check = useCheck<UntaggedList>('/api/untagged', () => emit('changed'))
 const tracks = computed(() => check.data?.tracks.map((track) => ({ ...track, id: track.content_id })))
 const removing = ref<UntaggedTrack | null>(null)
 
 const catalog = ref<MyTag[]>([])
-void api
-  .get<{ tags: MyTag[] }>('/api/mytags')
-  .then(({ tags }) => (catalog.value = tags))
-  .catch(() => {}) // the list below says what is wrong
+useRefreshOnReturn(() =>
+  api
+    .get<{ tags: MyTag[] }>('/api/mytags')
+    .then(({ tags }) => void (catalog.value = tags))
+    .catch(() => {}), // the list below says what is wrong
+)
 
 const picked = reactive<Record<string, string[]>>({})
-const toWrite = computed(() =>
-  (tracks.value ?? []).filter((track) => picked[track.id]?.length).map((track) => track.id),
-)
-const apply = () =>
-  check.run(async () => {
-    const ids = toWrite.value
-    await api.post('/api/untagged/tag', {
-      tags: Object.fromEntries(ids.map((id) => [id, picked[id]])),
-    })
-    return t('library.applied', ids.length)
-  })
+const reviewing = ref(false)
+const freeze = () => {
+  const chosen = (tracks.value ?? []).filter((track) => picked[track.id]?.length)
+  return {
+    lines: chosen.map((track) => ({
+      id: track.id, name: trackName(track), effect: `+ ${picked[track.id].join(', ')}`,
+    })),
+    review: {
+      tags: Object.fromEntries(chosen.map(({ id }) => [id, [...picked[id]]])),
+      fingerprint: check.data?.fingerprint,
+    },
+  }
+}
+type Plan = ReturnType<typeof freeze>
+const toWrite = computed(() => freeze().lines.length)
 const remove = (track: UntaggedTrack) =>
   check.run(async () => {
-    await api.post('/api/untagged/delete', { content_ids: [track.content_id] })
+    const { skipped } = await api.post<{ skipped: unknown[] }>('/api/untagged/delete', {
+      content_ids: [track.content_id],
+    })
+    // it was tagged or removed in Rekordbox since: it is not gone thanks to us
+    if (skipped.length) throw new ApiError(409, { error: 'stale_snapshot', message: '' })
     return t('collection.removed', { track: trackName(track) })
   })
 
@@ -54,12 +64,12 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => tracks.v
   <CheckFrame name="untagged" :check="check" :count="tracks?.length ?? null">
     <template #actions>
       <button
-        v-if="toWrite.length"
-        class="btn-play"
-        :disabled="check.busy || status.rbOpen"
-        @click="apply"
+        v-if="toWrite"
+        :class="reviewing ? 'btn-secondary' : 'btn-primary'"
+        :disabled="check.busy || reviewing"
+        @click="reviewing = true"
       >
-        {{ status.rbOpen ? t('status.closeToApply') : t('events.apply', toWrite.length) }}
+        {{ t('collection.untagged.review', toWrite) }}
       </button>
     </template>
     <div class="table-body">
@@ -100,6 +110,18 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => tracks.v
       @close="removing = null"
       @confirm="remove"
     />
+    <template v-if="reviewing" #panel>
+      <ReviewPanel
+        :check="check"
+        :title="t('collection.untagged.reviewTitle')"
+        :freeze="freeze"
+        :send="(review) => api.post('/api/untagged/tag', review)"
+        :confirm="(plan: Plan) => t('library.confirm', plan.lines.length)"
+        :done="(plan: Plan) => t('library.applied', plan.lines.length)"
+        :note="t('collection.untagged.unchanged')"
+        @close="reviewing = false"
+      />
+    </template>
   </CheckFrame>
 </template>
 

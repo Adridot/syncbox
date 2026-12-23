@@ -8,6 +8,14 @@ import type { Notice } from '../components/NoticeBar.vue'
 import { describeError } from './errors'
 import { useRefreshOnReturn } from './refresh'
 
+/** What a check would write, read before it is confirmed (ReviewPanel). */
+export interface CheckPlan {
+  /** one per track: `effect` is what is written of it, in words */
+  lines: Array<{ id: string; name: string; effect: string }>
+  /** what is sent: another one is another plan */
+  review: object
+}
+
 export function useCheck<T>(path: string, changed: () => void) {
   const check = shallowReactive({
     data: null as T | null,
@@ -15,12 +23,15 @@ export function useCheck<T>(path: string, changed: () => void) {
     notice: null as Notice | null,
     busy: false,
 
-    async load(): Promise<void> {
+    /** false when it could not be read */
+    async load(): Promise<boolean> {
       try {
         check.data = await api.get<T>(path)
         check.loadError = ''
+        return true
       } catch (cause) {
         check.loadError = describeError(cause)
+        return false
       }
     },
     /** `request` resolves to the sentence that says what was done. */
@@ -37,7 +48,7 @@ export function useCheck<T>(path: string, changed: () => void) {
       changed()
     },
   })
-  useRefreshOnReturn(check.load)
+  useRefreshOnReturn(async () => void (await check.load()))
   return check
 }
 export type Check = ReturnType<typeof useCheck<unknown>>

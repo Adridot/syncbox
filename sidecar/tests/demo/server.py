@@ -33,6 +33,12 @@ Soul Club cannot be read the first time.
 The history holds six sets. The one of 18 tracks of December 18 plays its first
 track twice, one that left the collection and one streamed from Spotify. --live
 adds a set in progress, that gains a track every 20 seconds.
+
+The collection has something for each of its checks. The first duplicates,
+"Minuit Cargo", can be merged: one copy has the cue points, the other is twice
+in the playlist Club. Both copies of "Verre fumé" have cue points: refused. One
+file is gone, another is on a drive named DEMO-TOUR that is not plugged in, and
+three names need cleaning.
 """
 
 import asyncio
@@ -154,9 +160,20 @@ class Ids:
         return random.randrange(10**6, 10**9)  # still unused after a restart
 
 
+def count_updates(db, *_) -> None:
+    """The update sequence pyrekordbox keeps: a merge is checked against it."""
+    sequence = db.get(tables.AgentRegistry, "localUpdateCount")
+    for row in db.new | db.dirty:
+        if row is not sequence and hasattr(row, "rb_local_usn"):
+            sequence.int_1 += 1
+            row.rb_local_usn = sequence.int_1
+
+
 def write_collection(path: Path, storage: Path) -> None:
     """The collection of nights.json, as a database Syncbox can write to."""
     _create_schema(_engine(path))
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO agentRegistry (registry_id, int_1) VALUES ('localUpdateCount', 1)")
     with _CollectionSession(_engine(path), info={"ids": Ids()}) as db:
         for row in NIGHTS["collection"]:
             audio = storage / "collection" / f"{row['content_id']}.wav"
@@ -184,6 +201,7 @@ def use_collection(path: Path, *, stop: str | None = None, patch=setattr) -> Non
         check(asked)
         engine = _engine(path)
         session = _CollectionSession(engine, info={"ids": Ids()})
+        event.listen(session, "before_flush", count_updates)
         if stop == "before":
             event.listen(engine, "commit", lambda connection: os._exit(73))
         elif stop == "after":
@@ -402,6 +420,50 @@ def play_sets(deps, collection: Path) -> None:
             "UPDATE performances SET name = ? WHERE anchor_uuid = ?", (name, f"set-{number}-1"))
 
 
+CHECKS = [  # id, title, artist, ISRC, cue points, tag, positions in the playlist Club, file
+    ("cargo-a", "Minuit Cargo", "Sélène", "FRDEM2600001", 2, "House", [2], "here"),
+    ("cargo-b", "Minuit Cargo", "Sélène", "FRDEM2600001", 0, "Favoris", [3, 8], "here"),
+    ("verre-a", "Verre fumé", "Sélène", "FRDEM2600002", 1, "House", [5], "here"),
+    ("verre-b", "Verre fumé", "Sélène", "FRDEM2600002", 1, None, [], "here"),
+    ("perdu", "Perdu en mer", "Oriel", None, 0, "House", [6], "gone"),
+    ("loin", "Loin du port", "Oriel", None, 3, "House", [7], "/Volumes/DEMO-TOUR/Loin du port.wav"),
+    ("names-1", "Grand large (feat. Ondine)", "Oriel", None, 0, "House", [], "here"),
+    ("names-2", "Sel &amp; Fer", "Oriel", None, 0, "House", [], "here"),
+    ("names-3", "Bitume [www.example.com]", "Oriel", None, 0, None, [], "here"),
+]
+
+
+def play_checks(deps, collection: Path) -> None:
+    """Something for each check of the Collection screen."""
+    with _CollectionSession(_engine(collection), info={"ids": Ids()}) as db:
+        if db.query(tables.DjmdPlaylist).filter_by(ID="club").count():
+            return
+        db.add(tables.DjmdPlaylist.create(
+            ID="club", UUID="club", Name="Club", Attribute=0, ParentID="root", Seq=1,
+            **rb_write.NEW_ROW_STATUS))
+        places = {1: "library-0-0", 4: "library-0-1"}
+        for item, title, artist, isrc, cues, tag, positions, file in CHECKS:
+            audio = Path(deps.storage_root) / "collection" / f"{item}.wav"
+            if file == "here":
+                silent_file(audio)
+            db.add(tables.DjmdContent.create(
+                ID=item, UUID=item, Title=title, ISRC=isrc, Length=312, BitRate=1411,
+                ArtistID=rb_write.find_or_create_artist(db, artist).ID,
+                FolderPath=file if file.startswith("/") else str(audio), **rb_write.NEW_ROW_STATUS))
+            if tag:
+                rb_write.tag_content(db, item, rb_write.find_or_create_mytag(db, tag, "Genre").ID)
+            for n in range(cues):
+                db.add(tables.DjmdCue.create(
+                    ID=f"{item}-{n}", UUID=f"{item}-{n}", ContentID=item, InMsec=n * 1000,
+                    **rb_write.NEW_ROW_STATUS))
+            places.update(dict.fromkeys(positions, item))
+        for position, item in places.items():
+            db.add(tables.DjmdSongPlaylist.create(
+                ID=f"club-{position}", UUID=f"club-{position}", PlaylistID="club", ContentID=item,
+                TrackNo=position, **rb_write.NEW_ROW_STATUS))
+        db.commit()
+
+
 def keep_playing(collection: Path) -> None:
     session, now = f"live-{time.time():.0f}", datetime.now(timezone.utc)
     for n in range(100_000):
@@ -460,6 +522,7 @@ if __name__ == "__main__":
         use_collection(HOME / "collection.db", stop=next(
             (side for side in ("before", "after") if f"--stop-{side}-commit" in sys.argv), None))
         play_sets(deps, HOME / "collection.db")
+        play_checks(deps, HOME / "collection.db")
         if "--live" in sys.argv:
             threading.Thread(target=keep_playing, args=(HOME / "collection.db",), daemon=True).start()
         api.recover_links(deps)  # as __main__._serve does, before the workers

@@ -13,28 +13,42 @@ const close = () => (props.check.notice = null)
 </script>
 
 <template>
-  <section class="split-detail" :aria-label="t(`collection.${name}.title`)">
-    <header class="detail-head">
-      <div>
-        <h1>{{ t(`collection.${name}.title`) }}</h1>
-        <p v-if="count !== null" class="soft lead">
-          {{ t(`collection.${name}.${count ? 'lead' : 'none'}`) }}
-        </p>
+  <div class="check-frame">
+    <section class="split-detail" tabindex="-1" :aria-label="t(`collection.${name}.title`)">
+      <header class="detail-head">
+        <div>
+          <h1>{{ t(`collection.${name}.title`) }}</h1>
+          <p v-if="count !== null" class="soft lead">
+            {{ t(`collection.${name}.${count ? 'lead' : 'none'}`) }}
+          </p>
+        </div>
+        <slot v-if="count" name="actions" />
+      </header>
+      <NoticeBar :notice="check.notice" @close="close" />
+      <div v-if="check.loadError" class="empty">
+        <p role="alert">{{ check.loadError }}</p>
+        <button class="btn-secondary" @click="check.load">{{ t('common.retry') }}</button>
       </div>
-      <slot v-if="count" name="actions" />
-    </header>
-    <NoticeBar :notice="check.notice" @close="close" />
-    <div v-if="check.loadError" class="empty">
-      <p role="alert">{{ check.loadError }}</p>
-      <button class="btn-secondary" @click="check.load">{{ t('common.retry') }}</button>
-    </div>
-    <div v-else-if="count" class="table">
-      <slot />
-    </div>
-  </section>
+      <div v-else-if="count" class="table">
+        <slot />
+      </div>
+    </section>
+    <slot name="panel" />
+  </div>
 </template>
 
 <style scoped>
+.check-frame {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.split-detail {
+  flex: 1;
+}
+.split-detail:focus {
+  outline: none; /* the keyboard starts again from here, it is no control */
+}
 .lead {
   max-width: 76ch;
 }

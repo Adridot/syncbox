@@ -245,7 +245,7 @@ def test_merge_respects_explicit_file_choice(merge, table):
         f"UPDATE {table} SET selected_local_path=?, selected_local_sha256=?",
         (str(selected), signature),
     )
-    with pytest.raises(api.ConflictError, match="selected recording"):
+    with pytest.raises(api.ConflictError, match="duplicate_selected_recording"):
         api.duplicates_resolve(merge.deps, None, merge.selection)
     assert _links(merge.conn) == ("2", "2", "2")
     assert not link_recovery.pending(merge.conn)

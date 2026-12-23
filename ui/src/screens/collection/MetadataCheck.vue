@@ -9,12 +9,11 @@ import type { TitleFix, TitleFixes } from '../../api/types'
 import { useCheck } from '../../lib/check'
 import { looksSame, trackName } from '../../lib/tracks'
 import { useVirtualRows } from '../../lib/virtualRows'
-import { useStatusStore } from '../../stores/status'
 import CheckFrame from './CheckFrame.vue'
+import ReviewPanel from './ReviewPanel.vue'
 
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
-const status = useStatusStore()
 const check = useCheck<TitleFixes>('/api/smartfixes', () => emit('changed'))
 
 const rows = computed(() => {
@@ -41,15 +40,21 @@ function toggleAll() {
   else left.clear()
 }
 
-const fix = () =>
-  check.run(async () => {
-    const n = kept.value
-    await api.post('/api/smartfixes/execute', {
-      payload: check.data?.payload.filter((change) => !left.has(change.content_id)),
-      fingerprint: check.data?.fingerprint,
-    })
-    return t('collection.metadata.fixed', n)
-  })
+const reviewing = ref(false)
+const freeze = () => {
+  const payload = (check.data?.payload ?? []).filter((change) => !left.has(change.content_id))
+  const written = (id: string) =>
+    payload
+      .filter((change) => change.content_id === id)
+      .map(({ field, after }) => t(`collection.metadata.field.${field}`, { name: after }))
+  return {
+    lines: (rows.value ?? [])
+      .filter(({ id }) => !left.has(id))
+      .map(({ id, now }) => ({ id, name: now, effect: written(id).join(' · ') })),
+    review: { payload, fingerprint: check.data?.fingerprint },
+  }
+}
+type Plan = ReturnType<typeof freeze>
 
 const body = ref<HTMLElement | null>(null)
 const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => rows.value ?? [], body)
@@ -58,8 +63,12 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => rows.val
 <template>
   <CheckFrame name="metadata" :check="check" :count="rows?.length ?? null">
     <template #actions>
-      <button class="btn-play" :disabled="check.busy || status.rbOpen || !kept" @click="fix">
-        {{ status.rbOpen ? t('status.closeFirst') : t('collection.metadata.fix', kept) }}
+      <button
+        :class="reviewing ? 'btn-secondary' : 'btn-primary'"
+        :disabled="check.busy || reviewing || !kept"
+        @click="reviewing = true"
+      >
+        {{ t('collection.metadata.review', kept) }}
       </button>
     </template>
     <div class="table-body">
@@ -91,11 +100,23 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => rows.val
             <span v-if="row.after !== row.now && looksSame(row.now, row.after)" class="cue">
               {{ t('collection.metadata.looksSame') }}
             </span>
-            {{ row.remixer ? t('collection.metadata.remixer', { name: row.remixer }) : '' }}
+            {{ row.remixer ? t('collection.metadata.field.remixer', { name: row.remixer }) : '' }}
           </span>
         </label>
       </div>
     </div>
+    <template v-if="reviewing" #panel>
+      <ReviewPanel
+        :check="check"
+        :title="t('collection.metadata.reviewTitle')"
+        :freeze="freeze"
+        :send="(review) => api.post('/api/smartfixes/execute', review)"
+        :confirm="(plan: Plan) => t('collection.metadata.fix', plan.lines.length)"
+        :done="(plan: Plan) => t('collection.metadata.fixed', plan.lines.length)"
+        :note="t('collection.metadata.unchanged')"
+        @close="reviewing = false"
+      />
+    </template>
   </CheckFrame>
 </template>
 

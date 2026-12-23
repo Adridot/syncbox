@@ -1,4 +1,4 @@
-<script setup lang="ts" generic="Row extends { id: number }">
+<script setup lang="ts" generic="Row extends { id: number | string }">
 // The tracks of a plan, a page at a time: each one can be read before the
 // button that writes.
 import { computed, ref, watch } from 'vue'

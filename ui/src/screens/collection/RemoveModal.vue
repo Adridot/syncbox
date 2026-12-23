@@ -20,7 +20,7 @@ const status = useStatusStore()
       <button class="btn-secondary" @click="emit('close')">{{ t('common.cancel') }}</button>
       <button
         class="btn-danger"
-        :disabled="status.rbOpen"
+        :disabled="status.rbOpen || status.recoveryPending"
         @click="(emit('close'), emit('confirm', track))"
       >
         {{ t(status.rbOpen ? 'status.closeFirst' : 'collection.removeConfirm') }}

@@ -323,6 +323,8 @@ export interface CollectionSummary {
   tracks: number
   duplicates: number
   missing: number
+  /** on a drive that is not plugged in: not missing */
+  unplugged: number
   untagged: number
   metadata: number
 }
@@ -338,6 +340,10 @@ export interface DuplicateMember {
   play_count: number | null
   cue_count: number
   tags: string[]
+  /** where it is, in order: the same playlist can hold it twice */
+  playlists?: Array<{ id: string; name: string; positions: number[] }>
+  /** the unplugged drive its file is on */
+  drive?: string | null
 }
 
 export interface DuplicateGroup {
@@ -375,6 +381,8 @@ export interface MissingEntry {
   status?: string
   file_path?: string | null
   resolved_path?: string | null
+  /** the drive the file is on, when it is not plugged in: nothing is lost */
+  drive?: string | null
   purchase_links: Array<{ store: string; url: string }>
   relink_candidates: Array<{
     path: string
@@ -404,6 +412,11 @@ export interface UntaggedTrack {
   title: string | null
   artist: string | null
   category: 'junk' | 'dup_of_tagged' | 'alt_version' | 'review'
+}
+
+export interface UntaggedList {
+  tracks: UntaggedTrack[]
+  fingerprint: Fingerprint
 }
 
 export interface TitleFix {

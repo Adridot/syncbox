@@ -201,14 +201,25 @@ the new recording.
 ### Collection
 
 The collection checks cover duplicates, missing files, tracks without a tag
-and titles to clean up. Review each duplicate group before merging. Syncbox
-suggests an available copy, prioritizing cue points, then bitrate and plays.
+and titles to clean up. Merges, tags and title fixes are reviewed in a side
+panel before anything is written. If the collection changes before you confirm,
+nothing is written and Syncbox shows what changed.
+
+Duplicates come one group at a time, starting with the first that can be merged,
+with their copies side by side. Syncbox suggests an available copy, prioritizing
+cue points, then bitrate and plays. **Review the merge** lists the cue points,
+the tags and the playlist positions of the copy you keep.
 
 A merge moves tags and playlist references to the chosen entry, preserving
 every position and repetition. It deactivates the other database entries and
 keeps **every audio file in place**, including files outside your library.
 The merge does not reclaim disk space. If several copies have cue points,
 the chosen file is unavailable, or the metadata conflicts, the merge stops.
+The play count of the replaced copies is not carried over.
+
+A file on a drive that is not plugged in is not lost: Syncbox names the drive
+and does not let you remove its tracks. Plug it in, then choose **Check now**.
+While your music folder itself is not there, nothing is written.
 
 ### Settings
 

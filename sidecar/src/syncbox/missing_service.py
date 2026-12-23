@@ -21,6 +21,7 @@ desynchronize - the ANLZ files are outside the backup guarantee, 3.1/5.5).
 """
 
 import json
+import os
 from pathlib import Path
 
 from syncbox.purchase_links import links_for_track
@@ -28,7 +29,12 @@ from syncbox.rb import open_readonly
 from syncbox.rb_write import open_rekordbox, relink_content_path
 from syncbox.relink import find_candidates
 from syncbox.safety.mutate import mutate
-from syncbox.safety.paths import SYNC_DIR_NAME, stored_form, tcc_exists
+from syncbox.safety.paths import (
+    SYNC_DIR_NAME,
+    resolve_stored_path,
+    stored_form,
+    tcc_exists,
+)
 
 MISSING_STATUSES = frozenset(
     {
@@ -69,8 +75,26 @@ def relink_roots(storage_root, user_roots=()) -> list[Path]:
     return roots
 
 
+def unplugged_drive(row: dict, storage_root) -> str | None:
+    """The name of the drive a missing file is on, when the drive itself is not
+    there: nothing can be said of the file, and nothing may be removed for it.
+    None: the drive answers, so the file is really gone."""
+    stored = row.get("file_path")
+    if not row.get("file_missing") or not stored:
+        return None
+    path = resolve_stored_path(stored, storage_root)
+    # macOS can leave the empty folder of a drive behind
+    if path.parts[:2] == ("/", "Volumes") and len(path.parts) > 2:
+        if not os.path.ismount(Path(*path.parts[:3])):
+            return path.parts[2]
+    root = Path(storage_root)
+    if not root.is_dir() and path.is_relative_to(root.resolve(strict=False)):
+        return root.name
+    return None
+
+
 def _decorate(entry: dict, roots) -> dict:
-    entry["purchase_links"] = links_for_track(
+    entry["purchase_links"] = [] if entry.get("drive") else links_for_track(
         entry["status"], entry["artist"], entry["title"]
     )
     entry["relink_candidates"] = (
@@ -82,7 +106,7 @@ def _decorate(entry: dict, roots) -> dict:
             },
             roots,
         )
-        if roots
+        if roots and not entry.get("drive")
         else []
     )
     return entry
@@ -112,6 +136,7 @@ def list_missing(
                 "isrc": row["isrc"],
                 "status": "missing",
                 "file_path": row["file_path"],
+                "drive": unplugged_drive(row, storage_root),
             }
             for row in cache.get(storage_root)
             if row["file_missing"]

@@ -117,21 +117,23 @@ alongside the application with pinned dependency notices. See
 file links, tracks that escaped your tagging habit, and titles still wearing
 junk from wherever they came from.
 
-- **Duplicates** — review one group at a time. Syncbox checks that the chosen
+- **Duplicates** — compare the copies side by side, one group at a time, and
+  read what the merge does before it is written. Syncbox checks that the chosen
   copy is available and protects cue points. It transfers tags and every
   playlist position, including repeated entries, and keeps all audio files.
   Groups with conflicting evidence stay available for review.
 - **Missing files** — finds tracks whose audio file is gone. Replace it with a
-  file you own, or remove the track with a reversible soft delete.
+  file you own, or remove the track with a reversible soft delete. Files on an
+  unplugged drive are not counted as missing, and cannot be removed.
 - **No tag** — shows the tracks no tag-based playlist will ever bring up, and
-  lets you tag them all in one go.
+  lets you tag them all in one go, after a last look.
 - **Titles to clean up** — conservative fixes: web addresses, invisible spaces,
   broken accents, guests moved from the title to the artist, and known remixers
   added only where the field is empty. Stylized casing and ambiguous patterns
   are left alone. You see every change, untick what should stay as it is, and
   each one is checked again before anything is written.
 
-![Collection screen: the four checks on the left with their counts, and on the right the copies of a recording with the suggested one selected](docs/assets/duplicates.png)
+![Collection screen: the four checks on the left with their counts, two copies of a recording side by side in the middle, and on the right what the merge does: cue points kept, a tag added, playlist positions taken over, both files left in place](docs/assets/duplicates.png)
 
 ### Performance history
 
