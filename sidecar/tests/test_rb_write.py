@@ -56,7 +56,10 @@ def test_open_rekordbox_restarts_tracking_after_a_failed_usn_flush(monkeypatch, 
     writer.get_agent_registry.return_value = SimpleNamespace(int_1=40)
     writer.no_autoflush = nullcontext()
     monkeypatch.setattr(rb_write, "Rekordbox6Database", Mock(return_value=writer))
-    db = rb_write.open_rekordbox(tmp_path / "master.db")
+    db = rb_write.open_rekordbox(tmp_path / "master.db", playlist_xml=True)
+    assert db.playlist_xml is not None
+    # nothing else has the playlist file rewritten once the write is committed
+    assert rb_write.open_rekordbox(tmp_path / "master.db").playlist_xml is None
     current = rb_write.tables.DjmdSongPlaylist.create(rb_local_usn=20)
     current.rb_local_deleted = 1
     assert db.registry.autoincrement_local_update_count() == 41

@@ -153,6 +153,7 @@ def mutate(
         yield handle
         if link_write is not None:
             link_write.observe(handle, db_path)
+        _assert_mutation_ready(db_path)  # opened since: said as such, nothing is written
         handle.commit()
         committed = True
         if link_write is not None and not link_write.observed:

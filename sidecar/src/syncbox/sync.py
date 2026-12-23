@@ -113,15 +113,17 @@ def _apply_match_result(row: dict, result: MatchResult) -> dict:
     return updated
 
 
-def reconcile_links(rows: list[dict], candidates: list[dict]) -> list[dict]:
+def reconcile_links(rows: list[dict], candidates: list[dict], out_of_reach=()) -> list[dict]:
     """Revalidate persisted Rekordbox links against eligible local content.
 
     Valid ``matched`` and ``imported`` links are preserved exactly. Only a
     linked row whose target is absent is rematched. Spotify streaming
-    references are not eligible local targets.
+    references are not eligible local targets. ``out_of_reach``: the entries
+    whose drive or folder does not answer. Nothing is known of their file, so
+    their link holds: a version chosen by hand would not be found again.
     """
     eligible = [candidate for candidate in candidates if local_candidate(candidate)]
-    active_ids = {candidate["content_id"] for candidate in eligible}
+    active_ids = {candidate["content_id"] for candidate in eligible} | set(out_of_reach)
     reconciled: list[dict] = []
 
     for row in rows:
@@ -162,8 +164,9 @@ def sync_source(
     spotify_tracks: list[dict],
     candidates: list[dict],
     source_tags: list[str],
+    out_of_reach=(),
 ) -> list[dict]:
     """Full sync pass for one source: diff, reconcile persisted links, match new."""
     eligible = [candidate for candidate in candidates if local_candidate(candidate)]
     rows = diff_tracks(previous, spotify_tracks, source_tags)
-    return apply_matching(reconcile_links(rows, eligible), eligible)
+    return apply_matching(reconcile_links(rows, eligible, out_of_reach), eligible)

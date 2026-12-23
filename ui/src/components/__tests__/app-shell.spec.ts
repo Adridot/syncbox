@@ -13,8 +13,8 @@ import BackendDownOverlay from '../BackendDownOverlay.vue'
 
 afterEach(() => vi.unstubAllGlobals())
 
-const press = async (key: string) => {
-  window.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey: true, cancelable: true }))
+const press = async (key: string, code = '') => {
+  window.dispatchEvent(new KeyboardEvent('keydown', { key, code, metaKey: true, cancelable: true }))
   await flushPromises()
 }
 
@@ -133,6 +133,12 @@ test('⌘1 to ⌘4 open the places, ⌘, the settings', async () => {
     await press(key)
     expect(router.currentRoute.value.path, key).toBe(path)
   }
+
+  // a French keyboard gives a letter or a sign where the digits are
+  await press('"', 'Digit3')
+  expect(router.currentRoute.value.path).toBe('/library')
+  await press('&', 'Digit1')
+  expect(router.currentRoute.value.path).toBe('/events')
 
   // an open dialog would be left alone above another screen
   const dialog = document.body.appendChild(document.createElement('div'))

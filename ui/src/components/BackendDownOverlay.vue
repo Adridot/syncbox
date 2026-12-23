@@ -3,7 +3,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { restartSidecar } from '../shell'
+import { hasShell, restartSidecar, revealLog } from '../shell'
 import { useStatusStore } from '../stores/status'
 
 const { t } = useI18n()
@@ -46,6 +46,7 @@ async function restart() {
       <button ref="button" class="btn-primary" :disabled="restarting" @click="restart">
         {{ t(restarting ? 'backendDown.restarting' : 'backendDown.restart') }}
       </button>
+      <button v-if="hasShell()" class="btn-secondary" @click="revealLog">{{ t('backendDown.log') }}</button>
     </div>
   </div>
 </template>

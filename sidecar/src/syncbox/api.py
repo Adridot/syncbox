@@ -45,6 +45,7 @@ import uuid as uuidlib
 from collections import deque
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from functools import partial
 from pathlib import Path
 
 import anyio.from_thread
@@ -303,6 +304,15 @@ def _worker_ready(worker) -> bool:
     return True
 
 
+def _log_worker_failure(worker, name: str, exc) -> None:
+    """Once for an error that lasts: twice a second, it would push the rest of
+    the log out within an hour."""
+    found = link_recovery.where(exc)
+    if found != worker._failure:
+        log.exception("%s worker iteration failed", name)
+    worker._failure = found
+
+
 def _close_worker_db(worker) -> None:
     """Release a worker's SQLite handle while paused or stopped."""
     if worker._conn is not None:
@@ -330,6 +340,7 @@ class AcquisitionWorker:
         self._connect = connect or (lambda: appdb.connect(deps.app_db_path))
         self._conn = None
         self._generation = deps.db_generation
+        self._failure = None
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._run,
@@ -407,8 +418,9 @@ class AcquisitionWorker:
                         with self.deps.lock:
                             self.active = False
                     continue
-            except Exception:
-                log.exception("acquisition worker iteration failed")
+                self._failure = None
+            except Exception as exc:
+                _log_worker_failure(self, "acquisition", exc)
             self._stop.wait(0.5)
 
 
@@ -421,6 +433,7 @@ class LinkImportWorker:
         self._connect = connect or (lambda: appdb.connect(deps.app_db_path))
         self._conn = None
         self._generation = deps.db_generation
+        self._failure = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="syncbox-link-import", daemon=True)
 
@@ -469,6 +482,7 @@ class LinkImportWorker:
                     client = self.deps.spotify_client
                     session = _spotify_session(self.deps) if row and row["source_provider"] == "spotify" else None
                     web_enabled = self.deps.settings.get("web_audio_enabled")
+                self._failure = None
                 if row is None:
                     self._stop.wait(.2)
                     continue
@@ -503,15 +517,15 @@ class LinkImportWorker:
                     # the message of an exception can quote them
                     log.warning(
                         "Link import refused provider=%s type=%s error=%s (%s)%s",
-                        row["source_provider"], row["resource_type"], error, type(exc).__name__, where,
+                        row["source_provider"], row["resource_type"], error, link_recovery.where(exc), where,
                     )
                 with self.deps.lock:
                     if generation == self.deps.db_generation and not link_recovery.pending(self.deps.conn):
                         if row["source_provider"] == "spotify" and session != _spotify_session(self.deps):
                             manifest, error = None, "spotify_authentication_required"
                         link_imports.finish(self._conn, row["id"], self.claimant, manifest=manifest, error=error)
-            except Exception:
-                log.exception("link import worker iteration failed")
+            except Exception as exc:
+                _log_worker_failure(self, "link import", exc)
                 self._stop.wait(.5)
 
 
@@ -630,6 +644,7 @@ def _error_response(exc) -> JSONResponse | None:
 
 
 SLOW_REQUEST_SECONDS = 0.5
+WEB_PROVIDERS = frozenset({"youtube", "soundcloud"})
 
 
 def _refusal(response) -> str:
@@ -728,6 +743,9 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False, waits=True, se
             result = await run_in_threadpool(work)
         except Exception as exc:
             response = _error_response(exc)
+            if type(exc) in (KeyError, TypeError, ValueError, provider_http.Unreachable):
+                # a refusal, or a bug that looks like one: where it comes from
+                log.info("%s %s: %s", request.method, path, link_recovery.where(exc))
             if response is None:
                 # Raised, it would leave without CORS headers and the UI could
                 # only report that the engine is down.
@@ -1972,9 +1990,14 @@ def _require_collection(deps: Deps) -> None:
 def _events_apply(deps, request, body, *, only_delta: bool):
     event = _get_event(deps, request.path_params["event_id"])
     _require_paths(deps)
-    # The route holds deps.lock through apply_event. Check the full delta,
-    # including a changed recording or staged file at the same track ID.
+    # The route holds deps.lock through apply_event. Check every reviewed track,
+    # including a changed recording or staged file at the same track ID. One that
+    # got ready since, a download that ended, waits for the next send.
     current = {key: event[key] for key in ("name", "default_tag", "created_at")}
+    review = body.get("review")
+    tracks = review.get("tracks") if isinstance(review, dict) else None
+    # Python considers True equal to 1, but a boolean is not a track ID.
+    ids = [t["id"] for t in tracks if isinstance(t, dict) and type(t.get("id")) is int] if isinstance(tracks, list) else []
     current["tracks"] = [
         dict(row)
         for row in deps.conn.execute(
@@ -1982,10 +2005,9 @@ def _events_apply(deps, request, body, *, only_delta: bool):
             "WHERE event_id = ? AND status IN ('matched', 'ready') ORDER BY id",
             (event["id"],),
         )
+        if row["id"] in ids
     ]
-    review = body.get("review")
-    # Python considers True equal to 1, but a boolean is not a track ID.
-    if review != current or any(type(t["id"]) is not int for t in review["tracks"]):
+    if review != current:
         raise StaleSnapshotError("the event or its tracks changed since review")
     with _Progress(deps.bus, "events.reapply" if only_delta else "events.apply") as progress:
         progress.publish(0, 1)
@@ -1996,12 +2018,14 @@ def _events_apply(deps, request, body, *, only_delta: bool):
             deps.cache(),
             deps.storage_root,
             event,
+            track_ids=ids,
             only_delta=only_delta,
             retention=deps.retention,
             app_db_path=deps.app_db_path,
         )
         progress.publish(1, 1)
         progress.done(event_id=event["id"], **{k: result[k] for k in ("noop", "applied")})
+        log.info("event %d sent: %d tracks written", event["id"], result["applied"])
         return result
 
 
@@ -2183,7 +2207,7 @@ def _decorate_acquisition(deps, entries: list[dict]) -> None:
             continue
         reason = None
         provider = entry.get("source_provider") if source_identity.exact_source(entry) else "deezer"
-        if provider in {"youtube", "soundcloud"}:
+        if provider in WEB_PROVIDERS:
             web_enabled = deps.settings.get("web_audio_enabled")
             web_status = web_audio.component_status(deps.data_dir)
             installed = web_status["installed"]
@@ -2236,7 +2260,7 @@ def acquisition_deezer_search(deps, request, body):
     """Manual-search panel backend: public Deezer catalogue, no credentials."""
     with deps.lock:
         if not deps.settings.get("deezer_acquisition_enabled"):
-            raise ValueError("Deezer acquisition is disabled")
+            raise ValueError("deezer_disabled")
     query = (request.query_params.get("q") or "").strip()
     if not query:
         raise ValueError("missing required query parameter 'q'")
@@ -2486,17 +2510,24 @@ def _run_acquisition_job(
         # using its original ownership and publication checks.
         return generation != deps.db_generation or link_recovery.pending(deps.conn)
 
-    def web_cancelled():
+    stopped = None  # why the download is not wanted any more, when nobody cancelled it
+
+    def job_cancelled():
+        nonlocal stopped
         if cancelled and cancelled():
             return True
         with deps.lock:
             if paused():
                 return True
+            if scope == "collection":
+                return False  # reads every file of the library: checked before publishing
             try:
-                current = _acquisition_entry(deps, scope, ref, require_isrc=False, conn=conn)
-                return _source_selector(current, job["deezer_track_id"]) != selector
-            except (KeyError, ConflictError):
-                return True
+                current = _acquisition_entry(deps, scope, ref, require_isrc=job["deezer_track_id"] is None, conn=conn)
+                if _source_selector(current, job["deezer_track_id"]) != selector:
+                    stopped = ConflictError("job_source_intent_changed")
+            except (KeyError, ValueError, ConflictError) as exc:
+                stopped = exc
+            return stopped is not None
     try:
         # Resume point: a previous attempt already published this job's
         # output durably (phase + deterministic destination + hash persisted
@@ -2523,13 +2554,13 @@ def _run_acquisition_job(
             acquisition.reset_job_workspace(storage_root, job_id)
             if progress is not None:
                 progress.publish(1, 3)
-            if job["provider"] in {"youtube", "soundcloud"}:
-                result = deps.web_audio_runner(deps.data_dir, {"operation": "download", "url": selector["url"], "item_id": selector["item_id"], "output_dir": str(work_dir.resolve())}, cancelled=web_cancelled)
+            if job["provider"] in WEB_PROVIDERS:
+                result = deps.web_audio_runner(deps.data_dir, {"operation": "download", "url": selector["url"], "item_id": selector["item_id"], "output_dir": str(work_dir.resolve())}, cancelled=job_cancelled)
             else:
                 options = {"track_id": int(job["deezer_track_id"])} if job["deezer_track_id"] is not None else {}
                 if selector["kind"] == "exact":
                     options["exact_item"] = True
-                result = deps.acquisition_runner(deps.data_dir, arl, entry["isrc"] if not options else None, work_dir, **options)
+                result = deps.acquisition_runner(deps.data_dir, arl, entry["isrc"] if not options else None, work_dir, cancelled=job_cancelled, **options)
         with deps.lock:
             if paused():
                 return job
@@ -2562,7 +2593,10 @@ def _run_acquisition_job(
                         destination = candidate
                 if destination is None:
                     destination = acquisition.plan_publish_destination(
-                        downloaded, entry["destination_dir"]
+                        downloaded, entry["destination_dir"],
+                        # these sites give no name worth keeping: "audio.m4a"
+                        acquisition.audio_filename(entry["artist"], entry["title"], downloaded.suffix)
+                        if job["provider"] in WEB_PROVIDERS else None,
                     )
                 job = _update_job(
                     conn,
@@ -2640,6 +2674,7 @@ def _run_acquisition_job(
                 except Exception as exc:  # noqa: BLE001 - preserve the completed download
                     status = "relink_failed"
                     error = _acquisition_error_text(exc)
+                    log.warning("download %s relink failed: %s", job_id, link_recovery.where(exc))
             job = _update_job(
                 conn,
                 job_id,
@@ -2649,6 +2684,7 @@ def _run_acquisition_job(
                 error=error,
                 quality=quality,
             )
+        log.info("download %s of %s ended: %s", job_id, job["provider"], status)
         if progress is not None:
             progress.publish(3, 3)
             progress.done(id=job_id, status=status, output_path=output_path)
@@ -2656,6 +2692,7 @@ def _run_acquisition_job(
     except Exception as exc:  # noqa: BLE001 - the worker must finalize the claim
         if cancelled and cancelled():
             return _job_row(conn, job_id)  # A restarted worker resumes the interrupted claim.
+        exc = stopped or exc
         with deps.lock:
             if paused():
                 return job
@@ -2682,7 +2719,7 @@ def _run_acquisition_job(
 
 
 def _require_acquisition_ready(deps, provider="deezer", *, exact=False) -> None:
-    if provider in {"youtube", "soundcloud"}:
+    if provider in WEB_PROVIDERS:
         if not deps.settings.get("web_audio_enabled"):
             raise ValueError("web_audio_component_disabled")
         web_status = web_audio.component_status(deps.data_dir)
@@ -2691,13 +2728,13 @@ def _require_acquisition_ready(deps, provider="deezer", *, exact=False) -> None:
         _require_storage(deps)
         return
     if not deps.settings.get("deezer_acquisition_enabled"):
-        raise ValueError("Deezer acquisition is disabled")
+        raise ValueError("deezer_disabled")
     if deps.secrets is None:
         raise ValueError("secrets store is not configured")
     if not deps.secrets.get(acquisition.DEEZER_ARL_SECRET):
-        raise ValueError("Deezer ARL is not configured")
+        raise ValueError("missing_arl")
     if not acquisition.component_status(deps.data_dir).get("installed"):
-        raise ValueError("optional Deezer component is not installed")
+        raise ValueError("component_not_installed")
     if exact and "exact_deezer_item" not in acquisition.component_status(deps.data_dir).get("capabilities", []):
         raise ValueError("deezer_component_upgrade_required")
     _require_storage(deps)
@@ -3195,6 +3232,12 @@ def _path_setting_error(key: str, value: str) -> str | None:
 def settings_update(deps, request, body):
     # F15: validate BOTH configured paths before persisting anything; an
     # empty value stays allowed (it means 'not configured yet').
+    # An interrupted write is settled with the collection it went to. As long as
+    # the configured file is not that one, another can be shown.
+    if not body.get("rekordbox_db_path") or len(body) > 1 or link_recovery.is_where_written(
+        deps.conn, deps.db_path or ""
+    ):
+        _require_recovered_links(deps)
     for key in _PATH_SETTINGS:
         value = body.get(key)
         if value:
@@ -3358,6 +3401,7 @@ def _replace_app_database(deps):
         deps.recovery_reason = deps.recovery_result = None
         deps._cache = None
         deps._cache_db = None
+        performances._ingested.clear()  # the other database may not hold these sets
 
 
 def _data_file(deps, body) -> Path:
@@ -3408,18 +3452,18 @@ def _performances_refresh(deps) -> dict:
     running while Rekordbox plays is the point (crash-proof live view)."""
     with deps.lock:
         if link_recovery.pending(deps.conn):
-            return {"ingested": 0, "resolved_titles": 0}
+            return {"ingested": 0}
         if not deps.db_path:
             raise ValueError("configure rekordbox_db_path in Settings first")
         info = performances.refresh(deps.conn, deps.db_path, resolve_metadata=False)
         conn, generation, client = deps.conn, deps.db_generation, deps.spotify_client
         session = _spotify_session(deps)
         signed_in = deps.spotify_auth is None or deps.spotify_auth.connected()
-    # Concurrent live/list refreshes may ingest, but do not repeat the same
-    # network batch. Reset/import can replace the DB while resolution runs.
-    if deps.performance_metadata_lock.acquire(blocking=False):
+    # The sets are answered now, the names Spotify still owes show on the next
+    # poll. One batch at a time; an import can replace the DB while it runs.
+    def resolve():
         try:
-            info['resolved_titles'] = performances.resolve_spotify_titles(
+            performances.resolve_spotify_titles(
                 conn, client if signed_in else None, lock=deps.lock, asked=deps.spotify_asked,
                 current=lambda: (
                     deps.conn is conn and deps.db_generation == generation
@@ -3427,9 +3471,14 @@ def _performances_refresh(deps) -> dict:
                     and client is deps.spotify_client and session == _spotify_session(deps)
                 ),
             )
+        except Exception as exc:  # noqa: BLE001 - names can wait, the next poll asks again
+            log.warning("Spotify titles not resolved (%s)", link_recovery.where(exc))
         finally:
             deps.performance_metadata_lock.release()
-    return info
+
+    if deps.performance_metadata_lock.acquire(blocking=False):
+        threading.Thread(target=resolve, name="syncbox-spotify-titles", daemon=True).start()
+    return {"ingested": info["ingested"]}
 
 
 def performances_list(deps, request, body):
@@ -3579,7 +3628,7 @@ def performances_export_playlist(deps, request, body):
             deps.backups_root,
             retention=deps.retention,
             expected_fingerprint=expected,
-            open_db=open_rekordbox,
+            open_db=partial(open_rekordbox, playlist_xml=True),
             invalidate_cache=cache.invalidate,
             app_db_path=deps.app_db_path,
             backup_reason="performance_export",
@@ -3735,7 +3784,7 @@ def doctor_restore(deps, request, body):
                     app_db_path=deps.app_db_path,
                     journal_dir=deps.data_dir,
                     validate_app=appdb.validate_restore_source,
-                    prepare_app=lambda staged: appdb.write_settings(staged, paths),
+                    prepare_app=lambda staged: appdb.adopt(staged, paths),
                 )
     except ValueError as exc:
         log.warning("backup %s was not restored: %s", name, exc)
@@ -3861,6 +3910,9 @@ def spotify_disconnect(deps, request, body):
     tracks/runs are deleted by cascade. Events remain usable as local
     lifecycle records, with Spotify identifiers detached. Rekordbox and local
     audio files are never opened by this endpoint.
+
+    An interrupted write is verified against these very rows: until it is
+    settled, only the session goes, which is what cannot wait.
     """
     if deps.spotify_auth is None:
         return 503, {"error": "oauth not configured"}
@@ -3868,6 +3920,8 @@ def spotify_disconnect(deps, request, body):
         deps.oauth_listener.stop()
     deps.playlist_reads = {}
     deps.spotify_auth.disconnect()
+    if recover_links(deps) == "blocked":
+        return {"disconnected": True, "rekordbox_changed": False, "playlists_kept": True}
 
     counts = {
         "sources": deps.conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0],
@@ -4030,7 +4084,7 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/acquisition/deezer", acquisition_status, ["GET"]),
         r("/api/acquisition/deezer/search", acquisition_deezer_search, ["GET"], owns_lock=True),
         r("/api/acquisition/deezer/arl", acquisition_arl_set, ["PUT"]),
-        r("/api/acquisition/deezer/arl", acquisition_arl_delete, ["DELETE"]),
+        r("/api/acquisition/deezer/arl", acquisition_arl_delete, ["DELETE"], waits=False),
         r(
             "/api/acquisition/component/install",
             acquisition_component_install,
@@ -4051,7 +4105,7 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/smartfixes/execute", smartfixes_execute, ["POST"]),
         r("/api/mytags", mytags_get, ["GET"]),
         r("/api/settings", settings_get, ["GET"]),
-        r("/api/settings", settings_update, ["PUT"]),
+        r("/api/settings", settings_update, ["PUT"], waits=False),
         r("/api/settings/export", settings_export, ["POST"], owns_lock=True, waits=False),
         r("/api/settings/import", settings_import, ["POST"], owns_lock=True),
         r("/api/data/export", data_export, ["POST"], owns_lock=True, waits=False),
@@ -4065,7 +4119,7 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/doctor/backups/{name}/restore", doctor_restore, ["POST"], waits=False),
         r("/api/doctor/logs", doctor_logs, ["GET"]),
         r("/api/spotify/authorize", spotify_authorize, ["GET"]),
-        r("/api/spotify/session", spotify_disconnect, ["DELETE"]),
+        r("/api/spotify/session", spotify_disconnect, ["DELETE"], waits=False),
         r("/api/spotify/playlists", spotify_playlists, ["GET"], owns_lock=True),
         r(
             "/api/spotify/playlists/{playlist_id}/preview",

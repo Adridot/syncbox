@@ -29,8 +29,8 @@ export function useDoubleClickGuard(shown: () => unknown = () => null): Ref<bool
 }
 
 export function useReviewedWrite<Plan extends { review: object }>(options: {
-  /** the plan as it stands now */
-  freeze: () => Plan
+  /** the plan as it stands now; of `agreed`, what became of it alone */
+  freeze: (agreed?: Plan) => Plan
   /** reads the list again: what the engine refused then shows in `freeze`.
       False when it could not be read. */
   reload: () => Promise<boolean>
@@ -58,7 +58,7 @@ export function useReviewedWrite<Plan extends { review: object }>(options: {
       !over.value &&
       (refused.value !== null ||
         (!sending.value &&
-          JSON.stringify(options.freeze().review) !== JSON.stringify(plan.value.review))),
+          JSON.stringify(options.freeze(plan.value).review) !== JSON.stringify(plan.value.review))),
   )
 
   async function review() {

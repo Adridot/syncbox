@@ -24,7 +24,7 @@ apply_to_rekordbox() is the ONLY bridge from library rows into master.db:
 from contextlib import nullcontext
 from datetime import datetime
 
-from syncbox import link_recovery, repos, source_identity
+from syncbox import link_recovery, missing_service, repos, source_identity
 from syncbox.rb import open_readonly
 from syncbox.rb_write import (
     apply_tag_delta,
@@ -190,8 +190,10 @@ def _store_sync(conn, cache, storage_root, source, payload, spotify_tracks, star
     if unchanged:
         spotify_tracks = [t for t in previous if t["status"] != "removed_from_source"]
 
+    collection = cache.get(storage_root)
     rows = sync_source(
-        previous, spotify_tracks, cache.get(storage_root), source["tags"]
+        previous, spotify_tracks, collection, source["tags"],
+        {row["content_id"] for row in collection if missing_service.unreachable(row, storage_root)},
     )
     # One DB row per (source, spotify_track_id) - section 4. diff_tracks
     # emits a trailing 'ignored' marker for a duplicate playlist OCCURRENCE
@@ -294,13 +296,16 @@ def apply_to_rekordbox(
                 continue
             content = current.get(str(track["content_id"]))
             if not source_identity.valid_link(conn, track, content, storage_root):
+                reclassified.append(track["id"])
+                if missing_service.away(content, storage_root):
+                    track["status"] = "away"  # left out of this write, still linked
+                    continue
                 conn.execute(
                     "UPDATE library_tracks SET status = 'missing', content_id = NULL, "
                     "confidence = NULL, updated_at = datetime('now') WHERE id = ?",
                     (track["id"],),
                 )
                 track["status"] = "missing"
-                reclassified.append(track["id"])
     tracks = [t for t in tracks if t["status"] in IMPORTABLE_STATUSES]
     if not tracks:
         return {"imported": 0, "reclassified_missing": reclassified}

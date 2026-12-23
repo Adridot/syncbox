@@ -9,7 +9,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 from syncbox import acquisition
 
 NAME = "syncbox-web-audio-component"
@@ -87,37 +86,18 @@ def install_component(data_dir, *, swapping=nullcontext):
 
 
 def invoke(executable, request, *, cancelled=lambda: False):
-    process = subprocess.Popen([str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, env={**os.environ, "PATH": "/usr/bin:/bin"})
-    deadline = time.monotonic() + (620 if request["operation"] == "download" else 140)
-    data = json.dumps(request).encode()
-    try:
-        while True:
-            if cancelled():
-                raise ValueError("operation_cancelled")
-            if time.monotonic() >= deadline:
-                raise ValueError("operation_timeout")
-            try:
-                output, _ = process.communicate(input=data, timeout=.2)
-                break
-            except subprocess.TimeoutExpired:
-                data = None
-        if process.returncode or len(output) > 4 * 1024 * 1024:
-            raise ValueError("web_audio_component_failed")
-        result = json.loads(output)
-        if result.get("result") != "ok":
-            error = result.get("error", "web_audio_component_failed")
-            raise ValueError(error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,100}", error) else "web_audio_component_failed")
-        return result
-    finally:
-        if process.poll() is None:
-            # The installed supervisor forwards TERM to its complete worker group.
-            process.terminate()
-            try:
-                process.communicate(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
+    done = acquisition.run_component(
+        [str(executable)], input=json.dumps(request).encode(), cancelled=cancelled,
+        timeout=620 if request["operation"] == "download" else 140,
+        stderr=subprocess.DEVNULL, env={**os.environ, "PATH": "/usr/bin:/bin"},
+    )
+    if done.returncode or len(done.stdout) > 4 * 1024 * 1024:
+        raise ValueError("web_audio_component_failed")
+    result = json.loads(done.stdout)
+    if result.get("result") != "ok":
+        error = result.get("error", "web_audio_component_failed")
+        raise ValueError(error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,100}", error) else "web_audio_component_failed")
+    return result
 
 
 def run(data_dir, request, *, cancelled=lambda: False):

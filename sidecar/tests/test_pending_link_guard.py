@@ -1,5 +1,6 @@
 """HTTP and worker behavior while a collection write awaits verification."""
 
+import threading
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -65,7 +66,6 @@ def test_unverifiable_intent_preserves_reads_and_stops_writes(env, monkeypatch):
         ("POST", "duplicates/resolve"),
         ("POST", "data/import"),
         ("PUT", "settings"),
-        ("DELETE", "spotify/session"),
         ("PATCH", "events/1"),
     ):
         response = env.client.request(method, f"/api/{path}", json={})
@@ -223,14 +223,20 @@ def test_late_performance_metadata_keeps_the_local_history_unchanged(env, monkey
         ],
     )
 
+    answered = threading.Event()
+
     def resolve(ids, client, **kwargs):
+        assert answered.wait(5), "the sets are answered before Spotify is"
         kwargs["on_attempt"](track)
         interrupt(env.deps)
         return {track: {"title": "Late response", "artist": "Artist"}}
 
     monkeypatch.setattr(performances, "refresh", lambda *a, **k: {"ingested": 0})
     monkeypatch.setattr(performances, "resolve_track_meta", resolve)
-    assert env.client.get("/api/performances").json()["resolved_titles"] == 0
+    assert env.client.get("/api/performances").json()["ingested"] == 0
+    answered.set()
+    with env.deps.performance_metadata_lock:
+        pass
     assert link_recovery.pending(env.conn)
     row = env.conn.execute(
         "SELECT title, spotify_metadata_attempts FROM plays"
@@ -258,7 +264,7 @@ def test_download_results_wait_for_recovery_and_resume(env, monkeypatch, failure
     job = api._queue_acquisition_job(deps, {"scope": "library", "row_id": track["id"]})
     worker = deps.acquisition_worker = api.AcquisitionWorker(deps)
 
-    def download(data, arl, isrc, work):
+    def download(data, arl, isrc, work, **_):
         if not resumed:
             interrupt(deps)
             if failure:
@@ -324,3 +330,19 @@ def test_metadata_worker_defers_claims_and_late_results_until_recovery(
         assert link_imports.get(env.conn, event["id"], row["id"])["state"] == "ready"
     finally:
         worker.stop()
+
+
+def test_the_accounts_leave_this_mac_even_with_a_write_unsettled(env):
+    """The rows the verification needs stay: the tokens are what cannot wait."""
+    deps = env.deps
+    deps.spotify_auth, deps.oauth_listener, deps.secrets = Mock(), None, Mock()
+    deps.secrets.get.return_value = None
+    repos.add_source(env.conn, "A" * 22)
+    interrupt(deps)
+    result = env.client.delete("/api/spotify/session")
+    assert result.status_code == 200 and result.json()["playlists_kept"] is True
+    deps.spotify_auth.disconnect.assert_called_once_with()
+    assert repos.list_sources(env.conn) and link_recovery.pending(env.conn)
+    assert env.client.delete("/api/acquisition/deezer/arl").status_code == 200
+    deps.secrets.delete.assert_called_once()
+

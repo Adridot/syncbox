@@ -48,7 +48,7 @@ export interface WorkRow<Track> {
 export type EventRow = WorkRow<EventTrack>
 
 /** Trying again would give the same answer: another edition has to be found. */
-const FINAL = /NonStreamable|is_not_full_track|isrc_not_resolved|missing_isrc|item_unavailable/
+const FINAL = /NonStreamable|is_not_full_track|(isrc|track)_not_resolved|missing_isrc|item_unavailable/
 
 export function workOf(track: { status: string }, lead?: MissingEntry, download?: AcquisitionState): Work {
   const group = groupOf(track.status)

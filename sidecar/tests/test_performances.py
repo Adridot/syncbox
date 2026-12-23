@@ -507,3 +507,14 @@ def test_a_track_spotify_does_not_know_is_asked_for_less_and_less(conn, monkeypa
         performances.resolve_spotify_titles(conn, None, asked=asked)
         now[0] += 30
     assert 3 <= len(times) <= 8
+
+
+def test_joining_two_sets_keeps_the_one_that_was_named(conn):
+    ingest(conn, [play("first", "a", "2026-12-18 20:30:00"), play("named", "c", "2026-12-18 22:10:00")])
+    rebuild(conn)
+    conn.execute("UPDATE performances SET name = 'Mariage', favorite = 1 WHERE anchor_uuid = 'named'")
+    ingest(conn, [play("between", "b", "2026-12-18 21:20:00")])
+    rebuild(conn)
+    [joined] = list_performances(conn)
+    assert (joined["name"], joined["favorite"], joined["track_count"]) == ("Mariage", 1, 3)
+    assert joined["anchor_uuid"] == "first"

@@ -380,6 +380,7 @@ def test_execute_backs_up_then_writes_exactly_and_invalidates(tmp_path, monkeypa
         "open",
         ("write", "1", {"title": "A title"}),
         ("write", "2", {"title": "B title"}),
+        "guard",
         "commit",
         "invalidate",
         "close",

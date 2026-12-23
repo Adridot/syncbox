@@ -309,10 +309,20 @@ def _database(path):
 
 
 # macOS numbers the volumes as they are mounted: the same drive, plugged back in,
-# has another st_dev. Path, inode, size and date still tell a file from its
-# replacement, and the rows of the collection are compared one by one.
+# has another st_dev. A collection moved on its disk has another path. The inode
+# still tells a file from its replacement, and the rows are compared one by one.
 def _same_database(one, other):
-    return [one[0], one[2]] == [other[0], other[2]]
+    return one[2] == other[2]
+
+
+def is_where_written(conn, db_path):
+    """False when the pending write went to another file than this one."""
+    try:
+        return _same_database(_journal(conn)["database"], _database(db_path))
+    except OSError:
+        return False
+    except Blocked:
+        return True
 
 
 def _same_files(ones, others):
@@ -400,11 +410,6 @@ class LinkWrite:
 
     def observe(self, handle, db_path):
         """Use the writer session after pyrekordbox assigns the final row USNs."""
-        # These operations preserve the original playlist XML. pyrekordbox
-        # otherwise rewrites it in place after the SQL transaction commits.
-        if getattr(handle, "playlist_xml", None) is not None:
-            handle.playlist_xml = None
-
         def capture(session):
             session.flush()
             execute = session.connection().exec_driver_sql

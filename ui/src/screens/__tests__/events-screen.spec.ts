@@ -705,7 +705,7 @@ test('once in Rekordbox, an event keeps its name; its day still changes', async 
   expect(calls).toContainEqual({ method: 'PATCH', path: '/api/events/1', body: { held_on: '2999-12-31' } })
 })
 
-test('a running download prevents review from the menu, next action and track panel', async () => {
+test('what is ready can be sent while the rest downloads, from the menu and the track panel', async () => {
   const { wrapper } = await open([
     eventTrack({ id: 1, title: 'Riviera', status: 'ready' }),
     eventTrack({ id: 2, title: 'Ondes', status: 'missing' }),
@@ -714,10 +714,11 @@ test('a running download prevents review from the menu, next action and track pa
   states['event:2'] = { phase: 'running' }
   await flushPromises()
   await look(wrapper, 'Riviera')
-  expect(button(wrapper, 'Review 1 track to send')).toBeUndefined()
-  delete states['event:2']
-  await flushPromises()
   expect(wrapper.get('.side-panel .btn-primary').text()).toBe('Review 1 track to send')
+  const item = wrapper.findAll('[role="menuitem"]').find((one) => one.text() === 'Review 1 track to send')!
+  await item.trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.modal').text()).toContain('Riviera')
   wrapper.unmount()
 })
 
@@ -782,6 +783,27 @@ test('the reference case: a filter hides two of three, then Ondes is lost betwee
   await flushPromises()
   expect(sent()[1].body.review.tracks.map((track: { id: number }) => track.id)).toEqual([41, 42])
   expect(notice(wrapper)).toContain('2 tracks are in Rekordbox')
+  wrapper.unmount()
+})
+
+test('a download that ends during the review waits for the next one', async () => {
+  const { wrapper, calls, state } = await open(
+    [eventTrack({ id: 1, title: 'Mirage', status: 'matched' }), eventTrack({ id: 2, title: 'Ondes', status: 'missing' })], {},
+    (now) => ({
+      'POST /api/events/1/apply': () => {
+        setStatus(now, 1, 'applied')
+        return { applied: 1 }
+      },
+    }),
+  )
+  await press(wrapper, 'Review 1 track to send')
+  setStatus(state, 2, 'ready')
+  useDownloadsStore().finished++
+  await flushPromises()
+  await wrapper.get('.modal .btn-play').trigger('click')
+  await flushPromises()
+  const [sent] = calls.filter((call) => call.path.endsWith('/apply'))
+  expect(sent.body.review.tracks.map((track: { id: number }) => track.id)).toEqual([1])
   wrapper.unmount()
 })
 

@@ -30,7 +30,8 @@ pnpm build        # typecheck + production build (used by tauri build)
 ```
 
 The sidecar it talks to uses your real data unless `SYNCBOX_DATA_DIR` names another
-folder: see [CONTRIBUTING.md](../CONTRIBUTING.md#dev-loop-and-tests).
+folder, and its first page fills in your real Rekordbox database: choose a copy. See
+[CONTRIBUTING.md](../CONTRIBUTING.md#dev-loop-and-tests).
 
 The app version is injected at build time from `package.json`
 (`__APP_VERSION__`) — the single version source for the whole repo.

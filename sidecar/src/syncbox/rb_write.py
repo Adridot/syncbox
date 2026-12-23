@@ -37,9 +37,14 @@ NEW_ROW_STATUS = {
 }
 
 
-def open_rekordbox(db_path) -> Rekordbox6Database:
-    """The open_db callable to inject into safety.mutate()."""
+def open_rekordbox(db_path, *, playlist_xml=False) -> Rekordbox6Database:
+    """The open_db callable to inject into safety.mutate(). pyrekordbox rewrites
+    the playlist file after the commit, where a failure would pass for a write
+    that did not happen. Rekordbox rebuilds it from the database (POC 05): only
+    a write that adds to it (``playlist_xml``) opens it."""
     db = Rekordbox6Database(path=db_path, unlock=True)
+    if not playlist_xml:
+        db.playlist_xml = None
     # pyrekordbox 0.4.4 can leave process-wide USN tracking disabled
     # when a flush fails. Each serialized writer starts a fresh sequence.
     db.registry.clear_buffer()
@@ -341,10 +346,15 @@ def names_in_folder(ro, name: str) -> set[str]:
 
 def create_or_repair_smart_playlist(db, name: str, parent_id: str, tag_id: str):
     """Create the event smart playlist, or REPAIR the existing one in place
-    (payload rewritten, never duplicated - 5.7/11.2)."""
+    (payload rewritten, never duplicated - 5.7/11.2). One that the user moved
+    to another folder is still the one of this event, and stays there."""
     existing = _first(
         db.query(tables.DjmdPlaylist).filter_by(Name=name, ParentID=parent_id), tables.DjmdPlaylist
     )
+    if existing is None or int(existing.rb_local_deleted or 0):
+        for moved in db.query(tables.DjmdPlaylist).filter_by(Name=name, Attribute=4, rb_local_deleted=0):
+            if moved.SmartList == smartlist_payload(moved.ID, tag_id):
+                return moved
     if existing is not None:
         existing.Attribute = 4
         if int(existing.rb_local_deleted or 0):

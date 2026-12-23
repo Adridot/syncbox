@@ -624,6 +624,7 @@ export const en = {
     finish: 'Finish the cleanup',
     cut: 'Rekordbox is up to date, but the folder could not be emptied to the end. Only this cleanup is left: check what follows, then confirm.',
     stale: 'Something changed since this was checked. Nothing was deleted: read what follows, then confirm again.',
+    staleNext: 'Something changed since this was checked. The rest was not deleted: read what follows, then confirm again.',
     lost: 'Syncbox has stopped answering. The deletion may have happened, in full or in part: the list will tell as soon as it is back.',
     files: 'Show the file that goes to the trash | Show the {n} files that go to the trash',
     blocked: '“{name}” cannot be deleted yet.',
@@ -706,10 +707,11 @@ export const en = {
   },
   backendDown: {
     title: 'The Syncbox engine has stopped',
-    body: 'It could not be restarted automatically. If something was being sent, its outcome is checked at the restart.',
+    body: 'It could not be restarted automatically. If Rekordbox is open, quit it, then restart the engine. If something was being sent, its outcome is checked at the restart.',
     port: 'Another application uses port 8766, which Syncbox needs. Quit that application, then restart the engine.',
     restart: 'Restart the engine',
     restarting: 'Restarting…',
+    log: 'Open the log folder',
   },
   folders: {
     browse: 'Choose…',
@@ -732,6 +734,7 @@ export const en = {
     disconnectTitle: 'Disconnect Spotify?',
     disconnectBody:
       'The playlists you follow and their history are deleted from Syncbox, as Spotify requires. Your events, your files and Rekordbox stay as they are. The backups already made keep them, until they are replaced or you delete them.',
+    kept: 'Spotify is disconnected. The playlists you follow stay until the interrupted write is settled. Then connect and disconnect again to delete them.',
     disconnectConfirm: 'Disconnect and delete',
     clientId: 'Client ID of your Spotify app',
     connect: 'Connect',
@@ -886,6 +889,8 @@ export const en = {
     andMore: '{shown} and {n} more',
     at: 'Interrupted {when}.',
     unknown: 'Syncbox does not know whether Rekordbox received these changes. Writes and downloads are waiting.',
+    moved: 'Did you move it? Show where it is now, then check.',
+    showIt: 'Choose the collection',
     still: 'Checked at {time}: the outcome is still unknown.',
     readsOnly: 'Checking reads Rekordbox and only corrects the links of Syncbox. It sends nothing again and restores nothing.',
     check: 'Check now',
@@ -1011,7 +1016,19 @@ export const en = {
     invalid_local_audio_file:
       'Rekordbox cannot read this file. Choose an MP3, M4A, FLAC, WAV or AIFF file.',
     source_identity_mismatch: 'The site returned another recording. Nothing was replaced.',
-    exact_deezer_item_unavailable: 'This exact Deezer track is not available any more.',
+    streamrip_exact_item_unavailable: 'This exact Deezer track is not available any more.',
+    download_restored: 'This download was waiting in the data you brought back. Start it again if you still need it.',
+    metadata_unavailable: 'The site gave no information about this link. Try again later.',
+    audio_format_unavailable: 'The site has no usable audio for this link. Look for another version.',
+    provider_operation_failed:
+      'The site did not answer as expected. Check your internet connection, then try again or look for another version.',
+    javascript_runtime_failed:
+      'The YouTube and SoundCloud add-on could not read this site. Try again, or reinstall it in the settings.',
+    component_worker_failed:
+      'The YouTube and SoundCloud add-on stopped halfway. Try again, or reinstall it in the settings.',
+    media_processing_failed: 'The file received could not be converted. Try again, or look for another version.',
+    network_byte_limit: 'This file is too big to be downloaded here. Look for a shorter version.',
+    network_request_limit: 'The site asked for too many exchanges. Try again later.',
     job_source_intent_changed: 'The link of this track changed. Download it again.',
     published_source_identity_mismatch: 'The saved file is not the recording behind this link.',
     operation_timeout: 'The site took too long to answer. Try again later.',
@@ -1023,6 +1040,8 @@ export const en = {
     web_audio_component_failed:
       'The YouTube and SoundCloud add-on failed. Try again, or reinstall it in the settings.',
     unsupported_platform: 'YouTube and SoundCloud downloads need a Mac with an Apple chip.',
+    deezer_disabled: 'Turn on the Deezer downloads in the settings.',
+    invalid_arl: 'This is not a Deezer session: the “arl” cookie is a long run of digits and letters from a to f.',
     missing_arl: 'Save your Deezer session in the settings.',
     component_not_installed: 'Install the Deezer add-on in the settings.',
     deezer_component_upgrade_required: 'Update the Deezer add-on in the settings.',

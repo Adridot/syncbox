@@ -120,6 +120,10 @@ async function verify() {
       <template v-if="status.recoveryPending">
         <p class="cue">{{ t('recovery.unknown') }}</p>
         <p v-if="recovery.reason">{{ t(`recovery.reason.${recovery.reason}`) }}</p>
+        <p v-if="recovery.reason === 'database_unavailable'">
+          {{ t('recovery.moved') }}
+          <router-link class="link" to="/settings/folders" @click="close">{{ t('recovery.showIt') }}</router-link>
+        </p>
         <p v-if="checkedAt">{{ t('recovery.still', { time: checkedAt }) }}</p>
         <p v-if="manual">
           {{ t(stuck ? 'recovery.manual.offer' : 'recovery.manual.offerFile') }}

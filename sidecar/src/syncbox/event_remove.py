@@ -28,6 +28,7 @@ from syncbox.event_delete import (
     _assert_state,
     _expected_file_state,
     _IN_PLAYLISTS_SQL,
+    TAG_LINK_SQL,
     _file_id,
     _file_state,
     _fingerprint_tuple,
@@ -68,10 +69,6 @@ SELECT c.ID, c.Title, a.Name, c.FolderPath
 FROM djmdContent c
 LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
 WHERE c.ID = :content_id AND c.rb_local_deleted = 0
-"""
-_TAG_LINK_SQL = """
-SELECT rb_local_deleted FROM djmdSongMyTag
-WHERE ContentID = :content_id AND MyTagID = :tag_id
 """
 
 
@@ -220,8 +217,8 @@ def plan_removal(
             "action": "keep_in_place",
         }
         if found is not None and tag_id is not None:
-            link = query(_TAG_LINK_SQL, {"content_id": content_id, "tag_id": tag_id})
-            if link and not int(link[0][0] or 0):
+            link = query(TAG_LINK_SQL, {"content_id": content_id, "tag_id": tag_id})
+            if link[0][0] == 0:
                 other = query(
                     _OTHER_TAGS_SQL, {"content_id": content_id, "tag_id": tag_id}
                 )

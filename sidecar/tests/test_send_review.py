@@ -62,7 +62,7 @@ def _cut(monkeypatch, module, request):
     """Make a request whose write is cut right after Rekordbox took it."""
     write = module.open_rekordbox
 
-    def cut(path):
+    def cut(path, **_):
         session = write(path)
 
         def stop(_):
@@ -131,6 +131,38 @@ def test_without_the_collection_the_review_says_nothing_of_what_was_written(tmp_
     collection.rename(tmp_path / "elsewhere.db")
     refused = client.get("/api/doctor/links/review")
     assert (refused.status_code, refused.json()["message"]) == (409, "link_collection_unavailable")
+    deps.conn.close()
+
+
+def test_a_collection_that_moved_is_shown_again_and_the_write_is_proven(tmp_path, monkeypatch):
+    deps, collection, client, _ = _cut_send(tmp_path, monkeypatch)
+    moved, wrong = tmp_path / "moved.db", tmp_path / "wrong.db"
+    wrong.write_bytes(b"another")
+
+    def show(path, **more):
+        return client.put("/api/settings", json={"rekordbox_db_path": str(path), **more}).status_code
+
+    collection.rename(moved)
+    assert show(moved, language="fr") == 409
+    assert show(wrong) == 200
+    assert client.post("/api/doctor/links/recover").json() == {"status": "blocked"}
+    assert show(moved) == 200  # a wrong choice is no dead end
+    assert client.post("/api/doctor/links/recover").json() == {"status": "repaired"}
+    assert not _pending_tracks(client)
+    deps.conn.close()
+
+
+def test_a_track_ready_since_the_review_waits_for_the_next_send(tmp_path, monkeypatch):
+    deps, collection, client, _ = _three_ready(tmp_path, monkeypatch)
+    plan = _review(client)
+    late = plan["tracks"].pop()
+    assert _send(client, plan).json()["applied"] == 2
+    event = client.get(ROOT).json()
+    assert event["status"] == "partially_applied"
+    assert [t["id"] for t in event["tracks"] if t["status"] != "applied"] == [late["id"]]
+    assert len(_tagged(collection)) == 2
+    assert _send(client, {**plan, "tracks": [{**late, "content_id": "other"}]}).status_code == 409
+    assert _send(client, {**plan, "tracks": [late]}).json()["applied"] == 1
     deps.conn.close()
 
 

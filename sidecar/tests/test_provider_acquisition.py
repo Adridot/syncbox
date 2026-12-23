@@ -82,6 +82,14 @@ def test_changed_source_and_removed_owner_cannot_receive_late_audio(env):
     assert execute(env, job['id'])['error'] == 'job_source_intent_changed'
     assert env.conn.execute('SELECT status FROM event_tracks WHERE id = ?', (row,)).fetchone()[0] == 'missing'
     job = queue(env, row).json()
+    def change(_, request, *, cancelled):
+        env.conn.execute("UPDATE event_tracks SET source_item_id = 'f7NwyBnIRTE' WHERE id = ?", (row,))
+        assert cancelled()
+        raise ValueError('operation_cancelled')
+    env.deps.web_audio_runner = change
+    assert execute(env, job['id'])['error'] == 'job_source_intent_changed'  # nobody cancelled it
+    assert env.conn.execute('SELECT status FROM event_tracks WHERE id = ?', (row,)).fetchone()[0] == 'missing'
+    job = queue(env, row).json()
     def remove(_, request, *, cancelled):
         env.conn.execute("UPDATE event_tracks SET status = 'removed' WHERE id = ?", (row,))
         assert cancelled()
@@ -108,7 +116,7 @@ def test_direct_deezer_requires_upgrade_and_strict_mode(env, monkeypatch):
     monkeypatch.setattr(acquisition, 'component_status', lambda _: {'installed': True, 'capabilities': []})
     assert queue(env, row).json()['message'] == 'deezer_component_upgrade_required'
     monkeypatch.setattr(acquisition, 'component_status', lambda _: {'installed': True, 'capabilities': ['exact_deezer_item']})
-    def download(data_dir, arl, isrc, work_dir, **options):
+    def download(data_dir, arl, isrc, work_dir, *, cancelled, **options):
         assert options == {'track_id': 101, 'exact_item': True} and isrc is None
         result = output({'output_dir': str(work_dir), 'item_id': '101'})
         return {**result, 'effective_deezer_track_id': 101}

@@ -229,15 +229,22 @@ def export_data(conn: sqlite3.Connection, dest) -> Path:
     return dest
 
 
-def write_settings(path: Path, values: dict) -> None:
-    """Set these in a database that is not in use yet, of any version."""
+def adopt(path: Path, settings: dict) -> None:
+    """Ready a database of another moment, of any version, before it is used:
+    ``settings`` hold over its own, and none of its downloads starts again. The
+    user did not ask for one now, and it could redo what was just undone."""
     with closing(connect(path)) as conn:
         conn.execute("BEGIN")
         conn.executemany(
             "INSERT INTO settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [(key, json.dumps(value)) for key, value in values.items()],
+            [(key, json.dumps(value)) for key, value in settings.items()],
         )
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'acquisition_jobs'").fetchone():
+            conn.execute(
+                "UPDATE acquisition_jobs SET status = 'failed', error = 'download_restored' "
+                "WHERE status IN ('queued', 'running')"
+            )
         conn.execute("COMMIT")
 
 
@@ -266,7 +273,7 @@ def import_data(db_path, source, *, settings=()) -> Path | None:
         shutil.copy2(source, staged)
         with _judging("not a valid Syncbox data export"):
             _prepare_import(staged)
-        write_settings(staged, dict(settings))
+        adopt(staged, dict(settings))
         _fsync_file(staged)
 
         backup = None

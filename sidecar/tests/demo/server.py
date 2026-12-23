@@ -131,7 +131,7 @@ class Downloads:
     def __init__(self):
         self.failed = False
 
-    def __call__(self, data_dir, arl, isrc, work_dir, *, track_id=None, exact_item=False):
+    def __call__(self, data_dir, arl, isrc, work_dir, *, track_id=None, exact_item=False, cancelled=None):
         time.sleep(DOWNLOAD_SECONDS)
         if track_id == 1002 and not self.failed:
             self.failed = True
@@ -204,7 +204,7 @@ def use_collection(path: Path, *, stop: str | None = None, patch=setattr) -> Non
             check(asked)
         return sqlite3.connect(f"{Path(asked).resolve().as_uri()}?mode=ro", uri=True)
 
-    def write(asked):
+    def write(asked, **_):
         check(asked)
         engine = _engine(path)
         session = _CollectionSession(engine, info={"ids": Ids()})

@@ -80,7 +80,8 @@ def valid_link(conn, track, content, storage_root):
         return matching.find_recording(track, [content]) is not None or eligible_file(
             conn, track, path
         )
-    return not matching.conflicting_versions(track, content)
+    # the labels choose a version, they do not undo one Rekordbox already has
+    return track["status"] == "imported" or not matching.conflicting_versions(track, content)
 
 
 def require_current_audio(conn, track, current, storage_root):

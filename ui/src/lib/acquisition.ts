@@ -75,7 +75,8 @@ export function acquisitionError(error: string | undefined): string {
   if (error.startsWith('streamrip_NonStreamableError')) return t('errors.not_streamable')
   if (error.startsWith('streamrip_AuthenticationError')) return t('errors.deezer_session_expired')
   if (error.startsWith('downloaded_file_is_not_full_track')) return t('errors.not_full_track')
-  if (/^isrc_(not_resolved|lookup_failed)/.test(error)) return t('errors.isrc_not_found')
+  if (/^(isrc|track)_not_resolved/.test(error)) return t('errors.isrc_not_found')
+  if (/^(isrc|track)_lookup_failed/.test(error)) return t('errors.provider_unreachable')
   return explain(error) ?? error
 }
 

@@ -37,6 +37,8 @@ const cleaning = computed(() => ready.value.filter((item) => item.plan!.resume =
 const whole = computed(() => ready.value.filter((item) => item.plan!.resume !== 'cleanup'))
 /** those Rekordbox knows about: the others were never sent */
 const sent = computed(() => whole.value.filter((item) => item.plan!.needs_rekordbox))
+/** an event that was never sent leaves without Rekordbox */
+const blockedByRb = computed(() => status.rbOpen && ready.value.some((item) => item.plan!.needs_rekordbox))
 const unsent = computed(() => whole.value.length - sent.value.length)
 /** The files that go to the trash. Of a track that is moved, only the place it
     leaves: its audio is in the collection by then. */
@@ -139,7 +141,7 @@ async function confirm() {
     await plan(current)
     error.value =
       current.plan?.resume === 'cleanup' ? t('deleteEvents.cut')
-      : cause instanceof ApiError && cause.code === 'stale_snapshot' ? t('deleteEvents.stale')
+      : cause instanceof ApiError && cause.code === 'stale_snapshot' ? t(deleted.value ? 'deleteEvents.staleNext' : 'deleteEvents.stale')
       : describeError(cause)
   } finally {
     busy.value = false
@@ -164,11 +166,11 @@ watch(
     @close="close"
   >
     <!-- always there: a status that appears with its text is not read out -->
-    <p role="status" :class="{ 'sr-only': !loading }">
+    <p role="status" :class="{ 'sr-only': !loading && (!deleted || busy) }">
       {{
         loading
           ? t('deleteEvents.planning', { n: planned + 1, total: events.length })
-          : lost || busy ? '' : t(blocked.length ? 'common.checkedBlocked' : 'common.checked')
+          : lost || busy ? '' : deleted ? t('deleteEvents.done', deleted) : t(blocked.length ? 'common.checkedBlocked' : 'common.checked')
       }}
     </p>
     <template v-if="!loading && !lost">
@@ -223,17 +225,17 @@ watch(
         {{ t(deleted || lost ? 'common.close' : 'common.cancel') }}
       </button>
       <button
-        v-if="!lost"
+        v-if="!lost && (loading || ready.length || !deleted)"
         class="btn-danger"
-        :disabled="busy || loading || status.rbOpen || !ready.length"
+        :disabled="busy || loading || blockedByRb || !ready.length"
         @click="confirm"
       >
-        <template v-if="status.rbOpen">{{ t('status.closeFirst') }}</template>
+        <template v-if="blockedByRb">{{ t('status.closeFirst') }}</template>
         <template v-else-if="busy">
           {{ t('deleteEvents.busy', { n: deleted + 1, total: deleted + ready.length }) }}
         </template>
         <template v-else-if="ready.length && !whole.length">{{ t('deleteEvents.finish') }}</template>
-        <template v-else>{{ t('deleteEvents.confirm', ready.length) }}</template>
+        <template v-else>{{ t('deleteEvents.confirm', ready.length || blocked.length) }}</template>
       </button>
     </template>
   </ModalShell>

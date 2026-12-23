@@ -20,6 +20,7 @@ from syncbox.rb import open_readonly
 from syncbox.rb_write import (
     migrate_content_path,
     open_rekordbox,
+    smartlist_payload,
     soft_delete_content,
     soft_delete_mytag,
     soft_delete_playlist,
@@ -69,7 +70,7 @@ WHERE t.Name = :tag AND c.Name = :category AND c.ParentID = 'root'
   AND t.rb_local_deleted = 0
 """
 _TAGGED_SQL = """
-SELECT c.ID, c.Title, a.Name, c.FolderPath, c.AnalysisDataPath
+SELECT DISTINCT c.ID, c.Title, a.Name, c.FolderPath, c.AnalysisDataPath
 FROM djmdSongMyTag l
 JOIN djmdContent c ON c.ID = l.ContentID
 LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
@@ -77,18 +78,22 @@ WHERE l.MyTagID = :tag_id AND l.rb_local_deleted = 0 AND c.rb_local_deleted = 0
 ORDER BY c.ID
 """
 _OTHER_TAGS_SQL = """
-SELECT t.ID, t.Name FROM djmdSongMyTag l
+SELECT DISTINCT t.ID, t.Name FROM djmdSongMyTag l
 JOIN djmdMyTag t ON t.ID = l.MyTagID
 WHERE l.ContentID = :content_id AND l.MyTagID != :tag_id
   AND l.rb_local_deleted = 0 AND t.rb_local_deleted = 0
 ORDER BY t.Name, t.ID
 """
+# Rekordbox can hold the same link twice: one that is active is a tag.
+TAG_LINK_SQL = """
+SELECT MIN(COALESCE(rb_local_deleted, 0)) FROM djmdSongMyTag
+WHERE ContentID = :content_id AND MyTagID = :tag_id
+"""
 _PLAYLISTS_SQL = """
-SELECT p.ID, p.Name FROM djmdPlaylist p
-JOIN djmdPlaylist f ON f.ID = p.ParentID
-WHERE p.Name IN (:name, :legacy) AND p.Attribute = 4
-  AND p.rb_local_deleted = 0 AND f.Name = :folder
+SELECT p.ID, p.Name, p.SmartList, f.ID IS NOT NULL FROM djmdPlaylist p
+LEFT JOIN djmdPlaylist f ON f.ID = p.ParentID AND f.Name = :folder
   AND f.Attribute = 1 AND f.ParentID = 'root' AND f.rb_local_deleted = 0
+WHERE p.Name IN (:name, :legacy) AND p.Attribute = 4 AND p.rb_local_deleted = 0
 ORDER BY p.ID
 """
 # An event only has a smart playlist: any place in an ordinary one was given by
@@ -113,6 +118,19 @@ WHERE c.ID = :content_id
 """
 
 _FILE_STATE_KEYS = ("path", "exists", "kind", "size", "mtime_ns", "sha256")
+
+
+def _event_playlists(query, name: str, tag_id) -> list[dict]:
+    """The smart playlists of the event: those of its folder, and one the user
+    moved elsewhere, which still shows the tag of this event and nothing else."""
+    return [
+        {"playlist_id": str(playlist_id), "name": found}
+        for playlist_id, found, rule, in_folder in query(
+            _PLAYLISTS_SQL,
+            {"name": name, "legacy": f"{name} - Smart", "folder": EVENT_FOLDER_NAME},
+        )
+        if in_folder or (tag_id is not None and rule == smartlist_payload(playlist_id, tag_id))
+    ]
 
 
 def _same_name(path) -> str:
@@ -535,17 +553,7 @@ def build_plan(query, event, storage_root, db_path, db_fingerprint, uses) -> dic
                 }
             )
 
-    playlists = [
-        {"playlist_id": str(playlist_id), "name": name}
-        for playlist_id, name in query(
-            _PLAYLISTS_SQL,
-            {
-                "name": event["name"],
-                "legacy": f"{event['name']} - Smart",
-                "folder": EVENT_FOLDER_NAME,
-            },
-        )
-    ]
+    playlists = _event_playlists(query, event["name"], tag_id)
     cleanup_states = [_file_state(path, with_hash=True) for path in staging_files]
     xml_path = db_path.with_name(XML_NAME)
     needs_rekordbox_mutation = _writes_rekordbox(
@@ -800,21 +808,16 @@ def _verify_live_plan(db, plan: dict, storage_root) -> None:
             raise StaleSnapshotError(
                 f"content path changed after preview: {track['content_id']}"
             )
-        link = db.session.execute(
-            text(
-                "SELECT rb_local_deleted FROM djmdSongMyTag "
-                "WHERE ContentID = :content_id AND MyTagID = :tag_id"
-            ),
-            {"content_id": track["content_id"], "tag_id": tag_id or ""},
-        ).one_or_none()
-        linked = link is not None and not int(link[0] or 0)
-        if linked != track.get("tagged", True):
+        deleted = db.session.execute(
+            text(TAG_LINK_SQL), {"content_id": track["content_id"], "tag_id": tag_id or ""}
+        ).scalar()
+        if (deleted == 0) != track.get("tagged", True):
             raise StaleSnapshotError(
                 f"event MyTag link changed after preview: {track['content_id']}"
             )
         rows = db.session.execute(
             text(
-                "SELECT l.MyTagID FROM djmdSongMyTag l "
+                "SELECT DISTINCT l.MyTagID FROM djmdSongMyTag l "
                 "JOIN djmdMyTag t ON t.ID = l.MyTagID "
                 "WHERE l.ContentID = :content_id AND l.MyTagID != :tag_id "
                 "AND l.rb_local_deleted = 0 AND t.rb_local_deleted = 0 "
@@ -830,10 +833,6 @@ def _verify_live_plan(db, plan: dict, storage_root) -> None:
 
 
 def _execute_rekordbox_plan(db, plan: dict, storage_root) -> None:
-    # pyrekordbox would rewrite the playlist file after the commit. Rekordbox
-    # rebuilds it from the database (POC 05), so it is left alone, as for a send.
-    if getattr(db, "playlist_xml", None) is not None:
-        db.playlist_xml = None
     _verify_live_plan(db, plan, storage_root)
     tag_id = plan["tag_id"]
     anlz_paths = {}

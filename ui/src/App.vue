@@ -49,7 +49,9 @@ const SHORTCUTS: Record<string, string> = {
   ',': '/settings',
 }
 function onKeydown(event: KeyboardEvent) {
-  const path = (event.metaKey || event.ctrlKey) && SHORTCUTS[event.key]
+  // on a French keyboard a digit takes Shift: the key itself counts too
+  const path =
+    (event.metaKey || event.ctrlKey) && (SHORTCUTS[event.key] ?? SHORTCUTS[event.code.replace('Digit', '')])
   // a dialog belongs to its screen: it is answered or closed first
   if (!path || document.querySelector('[aria-modal="true"]')) return
   event.preventDefault()

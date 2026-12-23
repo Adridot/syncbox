@@ -43,9 +43,10 @@ async function disconnect() {
   leaving.value = false
   error.value = null
   try {
-    await api.delete('/api/spotify/session')
+    const { playlists_kept: kept } = await api.delete<{ playlists_kept?: boolean }>('/api/spotify/session')
     usePlaceStore().forgetSpotify()
     await status.refresh()
+    if (kept) error.value = t('spotifyAccount.kept')
   } catch (cause) {
     error.value = describeError(cause)
   }

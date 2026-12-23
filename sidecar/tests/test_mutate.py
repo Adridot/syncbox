@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from syncbox.safety import mutate as mutate_mod
-from syncbox.safety import statuses
+from syncbox.safety import process_guard, statuses
 from syncbox.safety.mutate import StaleSnapshotError, fingerprint, mutate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -170,10 +170,22 @@ class TestMutateSequencing:
             "backup",
             "open",
             "body",
+            "guard",
             "commit",
             "invalidate",
             "close",
         ]
+
+    def test_rekordbox_opened_during_the_write_is_said_as_such(self, db, backups_root, monkeypatch):
+        guard = install_fake_guard(monkeypatch)
+        log = []
+        with pytest.raises(process_guard.MutationBlockedError):
+            with mutate(db, backups_root, open_db=lambda p: FakeHandle(log)):
+                def opened(_):
+                    raise process_guard.MutationBlockedError()
+
+                guard.assert_mutation_ready = opened
+        assert log == ["rollback", "close"]
 
     def test_guard_receives_db_path_and_runs_before_backup(
         self, db, backups_root, monkeypatch
@@ -181,7 +193,7 @@ class TestMutateSequencing:
         guard = install_fake_guard(monkeypatch)
         with mutate(db, backups_root, open_db=lambda p: FakeHandle([])):
             pass
-        assert guard.calls == [db]
+        assert guard.calls == [db, db]  # before the backup, then before the commit
 
     def test_backup_exists_before_open_db_is_called(
         self, db, backups_root, monkeypatch

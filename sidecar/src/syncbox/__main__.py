@@ -32,8 +32,8 @@ def _drop_playlist_xml_noise(record) -> bool:
     deleted but keeps the DB row soft-deleted, so the warning re-fires forever
     for every playlist ever deleted (222 on the owner's library, one line each
     per mutation) and carries no signal - deleting playlists after gigs is
-    normal use. Our own writes DO maintain the XML (rb_write playlist_xml.add),
-    so a genuine miss on our side shows up in tests, not in this log."""
+    normal use. Only the history export opens that file (rb_write.open_rekordbox):
+    Rekordbox rebuilds it from the database for the rest."""
     return "not found in masterPlaylists6.xml" not in record.getMessage()
 
 
@@ -160,15 +160,14 @@ def main(argv=None) -> int:
         return 1
     with contextlib.closing(api_socket):
         try:
-            app = compose()
+            return _serve(compose(), api_socket)
         except api.MutationBlockedError as exc:
             log.error("Cannot resume the interrupted restore. %s", exc)
             return 1
         except Exception:
             # only stderr would know, and nobody reads it in the packaged app
-            log.exception("The engine could not start")
+            log.exception("The engine could not start, or stopped on an error")
             return 1
-        return _serve(app, api_socket)
 
 
 def _serve(app, api_socket) -> int:

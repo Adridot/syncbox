@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from syncbox import __main__, api, appdb, server
+from syncbox import __main__, api, appdb, performances, server
 from syncbox.safety import backup, process_guard
 from syncbox.safety.mutate import mutate
 from syncbox.settings import Settings
@@ -292,10 +292,11 @@ def test_database_swap_refuses_active_downloads(deps, operation, running_row):
 
 
 @pytest.mark.parametrize("operation", ["restore", "import"])
-def test_swap_closes_handles_before_publication_and_requeues_orphans(
+def test_swap_closes_handles_before_publication_and_starts_no_old_download(
     deps, monkeypatch, operation
 ):
-    """Both imports and restores may include a claim from a previous run."""
+    """Both imports and restores may include a claim from a previous run. Started
+    again, it could relink the file that this very restore had put back."""
     deps.conn.execute(
         "INSERT INTO acquisition_jobs (scope, ref, title, status, claimed_by) "
         "VALUES ('library', '1', 'Interrupted', 'running', 'old-owner')"
@@ -313,6 +314,7 @@ def test_swap_closes_handles_before_publication_and_requeues_orphans(
     before = [deps.conn, acq._conn, link._conn]
     generation = deps.db_generation
     published = []
+    performances._ingested["m.db"] = "read into the database that goes"
     real_replace = appdb.os.replace
 
     def replace(src, dst):
@@ -332,15 +334,16 @@ def test_swap_closes_handles_before_publication_and_requeues_orphans(
             else:
                 api.data_import(deps, None, {"path": str(saved)})
             assert published == [deps.app_db_path]
+            assert performances._ingested == {}  # the sets are read again
             assert link._cancelled({"id": "stale"}, generation)
             acq._reconnect()
             link._reconnect()
             assert link._generation == acq._generation == deps.db_generation
             assert link._conn.execute("SELECT 1").fetchone()[0] == 1
             row = deps.conn.execute(
-                "SELECT status, claimed_by FROM acquisition_jobs"
+                "SELECT status FROM acquisition_jobs"
             ).fetchone()
-            assert tuple(row) == ("queued", None)
+            assert row["status"] == "failed" and acq._claim() is None
     finally:
         acq.stop()
         link.stop()

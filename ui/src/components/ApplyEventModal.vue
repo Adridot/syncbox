@@ -28,8 +28,11 @@ const emit = defineEmits<{ close: []; applied: [n: number, ids: number[]] }>()
 const { t } = useI18n()
 const status = useStatusStore()
 
-const freeze = () => {
-  const ready = props.rows.filter((row) => row.work === 'ready')
+// a download that ends meanwhile is no change: it waits for the next send
+const freeze = (agreed?: { ready: EventRow[] }) => {
+  const ready = props.rows.filter(
+    (row) => row.work === 'ready' && (!agreed || agreed.ready.some((one) => one.id === row.id)),
+  )
   return {
     ready,
     hidden: props.hidden,

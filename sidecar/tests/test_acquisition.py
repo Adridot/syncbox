@@ -6,6 +6,8 @@ import json
 import sqlite3
 import ssl
 import stat
+import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -65,6 +67,10 @@ def _install_marker(data_dir):
     )
 
 
+def _done(payload, code=0):
+    return subprocess.CompletedProcess([], code, json.dumps(payload).encode(), b"")
+
+
 def make_env(tmp_path, *, rows=(), runner=None, installer=None):
     conn = appdb.open_app_db(tmp_path / "syncbox.db")
     storage = tmp_path / "storage"
@@ -72,13 +78,19 @@ def make_env(tmp_path, *, rows=(), runner=None, installer=None):
     db_file = tmp_path / "master.db"
     db_file.write_bytes(b"fake")
     secrets = SecretsStore(tmp_path)
+
+    def wanted(*args, cancelled, **options):
+        # the real one asks as it runs: a job that nothing changed goes on
+        assert not cancelled()
+        return runner(*args, cancelled=cancelled, **options)
+
     deps = api.Deps(
         conn,
         cache=FakeCache(rows),
         app_db_path=tmp_path / "syncbox.db",
         data_dir=tmp_path,
         secrets=secrets,
-        acquisition_runner=runner,
+        acquisition_runner=runner and wanted,
         acquisition_installer=installer,
     )
     deps.settings.update(
@@ -356,11 +368,7 @@ def test_download_secret_uses_only_one_shot_file_not_process_arguments(tmp_path)
         assert credential_path.read_text() == SECRET_SENTINEL
         output = output_dir / "download.mp3"
         output.write_bytes(b"audio")
-        return SimpleNamespace(
-            stdout=json.dumps(
-                {"result": "FULL_TRACK_DOWNLOADED", "output_filename": output.name}
-            )
-        )
+        return _done({"result": "FULL_TRACK_DOWNLOADED", "output_filename": output.name})
 
     result = acquisition.run_deezer_download(
         tmp_path, SECRET_SENTINEL, ISRC, output_dir, runner=runner
@@ -383,11 +391,7 @@ def test_concurrent_downloads_keep_credentials_and_outputs_job_local(tmp_path):
         barrier.wait(timeout=2)
         output = output_dir / f"{isrc}.mp3"
         output.write_bytes(isrc.encode())
-        return SimpleNamespace(
-            stdout=json.dumps(
-                {"result": "FULL_TRACK_DOWNLOADED", "output_filename": output.name}
-            )
-        )
+        return _done({"result": "FULL_TRACK_DOWNLOADED", "output_filename": output.name})
 
     jobs = [("USQX91300105", tmp_path / "job-1"), ("GBUM71029604", tmp_path / "job-2")]
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -413,11 +417,7 @@ def test_download_rejects_directory_as_output(tmp_path):
     def runner(command, **kwargs):
         nested = output_dir / "nested"
         nested.mkdir()
-        return SimpleNamespace(
-            stdout=json.dumps(
-                {"result": "FULL_TRACK_DOWNLOADED", "output_filename": nested.name}
-            )
-        )
+        return _done({"result": "FULL_TRACK_DOWNLOADED", "output_filename": nested.name})
 
     with pytest.raises(RuntimeError, match="not a regular file"):
         acquisition.run_deezer_download(
@@ -482,7 +482,7 @@ def test_acquisition_job_transitions_are_bounded_and_idempotent(tmp_path):
 def test_library_acquisition_job_downloads_to_staging(tmp_path):
     track = None
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         assert arl == SECRET_SENTINEL
         assert isrc == ISRC
         output = output_dir / "download.mp3"
@@ -512,7 +512,7 @@ def test_library_acquisition_job_downloads_to_staging(tmp_path):
 def test_a_recording_is_downloaded_once_for_every_playlist_it_is_in(tmp_path):
     downloads = []
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         downloads.append(isrc)
         output = output_dir / "download.mp3"
         output.write_bytes(b"audio")
@@ -544,7 +544,7 @@ def test_a_recording_is_downloaded_once_for_every_playlist_it_is_in(tmp_path):
 
 
 def test_collection_relink_block_keeps_downloaded_file(tmp_path, monkeypatch):
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         output = output_dir / "download.mp3"
         output.write_bytes(b"audio")
         return {"result": "FULL_TRACK_DOWNLOADED", "output_path": str(output)}
@@ -635,13 +635,7 @@ def test_download_failure_surfaces_component_reason(tmp_path):
     _install_marker(tmp_path)
 
     def runner(command, **kwargs):
-        return SimpleNamespace(
-            returncode=1,
-            stdout=json.dumps(
-                {"result": "FAILED", "reason": "streamrip_NonStreamableError"}
-            ),
-            stderr="",
-        )
+        return _done({"result": "FAILED", "reason": "streamrip_NonStreamableError"}, code=1)
 
     with pytest.raises(RuntimeError, match="streamrip_NonStreamableError"):
         acquisition.run_deezer_download(
@@ -702,7 +696,7 @@ def test_deezer_search_requires_enablement_and_query(tmp_path):
 def test_manual_deezer_pick_downloads_the_chosen_recording(tmp_path):
     seen = {}
 
-    def runner(data_dir, arl, isrc, output_dir, track_id=None):
+    def runner(data_dir, arl, isrc, output_dir, track_id=None, **_):
         seen["isrc"] = isrc
         seen["track_id"] = track_id
         output = Path(output_dir) / "manual.mp3"
@@ -747,7 +741,7 @@ def test_manual_deezer_pick_downloads_the_chosen_recording(tmp_path):
 def test_collection_relink_asks_consent_before_downloading(tmp_path):
     downloads = []
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         downloads.append(isrc)
         raise AssertionError("no download may happen before ANLZ consent")
 
@@ -779,7 +773,7 @@ def test_collection_relink_asks_consent_before_downloading(tmp_path):
 
 
 def test_event_download_is_owned_by_the_event_and_job_cascades(tmp_path):
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         output = Path(output_dir) / "event.mp3"
         output.write_bytes(b"audio")
         return {"result": "FULL_TRACK_DOWNLOADED", "output_path": str(output)}
@@ -822,7 +816,7 @@ def test_event_download_is_owned_by_the_event_and_job_cascades(tmp_path):
 def test_persistent_worker_resumes_a_queued_job_without_the_ui(tmp_path):
     finished = threading.Event()
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         output = Path(output_dir) / "queued.mp3"
         output.write_bytes(b"audio")
         finished.set()
@@ -892,7 +886,7 @@ def test_two_workers_on_two_connections_never_run_the_same_job(tmp_path):
     executions = []
     guard = threading.Lock()
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         with guard:
             executions.append(Path(output_dir).name)
         time.sleep(0.05)
@@ -957,7 +951,7 @@ def test_single_worker_preserves_fifo_order(tmp_path):
     """Review P1: claims come strictly in job-id order."""
     executions = []
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         executions.append(Path(output_dir).name)
         output = Path(output_dir) / "track.mp3"
         output.write_bytes(b"audio")
@@ -1266,3 +1260,28 @@ def test_migration_0008_canonicalizes_and_dedupes_a_v6_database(tmp_path):
             )
     finally:
         conn.close()
+
+
+def test_a_component_that_hangs_is_stopped(tmp_path):
+    """One worker: a download that never ends would hold all the others."""
+    hang = [sys.executable, "-c", "import time; time.sleep(60)"]
+    for options, code in (({"timeout": 0.3}, "operation_timeout"),
+                          ({"timeout": 60, "cancelled": lambda: True}, "operation_cancelled")):
+        started = time.monotonic()
+        with pytest.raises(ValueError, match=code):
+            acquisition.run_component(hang, **options)
+        assert time.monotonic() - started < 10
+    echo = [sys.executable, "-c", "import sys; print(sys.stdin.read()); sys.exit(3)"]
+    done = acquisition.run_component(echo, timeout=30, input=b"x" * 200_000)
+    assert (done.returncode, len(done.stdout.strip())) == (3, 200_000)
+
+
+def test_a_web_download_is_named_after_its_track(tmp_path):
+    name = acquisition.audio_filename
+    assert name("Lumen", "Riviera", ".m4a") == "Lumen - Riviera.m4a"
+    assert name("AC/DC", 'What? "Live": 1/2', ".mp3") == "AC_DC - What_ _Live_ 1_2.mp3"
+    assert name(None, "..", ".mp3") is None and name("Lumen", None, ".mp3") is None
+    assert len(name("é" * 300, "x", ".m4a").encode()) < 220
+    (tmp_path / "Lumen - Riviera.m4a").touch()
+    planned = acquisition.plan_publish_destination(tmp_path / "audio.m4a", tmp_path, "Lumen - Riviera.m4a")
+    assert planned.name == "Lumen - Riviera - 2.m4a"

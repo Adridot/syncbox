@@ -1026,10 +1026,11 @@ def test_event_apply_requires_the_exact_reviewed_delta(tmp_path, monkeypatch, op
             "staging_file_path": None,
         },
     ]
-    calls = []
+    calls, sent = [], []
 
     def apply(*args, **kwargs):
         calls.append(kwargs["only_delta"])
+        sent.append(kwargs["track_ids"])
         return {"noop": False, "applied": 2}
 
     def assert_stale(snapshot):
@@ -1050,13 +1051,15 @@ def test_event_apply_requires_the_exact_reviewed_delta(tmp_path, monkeypatch, op
     assert_stale(review)
     review["tracks"][0]["content_id"] = "8"
 
-    # A download finishes while the confirmation is still on screen.
+    # A download finishes while the confirmation is still on screen: it is not
+    # sent, and sent only as it is.
     staged = drop_file(event, "Ondes.mp3")
     env.conn.execute(
         "UPDATE event_tracks SET status = 'ready', staging_file_path = ? WHERE id = ?",
         (str(staged), second["id"]),
     )
-    assert_stale(review)
+    assert env.client.post(f"{path}/{operation}", json={"review": review}).status_code == 200
+    assert calls.pop() == (operation == "reapply") and sent.pop() == [first["id"]]
     review["tracks"].append(
         {
             "id": second["id"],

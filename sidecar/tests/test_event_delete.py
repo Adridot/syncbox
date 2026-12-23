@@ -12,6 +12,7 @@ import pytest
 from syncbox import appdb, event_delete
 from syncbox.events_service import create_event
 from syncbox.platform_os import PermanentDeleteConsentRequired
+from syncbox.rb_write import smartlist_payload
 from syncbox.safety.mutate import StaleSnapshotError
 from syncbox.safety.paths import canonical_key
 
@@ -149,31 +150,27 @@ def test_anlz_paths_match_pyrekordbox_directory_enumeration(tmp_path):
     assert paths == [actual_dat, actual_ext]
 
 
-def test_event_playlist_query_excludes_user_homonyms_outside_owned_folder():
+def test_the_playlists_of_an_event_are_its_own_even_moved_and_never_the_users():
     db = sqlite3.connect(":memory:")
     db.execute(
         "CREATE TABLE djmdPlaylist (ID TEXT, Name TEXT, ParentID TEXT, "
-        "Attribute INTEGER, rb_local_deleted INTEGER)"
+        "Attribute INTEGER, SmartList TEXT, rb_local_deleted INTEGER)"
     )
     db.executemany(
-        "INSERT INTO djmdPlaylist VALUES (?, ?, ?, ?, 0)",
+        "INSERT INTO djmdPlaylist VALUES (?, ?, ?, ?, ?, 0)",
         [
-            ("folder", "Event Imports", "root", 1),
-            ("owned", "My Event", "folder", 4),
-            ("user", "My Event", "root", 4),
-            ("ordinary", "My Event", "folder", 0),
+            ("folder", "Event Imports", "root", 1, None),
+            ("1", "My Event", "folder", 4, None),
+            ("2", "My Event", "elsewhere", 4, smartlist_payload("2", "42")),  # moved by the user
+            ("3", "My Event", "root", 4, smartlist_payload("3", "43")),  # one of the user's
+            ("4", "My Event", "folder", 0, None),
         ],
     )
-    rows = db.execute(
-        event_delete._PLAYLISTS_SQL,
-        {
-            "name": "My Event",
-            "legacy": "My Event - Smart",
-            "folder": "Event Imports",
-        },
-    ).fetchall()
+    found = event_delete._event_playlists(
+        lambda sql, params: db.execute(sql, params).fetchall(), "My Event", "42"
+    )
     db.close()
-    assert rows == [("owned", "My Event")]
+    assert [one["playlist_id"] for one in found] == ["1", "2"]
 
 
 def test_plan_rejects_staging_or_collection_symlink_escape(tmp_path):

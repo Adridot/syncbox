@@ -507,7 +507,8 @@ test('the playlists are read by themselves once a day, and quietly', async () =>
   for (const [connected, sources, reads] of [
     [true, old, 1],
     [false, old, 0], // Spotify is not connected: nothing to ask
-    [true, [...old, source(3, 'Pop')], 0], // read today
+    [true, [...old, source(3, 'Pop')], 1], // one read alone does not put the others off
+    [true, [source(3, 'Pop')], 0], // read today
     [true, [], 0],
   ] as const) {
     const { wrapper, calls } = await open(offline, { sources: [...sources], connected })
@@ -520,14 +521,29 @@ test('the playlists are read by themselves once a day, and quietly', async () =>
   expect(wrapper.get('[role="alert"]').text()).toContain('Check your internet connection')
 })
 
+test('a daily reading that got no answer is tried again on the next visit', async () => {
+  const old = [source(1, 'House', { last_synced_at: '2026-01-01 10:00:00' })]
+  let online = false
+  const { wrapper, calls } = await open(
+    { 'POST /api/sources/sync': () => (online ? { results: [] } : refuse(502, 'provider_unreachable')) },
+    { sources: old, connected: true },
+  )
+  const reads = () => calls.filter((call) => call.path === '/api/sources/sync').length
+  expect(reads()).toBe(1)
+  online = true
+  for (const visit of [2, 2]) { // answered: enough for the day, even with a list still old
+    await (wrapper.vm as unknown as { loadAndRead: () => Promise<void> }).loadAndRead()
+    expect(reads()).toBe(visit)
+  }
+})
+
 test('the daily reading waits for the drive to be back', async () => {
   const old = [source(1, 'House', { last_synced_at: '2026-01-01 10:00:00' })]
   const { calls } = await open({}, { sources: old, connected: true, away: ['storage_root'] })
   const reads = () => calls.filter((call) => call.path === '/api/sources/sync').length
   expect(reads()).toBe(0)
   useStatusStore().unavailablePaths = []
-  await flushPromises()
-  expect(reads()).toBe(1)
+  await vi.waitFor(() => expect(reads()).toBe(1))
 })
 
 test('the daily reading adds at the end, and moves nothing one is reading', async () => {

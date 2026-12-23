@@ -1211,7 +1211,7 @@ def test_delete_preview_ownership_and_retained_track_rules(tmp_path):
             return []
         if sql == event_delete._PLAYLISTS_SQL:
             assert params["legacy"] == "Gala Night - Smart"
-            return [("9", "Gala Night"), ("10", "Gala Night - Smart")]
+            return [("9", "Gala Night", None, 1), ("10", "Gala Night - Smart", None, 1)]
         raise AssertionError(f"unexpected sql: {sql}")
 
     preview = event_delete.build_plan(

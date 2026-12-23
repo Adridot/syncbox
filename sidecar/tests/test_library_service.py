@@ -1036,3 +1036,23 @@ def test_apply_conflicts_on_missing_mytag_and_writes_nothing(
     assert db_path.stat().st_mtime_ns == before  # master.db untouched
     assert not backups.exists()  # conflict fired before any backup
     assert repos.get_track(conn, row["id"])["status"] == "matched"  # unchanged
+
+
+@pytest.mark.parametrize("method", ["manual", "isrc"])
+def test_a_link_holds_while_its_drive_is_unplugged(conn, source, tmp_path, method):
+    """Read or sent then, the track would be lost for a version it still has: one
+    chosen by hand would never be found again."""
+    away = {"content_id": "c1", "title": "Strobe", "artist": "deadmau5", "isrc": "X1", "tags": [],
+            "file_path": "/Volumes/SYNCBOX TEST/Strobe.wav", "file_missing": True}
+    repos.replace_source_tracks(conn, source["id"], [
+        {"spotify_track_id": "t1", "title": "Strobe", "artist": "deadmau5", "isrc": "X1", "status": "matched",
+         "content_id": "c1", "match_method": method, "tags": ["House"]}])
+    client, _ = make_client(api_ok(playlist_payload([item("t1", "Strobe", "deadmau5", isrc="X1")])))
+    sync_one_source(conn, client, FakeCache([away]), tmp_path, source)
+    (row,) = repos.list_source_tracks(conn, source["id"])
+    assert (row["status"], row["content_id"]) == ("matched", "c1")
+
+    left = apply_to_rekordbox(conn, tmp_path / "m.db", tmp_path, FakeCache([away]), tmp_path, [row["id"]])
+    assert left == {"imported": 0, "reclassified_missing": [row["id"]]}
+    row = repos.get_track(conn, row["id"])
+    assert (row["status"], row["content_id"]) == ("matched", "c1")

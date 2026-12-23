@@ -262,3 +262,22 @@ test('an event never sent is not said to leave Rekordbox, nor to be backed up', 
   // read out once the check ends, from a place that was there before
   expect(wrapper.get('[role="status"]').text()).toContain('Check complete')
 })
+
+test('Rekordbox open only holds back what it knows about', async () => {
+  for (const needs of [false, true]) {
+    const { wrapper } = await open([1], () => plan(1, [], { needs_rekordbox: needs }))
+    useStatusStore().rbOpen = true
+    await flushPromises()
+    expect(wrapper.get('.btn-danger').attributes('disabled') !== undefined, `${needs}`).toBe(needs)
+  }
+})
+
+test('part of a batch is deleted: it is said, and nothing is left to press', async () => {
+  const { wrapper, confirm } = await open([1, 2], (id) =>
+    plan(id, [], id === 2 ? ({ unresolved: [{ kind: 'active_acquisition', title: 'Ondes' }] } as object) : {}),
+  )
+  await confirm()
+  expect(wrapper.get('[role="status"]').text()).toBe('1 event deleted.')
+  expect(wrapper.find('.btn-danger').exists()).toBe(false)
+  expect(wrapper.get('.modal-body').text()).toContain('Ondes')
+})

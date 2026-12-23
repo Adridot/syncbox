@@ -39,7 +39,7 @@ cargo check --locked --manifest-path shell/src-tauri/Cargo.toml \
   --target aarch64-apple-darwin
 ```
 
-A source run uses **your real data**: the same
+Quit the installed Syncbox first: both use port 8766. A source run uses **your real data**: the same
 `~/Library/Application Support/Syncbox` as the installed app, and it upgrades that
 database, which the installed version may then refuse to open. Work on another
 folder:
@@ -48,8 +48,8 @@ folder:
 export SYNCBOX_DATA_DIR="$(mktemp -d)"   # settings, events and secrets go there
 ```
 
-The Rekordbox database is the one chosen in the settings of that folder: choose a
-copy.
+The first page then asks for a Rekordbox database and a music folder. It fills in
+your real database by itself: replace it with a copy, and choose an empty folder.
 
 Packaging regression harnesses — lifecycle, single-instance, supervisor, frozen
 bundle — live in [shell/harness/](shell/harness/). Each file's docstring says

@@ -17,6 +17,7 @@ from syncbox import (
     missing_service,
     rb_write,
     repos,
+    source_identity,
     sync,
 )
 from syncbox.safety.mutate import StaleSnapshotError
@@ -328,3 +329,36 @@ def test_relocated_explicit_selections_remain_verifiable_across_scopes(env):
     ):
         assert row["selected_local_path"] == row["staging_file_path"] == str(new)
         assert source_identity.eligible_file(env.conn, row, new)
+
+
+def test_a_label_does_not_undo_what_rekordbox_already_has(env):
+    audio = env.storage / "a.wav"
+    audio.write_bytes(b"audio")
+    content = dict(EXTENDED, file_path=str(audio), resolved_path=str(audio))
+    for status, valid in (("matched", False), ("imported", True)):
+        assert source_identity.valid_link(env.conn, dict(RADIO, status=status), content, env.storage) is valid
+
+
+def test_an_event_waits_for_the_drive_of_its_track(env):
+    """Nothing is written, and the track is not declared missing."""
+    event = events_service.create_event(env.conn, env.storage, "Night")
+    events_service.add_track(env.conn, event, title=RADIO["title"])
+    env.conn.execute("UPDATE event_tracks SET status = 'matched', content_id = 'x'")
+    env.cache.rows = [rb_row("x", **RADIO, file_path="/Volumes/SYNCBOX TEST/a.wav",
+                             resolved_path="/Volumes/SYNCBOX TEST/a.wav", file_missing=True)]
+    events_service.match_event_tracks(env.conn, event, env.cache, env.storage)  # as the event opens
+    with pytest.raises(library_service.ConflictError, match="drive_unplugged"):
+        events_service.apply_event(env.conn, env.storage / "m.db", env.storage, env.cache, env.storage, event)
+    (track,) = events_service.list_event_tracks(env.conn, event["id"])
+    assert (track["status"], track["content_id"]) == ("matched", "x")
+
+
+def test_a_file_that_will_not_open_is_not_a_lost_one(env):
+    audio = env.storage / "a.wav"
+    audio.write_bytes(b"audio")
+    content = {"content_id": "x", "file_path": str(audio)}
+    assert missing_service.away(content, env.storage) is None
+    audio.chmod(0)
+    assert missing_service.away(content, env.storage) == {"reason": "file_unreadable", "name": "a.wav"}
+    audio.unlink()
+    assert missing_service.away(content, env.storage) is None

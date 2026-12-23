@@ -84,8 +84,13 @@ When no proof is possible, or when an audio file is gone for good, the
 diagnosis offers **Look at them one by one**. `GET /api/doctor/links/review`
 lists each track with what Rekordbox holds now. It works with Rekordbox open,
 and without the music folder: only the Rekordbox database has to be there.
-A lost or moved folder can then be corrected in Settings once the operation is
-settled. The user answers for every track, then accepts with
+A lost or moved music folder can then be corrected in Settings once the operation is
+settled. A Rekordbox database that is no longer at its place can be chosen again
+in **Settings → Folders** right away, and again after a wrong choice, until it
+is the file the write went to. Moved on the same disk, it is still recognized;
+a copy is not, and is settled by hand.
+
+The user answers for every track, then accepts with
 `POST /api/doctor/links/accept`:
 
 - A recognized track is linked in Syncbox, as a finished send would have done.

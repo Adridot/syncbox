@@ -29,6 +29,7 @@ const close = () => (props.check.notice = null)
         <p role="alert">{{ check.loadError }}</p>
         <button class="btn-secondary" @click="check.load">{{ t('common.retry') }}</button>
       </div>
+      <p v-else-if="count === null" class="empty" role="status">{{ t('common.loading') }}</p>
       <div v-else-if="count" class="table">
         <slot />
       </div>

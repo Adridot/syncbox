@@ -23,6 +23,7 @@ import hashlib
 import http.client
 import json
 import logging
+import re
 import secrets as pysecrets
 import threading
 import time
@@ -199,6 +200,10 @@ class SpotifyAuth:
             return self._finish()
 
     def _finish(self, error=None):
+        if error:
+            # it comes from the address of the callback: only a code is logged
+            code = error if re.fullmatch("[a-z0-9_]{1,60}", str(error)) else "unknown"
+            log.warning("Spotify authorization ended: %s", code)
         self._attempt = self._pending_client = self._deadline = None
         self._state = self._verifier = None
         self._authorization_result = "error" if error else "ok"
@@ -250,6 +255,7 @@ class SpotifyAuth:
             except SpotifyApiError as exc:
                 if exc.error_code != "invalid_grant":
                     raise
+                log.warning("Spotify session dropped: invalid_grant")
                 self._secrets.delete_many([ACCESS_TOKEN, REFRESH_TOKEN])
                 self.session_generation += 1
                 raise NotConnectedError(

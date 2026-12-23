@@ -110,6 +110,17 @@ test('a playlist asks which tracks to take, and proposes those that can be added
   expect(calls.at(-1)!.body).toEqual({ selected_keys: ['new', 'before'], readd_keys: ['before'] })
 })
 
+test('a long playlist is unticked, then ticked, in one go', async () => {
+  const { wrapper } = await open({ list: [entry('a'), entry('b'), entry('c', { available: false })] })
+  await paste(wrapper, 'https://link/list')
+  const ticked = () => wrapper.findAll<HTMLInputElement>('li input').map(({ element }) => element.checked)
+  expect(ticked()).toEqual([true, true, true, false])
+  await wrapper.get('li input').trigger('change')
+  expect(ticked()).toEqual([false, false, false, false])
+  await wrapper.get('li input').trigger('change')
+  expect(ticked()).toEqual([true, true, true, false])
+})
+
 test('a track removed earlier comes back when its own link is pasted', async () => {
   const { wrapper, calls } = await open({ a: [entry('a', { existing_status: 'removed' })] })
   await paste(wrapper, 'https://link/a')

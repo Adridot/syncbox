@@ -626,6 +626,7 @@ export const fr: typeof en = {
     finish: 'Terminer le nettoyage',
     cut: 'Rekordbox est à jour, mais le dossier n’a pas pu être vidé jusqu’au bout. Il ne reste que ce nettoyage : vérifie ce qui suit, puis confirme.',
     stale: 'Quelque chose a changé depuis cette vérification. Rien n’a été supprimé : relis ce qui suit, puis confirme à nouveau.',
+    staleNext: 'Quelque chose a changé depuis cette vérification. La suite n’a pas été supprimée : relis ce qui suit, puis confirme à nouveau.',
     lost: 'Syncbox ne répond plus. La suppression a peut-être eu lieu, en entier ou en partie : la liste le dira dès son retour.',
     files: 'Voir le fichier mis à la corbeille | Voir les {n} fichiers mis à la corbeille',
     blocked: '« {name} » ne peut pas encore être supprimé.',
@@ -708,10 +709,11 @@ export const fr: typeof en = {
   },
   backendDown: {
     title: 'Le moteur de Syncbox s’est arrêté',
-    body: 'Il n’a pas pu être relancé automatiquement. Si un envoi était en cours, son résultat sera vérifié à la relance.',
+    body: 'Il n’a pas pu être relancé automatiquement. Si Rekordbox est ouvert, quitte-le, puis relance le moteur. Si un envoi était en cours, son résultat sera vérifié à la relance.',
     port: 'Une autre application utilise le port 8766, dont Syncbox a besoin. Quitte cette application, puis relance le moteur.',
     restart: 'Relancer le moteur',
     restarting: 'Relance…',
+    log: 'Ouvrir le dossier du journal',
   },
   folders: {
     browse: 'Choisir…',
@@ -734,6 +736,7 @@ export const fr: typeof en = {
     disconnectTitle: 'Déconnecter Spotify ?',
     disconnectBody:
       'Les playlists que tu suis et leur historique sont supprimés de Syncbox, comme Spotify l’exige. Tes événements, tes fichiers et Rekordbox restent tels quels. Les sauvegardes déjà faites les gardent, jusqu’à ce qu’elles soient remplacées ou que tu les supprimes.',
+    kept: 'Spotify est déconnecté. Les playlists suivies restent, le temps de régler l’écriture interrompue. Ensuite, reconnecte-toi puis déconnecte-toi pour les supprimer.',
     disconnectConfirm: 'Déconnecter et supprimer',
     clientId: 'Client ID de ton app Spotify',
     connect: 'Connecter',
@@ -890,6 +893,8 @@ export const fr: typeof en = {
     andMore: '{shown} et {n} de plus',
     at: 'Interrompue {when}.',
     unknown: 'Syncbox ne sait pas si Rekordbox a reçu ces changements. Les écritures et les téléchargements attendent.',
+    moved: 'Tu l’as déplacée ? Montre où elle est maintenant, puis vérifie.',
+    showIt: 'Choisir la collection',
     still: 'Vérifié à {time} : le résultat est toujours inconnu.',
     readsOnly: 'La vérification lit Rekordbox et ne corrige que les liens de Syncbox. Elle ne renvoie rien et ne restaure rien.',
     check: 'Vérifier maintenant',
@@ -1015,7 +1020,20 @@ export const fr: typeof en = {
     invalid_local_audio_file:
       'Rekordbox ne sait pas lire ce fichier. Choisis un fichier MP3, M4A, FLAC, WAV ou AIFF.',
     source_identity_mismatch: 'Le site a renvoyé un autre enregistrement. Rien n’a été remplacé.',
-    exact_deezer_item_unavailable: 'Ce titre précis n’est plus disponible sur Deezer.',
+    streamrip_exact_item_unavailable: 'Ce titre précis n’est plus disponible sur Deezer.',
+    download_restored:
+      'Ce téléchargement attendait dans les données que tu as reprises. Relance-le si tu en as encore besoin.',
+    metadata_unavailable: 'Le site n’a donné aucune information sur ce lien. Réessaie plus tard.',
+    audio_format_unavailable: 'Le site ne propose pas d’audio utilisable pour ce lien. Cherche une autre version.',
+    provider_operation_failed:
+      'Le site n’a pas répondu comme prévu. Vérifie ta connexion internet, puis réessaie ou cherche une autre version.',
+    javascript_runtime_failed:
+      'Le module YouTube et SoundCloud n’a pas su lire ce site. Réessaie, ou réinstalle-le dans les réglages.',
+    component_worker_failed:
+      'Le module YouTube et SoundCloud s’est arrêté en route. Réessaie, ou réinstalle-le dans les réglages.',
+    media_processing_failed: 'Le fichier reçu n’a pas pu être converti. Réessaie, ou cherche une autre version.',
+    network_byte_limit: 'Ce fichier est trop gros pour être téléchargé ici. Cherche une version plus courte.',
+    network_request_limit: 'Le site a demandé trop d’échanges. Réessaie plus tard.',
     job_source_intent_changed: 'Le lien de ce titre a changé. Relance le téléchargement.',
     published_source_identity_mismatch:
       'Le fichier enregistré ne correspond pas à l’enregistrement de ce lien.',
@@ -1031,6 +1049,8 @@ export const fr: typeof en = {
       'Les téléchargements YouTube et SoundCloud demandent un Mac avec une puce Apple.',
     deezer_release_unavailable:
       'Le module Deezer n’existe pas pour cette version de Syncbox.',
+    deezer_disabled: 'Active les téléchargements Deezer dans les réglages.',
+    invalid_arl: 'Ce n’est pas une session Deezer : le cookie « arl » est une longue suite de chiffres et de lettres de a à f.',
     missing_arl: 'Enregistre ta session Deezer dans les réglages.',
     component_not_installed: 'Installe le module Deezer dans les réglages.',
     deezer_component_upgrade_required: 'Mets à jour le module Deezer dans les réglages.',

@@ -93,7 +93,7 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => entries.
         class="btn-secondary"
         @click="check.again(() => (away.length ? t('collection.stillAway', away.length) : ''))"
       >
-        {{ t('recovery.check') }}
+        {{ t(check.checking ? 'recovery.checking' : 'recovery.check') }}
       </button>
     </div>
     <div class="table-body">

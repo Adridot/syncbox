@@ -88,6 +88,15 @@ test('leaving Spotify says what goes with it, and asks', async () => {
   expect(useStatusStore().spotifyConnected).toBe(false)
 })
 
+test('leaving Spotify with a write unsettled says that the playlists stay', async () => {
+  const { wrapper } = await open('accounts', { 'DELETE /api/spotify/session': { playlists_kept: true } })
+  useStatusStore().spotifyConnected = true
+  await flushPromises()
+  await press(wrapper, 'Disconnect…')
+  await press(wrapper, 'Disconnect and delete')
+  expect(wrapper.get('[role="alert"]').text()).toContain('stay until the interrupted write is settled')
+})
+
 test('a download service: turned on, then its add-on, then its session', async () => {
   let state = services()
   const { wrapper, calls } = await open('accounts', {

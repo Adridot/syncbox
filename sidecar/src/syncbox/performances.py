@@ -301,16 +301,15 @@ def rebuild(conn) -> None:
             rows = cluster["plays"]
             anchor = rows[0]["uuid"]
             anchors.append(anchor)
-            if anchor not in known:
-                # plays synced late can start a set earlier than it was known
-                # to: same set, new anchor
-                uuids = {play["uuid"] for play in rows}
-                before = next((one for one in known if one in uuids), None)
-                if before:
-                    conn.execute(
-                        "UPDATE performances SET anchor_uuid = ? WHERE anchor_uuid = ?",
-                        (anchor, before),
-                    )
+            # plays synced late can start a set earlier than it was known to, or
+            # join two sets: the row the user cares about gets the new anchor
+            uuids = {play["uuid"] for play in rows}
+            before = next((one for one in known if one in uuids), anchor)
+            if before != anchor:
+                conn.executemany(
+                    "UPDATE performances SET anchor_uuid = ? WHERE anchor_uuid = ?",
+                    [(f"joined:{anchor}", anchor), (anchor, before)],
+                )
             conn.execute(
                 "INSERT INTO performances (anchor_uuid, started_at, ended_at,"
                 " track_count, session_count, cuts, bulk_import, updated_at)"

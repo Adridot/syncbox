@@ -109,6 +109,9 @@ async function act(request: () => Promise<unknown>) {
 const DAY_MS = 24 * 3600 * 1000
 const lastRead = (source: Source) =>
   source.last_synced_at ? fromUtc(source.last_synced_at).getTime() : 0
+/** the last time they were all read without being asked: one that Spotify
+    refuses would have them read again at each return */
+let tried = 0
 useRefreshOnReturn(async () => {
   void api
     .get<{ tags: MyTag[] }>('/api/mytags')
@@ -120,10 +123,11 @@ useRefreshOnReturn(async () => {
     Not while a drive is away: it waits for its return. */
 async function loadAndRead() {
   await load()
-  const newest = Math.max(0, ...(sources.value ?? []).map(lastRead))
+  const oldest = Math.min(...(sources.value ?? []).filter((one) => one.enabled).map(lastRead))
   if (status.spotifyConnected && !status.unavailablePaths.length
-    && sources.value?.length && Date.now() - newest > DAY_MS)
+    && sources.value?.length && Date.now() - Math.max(oldest, tried) > DAY_MS) {
     await sync(undefined, false)
+  }
 }
 watch(
   () => downloads.finished,
@@ -208,7 +212,10 @@ async function read(only?: Source[], asked = true) {
   const known = tracks.value.length
   try {
     if (only) await readEach(only)
-    else note(await api.post<PlaylistSyncResult>('/api/sources/sync'))
+    else {
+      note(await api.post<PlaylistSyncResult>('/api/sources/sync'))
+      tried = Date.now()
+    }
     await load()
     // asked for: the user expects the list to change
     if (asked) arrange()

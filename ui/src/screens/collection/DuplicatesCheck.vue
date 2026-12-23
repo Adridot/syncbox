@@ -169,7 +169,7 @@ const dismiss = (one: DuplicateGroup) =>
           class="btn-secondary"
           @click="check.again(() => (away ? t('collection.stillAway', away) : ''))"
         >
-          {{ t('recovery.check') }}
+          {{ t(check.checking ? 'recovery.checking' : 'recovery.check') }}
         </button>
         <button class="btn-secondary" :disabled="check.busy || reviewing" @click="dismiss(group)">
           {{ t('collection.duplicates.dismiss') }}

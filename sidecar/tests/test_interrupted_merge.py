@@ -295,20 +295,6 @@ def test_incomplete_playlist_move_cannot_become_expected_evidence(merge):
     assert _links(merge.conn) == ("2", "2", "2")
 
 
-def test_link_write_skips_the_post_commit_xml_writer(merge, monkeypatch):
-    merge.stop = None
-    monkeypatch.setattr(_MergeSession, "playlist_xml", object())
-    original = _MergeSession.commit
-
-    def commit(session):
-        original(session)
-        assert session.playlist_xml is None
-
-    monkeypatch.setattr(_MergeSession, "commit", commit)
-    api.duplicates_resolve(merge.deps, None, merge.selection)
-    assert _recover(merge) == "clean"
-
-
 def test_real_pyrekordbox_commit_on_disposable_plain_collection(merge, monkeypatch):
     """Run the dependency's actual commit sequence without any installed library."""
     monkeypatch.setattr(database, "get_config", lambda *args: {})

@@ -50,6 +50,16 @@ export async function revealInFolder(path: string): Promise<void> {
   }
 }
 
+/** The log of the engine, found without it: it says why it does not start. */
+export async function revealLog(): Promise<void> {
+  try {
+    const { dataDir, join } = await import('@tauri-apps/api/path')
+    await revealInFolder(await join(await dataDir(), 'Syncbox', 'logs', 'syncbox.log'))
+  } catch {
+    /* browser dev */
+  }
+}
+
 /** Native file and folder pickers. null when cancelled, and in browser dev,
     where there is no dialog plugin. */
 export async function pickFile(): Promise<string | null> {

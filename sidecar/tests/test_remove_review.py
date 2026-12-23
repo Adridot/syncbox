@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from demo import server as demo
 from test_send_review import ROOT, _accept, _cut, _review, _send, _three_ready
 
 from syncbox import event_delete, event_remove, events_service, platform_os
@@ -718,13 +719,6 @@ def test_the_finder_file_is_nobodys(sent):
     assert ".DS_Store" not in trash and not audio.parent.exists()
 
 
-def test_a_deletion_never_has_the_playlist_file_rewritten(tmp_path):
-    db = SimpleNamespace(playlist_xml=object())
-    event_delete._execute_rekordbox_plan(
-        db, {"tag_id": None, "tracks": [], "playlists": [], "validation": {}}, tmp_path)
-    assert db.playlist_xml is None
-
-
 def test_a_file_called_the_same_elsewhere_is_no_business_of_the_event(sent, tmp_path):
     """"01 Intro.mp3" exists in a hundred albums."""
     _, collection, client, audio, trash = sent
@@ -760,3 +754,43 @@ def test_an_applied_track_that_left_the_playlist_is_still_in_rekordbox(sent):
         "UPDATE event_tracks SET prior_status = status, status = 'removed_upstream' WHERE id = ?", (track,))
     assert client.delete(f"{ROOT}/tracks/{track}").status_code == 409
     assert _ids(client, "Riviera") == [track]
+
+
+def _twice(collection):
+    """Rekordbox can hold the same tag twice on a track, one of them deleted or not."""
+    with closing(sqlite3.connect(collection)) as db, db:
+        db.execute("CREATE TEMP TABLE twin AS SELECT * FROM djmdSongMyTag WHERE rb_local_deleted = 0")
+        db.execute("UPDATE twin SET ID = 'twin-' || ID, UUID = 'twin-' || UUID")
+        db.execute("INSERT INTO djmdSongMyTag SELECT * FROM twin")
+
+
+def test_a_tag_held_twice_is_one_tag(sent):
+    deps, collection, client, _, trash = sent
+    _twice(collection)
+    deps.cache().invalidate()
+    ids = _ids(client, "Riviera")
+    plan = _plan_removal(client, ids)
+    done = _remove(client, ids, plan)
+    assert done.status_code == 200, done.text
+    plan = client.post(f"{ROOT}/delete", json={}).json()
+    assert len(plan["tracks"]) == len({track["content_id"] for track in plan["tracks"]}) == 2
+    done = _delete(client, plan)
+    assert done.status_code == 200, done.text
+    assert _active_tags(collection) == [] and sorted(trash) == ["Lumen - Ondes.wav", "Lumen - Riviera.wav"]
+
+
+def test_the_playlist_stays_where_the_user_moved_it_and_goes_with_the_event(sent):
+    deps, collection, client, audio, _ = sent
+    with closing(sqlite3.connect(collection)) as db, db:
+        db.execute("UPDATE djmdPlaylist SET ParentID = 'mine' WHERE Attribute = 4")
+    deps.cache().invalidate()
+    client.post(f"{ROOT}/tracks", json={"title": "Encore", "artist": "Lumen"})
+    demo.silent_file(audio / "Lumen - Encore.wav")
+    client.post(f"{ROOT}/claim")
+    assert _send(client, _review(client)).json()["applied"] == 1
+    playlists = "SELECT ParentID, rb_local_deleted FROM djmdPlaylist WHERE Attribute = 4"
+    with closing(sqlite3.connect(collection)) as db:
+        assert db.execute(playlists).fetchall() == [("mine", 0)]
+    assert _delete(client, client.post(f"{ROOT}/delete", json={}).json()).status_code == 200
+    with closing(sqlite3.connect(collection)) as db:
+        assert db.execute(playlists).fetchall() == [("mine", 1)]

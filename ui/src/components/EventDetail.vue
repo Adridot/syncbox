@@ -623,7 +623,7 @@ onBeforeUnmount(unlisten)
             {{ t('events.addFiles') }}
           </button>
           <button
-            v-if="!unfinished && counts.ready && next?.kind !== 'ready' && !numberOf('busy') && !loadError && !status.recoveryPending"
+            v-if="!unfinished && counts.ready && next?.kind !== 'ready' && !loadError && !status.recoveryPending"
             role="menuitem"
             @click="applying = true"
           >
@@ -877,7 +877,7 @@ onBeforeUnmount(unlisten)
       :lead="leadFor(active.track)"
       :download="stateOf(active.track)"
       :note="note(active)"
-      :ready="numberOf('busy') || loadError || status.recoveryPending ? 0 : counts.ready"
+      :ready="loadError || status.recoveryPending ? 0 : counts.ready"
       :hidden="hiddenReady"
       @close="closePanel"
       @changed="refresh()"

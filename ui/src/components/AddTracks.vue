@@ -57,6 +57,8 @@ const canAdd = (link: PastedLink, entry: LinkImportEntry) =>
 const addable = (link: PastedLink) => entriesOf(link).filter((entry) => canAdd(link, entry))
 const toAdd = (link: PastedLink) =>
   link.selected.filter((key) => addable(link).some((entry) => entry.entry_key === key))
+const pickAll = (link: PastedLink) =>
+  (link.selected = toAdd(link).length ? [] : addable(link).map((entry) => entry.entry_key))
 const waiting = computed(() => links.value.filter(isWaiting).length)
 
 function pasted(url: string, known: EventLinkImport | null = null, token?: string): PastedLink {
@@ -360,6 +362,17 @@ onUnmounted(() => (gone = true))
           </button>
         </div>
         <ul v-if="entriesOf(link).length > 1">
+          <li v-if="addable(link).length > 1">
+            <label class="check">
+              <input
+                type="checkbox"
+                :checked="toAdd(link).length > 0"
+                :indeterminate="toAdd(link).length > 0 && toAdd(link).length < addable(link).length"
+                @change="pickAll(link)"
+              />
+              {{ t('common.selectAll', addable(link).length) }}
+            </label>
+          </li>
           <li v-for="entry in entriesOf(link)" :key="entry.entry_key">
             <label class="check">
               <input

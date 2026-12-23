@@ -87,6 +87,25 @@ def unreachable(row: dict, storage_root) -> dict | None:
     return None
 
 
+def away(content: dict | None, storage_root) -> dict | None:
+    """unreachable() for a file that could not be opened just now, whatever the
+    collection said of it when it was read."""
+    if not content:
+        return None
+    out = unreachable({**content, "file_missing": True}, storage_root)
+    if out or not content.get("file_path"):
+        return out
+    path = Path(content.get("resolved_path") or resolve_stored_path(content["file_path"], storage_root))
+    try:
+        with path.open("rb") as file:
+            file.read(1)
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError):
+        return None
+    except OSError:  # listed, and still not given: a cloud file offline, a refused access
+        return {"reason": "file_unreadable", "name": path.name}
+    return None
+
+
 def add_leads(entries: list[dict], storage_root) -> list[dict]:
     """Where each one can be had again: the stores, and the local files. Opens
     every file of the search roots, and no database: no lock is needed."""

@@ -19,8 +19,9 @@ import unicodedata
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from syncbox import event_delete, link_recovery, relink, source_identity
+from syncbox import event_delete, link_recovery, missing_service, relink, source_identity
 from syncbox.event_delete import _file_id, _same_name
+from syncbox.library_service import ConflictError
 from syncbox.matching import _isrc, find_recording, local_candidate, match
 from syncbox.platform_os import delete_file
 from syncbox.provider_http import artwork_url
@@ -409,14 +410,18 @@ def match_event_tracks(conn, event, cache, storage_root) -> list[dict]:
     is applied to CONTENT at apply time only.
     """
     # streaming references can never be the local file a track needs
-    candidates = [
-        r for r in cache.get(storage_root) if local_candidate(r)
-    ]
+    rows = cache.get(storage_root)
+    candidates = [r for r in rows if local_candidate(r)]
     known = {str(r["content_id"]) for r in candidates}
+    lost = {str(r["content_id"]): r for r in rows if r.get("file_missing")}
     now = _now()
     out = []
     for track in list_event_tracks(conn, event["id"]):
-        if track["status"] not in REMATCHED_STATUSES:
+        if track["status"] not in REMATCHED_STATUSES or (
+            # an unplugged drive says nothing of its files: still linked
+            track["status"] == "matched"
+            and missing_service.away(lost.get(str(track["content_id"])), storage_root)
+        ):
             out.append(track)
             continue
         chosen = track["chosen_content_id"]
@@ -771,6 +776,7 @@ def apply_event(
     storage_root,
     event,
     *,
+    track_ids=None,
     only_delta=False,
     retention: int = 20,
     app_db_path=None,
@@ -789,16 +795,23 @@ def apply_event(
     applicable is a strict no-op checked BEFORE mutate() so no backup is
     wasted.
 
+    ``track_ids`` are the tracks the user reviewed: any other one waits.
+
     All or nothing: a track that cannot be sent any more stops the whole
     apply (StaleSnapshotError), and is 'missing' in the list read next.
     """
     event = get_event(conn, event["id"])
-    check_event_name(conn, event["name"], event["id"])
-    if event["default_tag"] != event["name"]:
-        check_event_name(conn, event["default_tag"], event["id"])
+    if event["status"] not in APPLIED_EVENT_STATUSES:  # once sent, its tag is its own
+        check_event_name(conn, event["name"], event["id"])
+        if event["default_tag"] != event["name"]:
+            check_event_name(conn, event["default_tag"], event["id"])
     db_path = Path(db_path)
     tracks = list_event_tracks(conn, event["id"])
-    applicable = [t for t in tracks if t["status"] in ("matched", "ready")]
+    applicable = [
+        t for t in tracks
+        if t["status"] in ("matched", "ready") and (track_ids is None or t["id"] in track_ids)
+    ]
+    reviewed = {track["id"] for track in applicable}
     collection = list(cache.get(storage_root)) if applicable else []
     current = {str(row["content_id"]): row for row in collection}
     invalid_matches = []
@@ -807,6 +820,8 @@ def apply_event(
             continue
         content = current.get(str(track["content_id"]))
         if not source_identity.valid_link(conn, track, content, storage_root):
+            if out := missing_service.away(content, storage_root):
+                raise ConflictError(out["reason"])  # still linked: the drive has to come back
             conn.execute("UPDATE event_tracks SET status = 'missing', content_id = NULL, confidence = NULL WHERE id = ?", (track["id"],))
             track["status"] = "missing"
             invalid_matches.append(track["id"])
@@ -822,7 +837,7 @@ def apply_event(
     applied: list[tuple[int, str]] = []
     rotation = BackupRotation()
     event_status = recompute_event_status(
-        track["status"] for track in tracks if track["status"] not in ("matched", "ready")
+        track["status"] for track in tracks if track["id"] not in reviewed
     )
     with link_recovery.LinkWrite(
         conn, storage_root, kind="event", event=event["id"], status=event_status,
