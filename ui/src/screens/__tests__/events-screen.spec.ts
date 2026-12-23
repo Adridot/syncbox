@@ -21,8 +21,17 @@ vi.mock('../../shell', async (original) => ({
   ...(await original<typeof import('../../shell')>()),
   revealInFolder: openedFolder,
 }))
-beforeEach(() => localStorage.clear())
-afterEach(() => vi.unstubAllGlobals())
+beforeEach(() => {
+  localStorage.clear()
+  // A store left by an earlier test still retries the engine 800 ms later, and
+  // its action makes its own Pinia the active one again: `useStatusStore()`
+  // would then answer with that dead store. Held here, dropped after each test.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 type State = { event: EventSummary; tracks: EventTrack[] }
 
