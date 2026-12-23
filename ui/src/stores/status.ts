@@ -23,7 +23,7 @@ export interface Recovery {
   state: 'pending' | 'blocked' | 'repaired' | 'uncommitted' | 'accepted'
   /** blocked: why its outcome cannot be proven */
   reason: string | null
-  kind: 'event' | 'library' | 'duplicate' | null
+  kind: 'event' | 'library' | 'duplicate' | 'removal' | null
   at: string | null
   event_id: number | null
   name: string | null

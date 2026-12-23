@@ -50,7 +50,7 @@ def delayed_first_read(env, endpoint, label, body=None):
         return playlist(label)
 
     env.deps.spotify_client.get = get
-    with ThreadPoolExecutor(max_workers=1) as pool, TestClient(env.app) as client:
+    with ThreadPoolExecutor(max_workers=1) as pool, TestClient(env.app, base_url="http://127.0.0.1") as client:
         request = pool.submit(client.post, endpoint, json=body)
         try:
             assert started.wait(timeout=5), "The first provider read never started"
@@ -373,7 +373,7 @@ def test_single_track_lookup_releases_the_lock_and_respects_disconnect(env, monk
         return {"song": {"title": "Title from previous account"}}
 
     monkeypatch.setattr(api, "resolve_track_meta", delayed)
-    with ThreadPoolExecutor(max_workers=1) as pool, TestClient(env.app) as client:
+    with ThreadPoolExecutor(max_workers=1) as pool, TestClient(env.app, base_url="http://127.0.0.1") as client:
         request = pool.submit(client.post, "/api/events/1/tracks", json={"spotify_track_id": "song"})
         try:
             assert started.wait(timeout=3)

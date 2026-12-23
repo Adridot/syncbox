@@ -528,6 +528,10 @@ def _playlist_event(conn, tmp_path, *track_ids, name="Refresh Night"):
     return event
 
 
+def _counts(result):
+    return {key: result[key] for key in ("added", "updated", "removed")}
+
+
 def test_refresh_buckets_updated_added_and_departed(conn, tmp_path):
     """4.1: one fetch, three buckets keyed on spotify_track_id."""
     event = _playlist_event(conn, tmp_path, "keep", "gone")
@@ -540,13 +544,13 @@ def test_refresh_buckets_updated_added_and_departed(conn, tmp_path):
     result = events_service.refresh_from_playlist(conn, event, _fetched(client))
 
     assert client.calls == ["/playlists/PL123"]
-    assert result == {"added": 1, "updated": 1, "removed": 1}
+    assert _counts(result) == {"added": 1, "updated": 1, "removed": 1}
     rows = {t["spotify_track_id"]: t for t in list_event_tracks(conn, event["id"])}
     assert rows["keep"]["title"] == "Renamed"
     assert rows["gone"]["status"] == "removed_upstream"
     assert rows["fresh"]["origin"] == "playlist"
     # an unchanged playlist reports nothing changed (idempotent second run)
-    assert events_service.refresh_from_playlist(conn, event, _fetched(client)) == {
+    assert _counts(events_service.refresh_from_playlist(conn, event, _fetched(client))) == {
         "added": 0,
         "updated": 0,
         "removed": 0,
@@ -624,7 +628,7 @@ def test_refresh_clears_the_signal_when_a_track_comes_back(conn, tmp_path):
     assert events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist()))["removed"] == 1
 
     back = FakePlaylist(_spotify_item("gone", name="Song gone"))
-    assert events_service.refresh_from_playlist(conn, event, _fetched(back)) == {
+    assert _counts(events_service.refresh_from_playlist(conn, event, _fetched(back))) == {
         "added": 0,
         "updated": 1,
         "removed": 0,
@@ -634,7 +638,7 @@ def test_refresh_clears_the_signal_when_a_track_comes_back(conn, tmp_path):
     assert row["content_id"] == "7"
     assert row["origin"] == "playlist"  # still tracked, no 'keep' needed
     # and the return is reported once, not again on the next refresh
-    assert events_service.refresh_from_playlist(conn, event, _fetched(back)) == {
+    assert _counts(events_service.refresh_from_playlist(conn, event, _fetched(back))) == {
         "added": 0,
         "updated": 0,
         "removed": 0,
@@ -676,7 +680,7 @@ def test_refresh_ignores_manual_and_adopted_rows(conn, tmp_path):
     adopted = adopt_staged_files(conn, event)[0]
     assert adopted["origin"] == "adopted"
 
-    assert events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist())) == {
+    assert _counts(events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist()))) == {
         "added": 0,
         "updated": 0,
         "removed": 0,
@@ -1203,13 +1207,15 @@ def test_delete_preview_ownership_and_retained_track_rules(tmp_path):
             ]
         if sql == event_delete._OTHER_TAGS_SQL:
             return tagged.get(params["content_id"], [])
+        if sql == event_delete._IN_PLAYLISTS_SQL:
+            return []
         if sql == event_delete._PLAYLISTS_SQL:
             assert params["legacy"] == "Gala Night - Smart"
             return [("9", "Gala Night"), ("10", "Gala Night - Smart")]
         raise AssertionError(f"unexpected sql: {sql}")
 
     preview = event_delete.build_plan(
-        query, event, storage, tmp_path / "master.db", [["1", "2"]]
+        query, event, storage, tmp_path / "master.db", [["1", "2"]], ({}, {})
     )
 
     assert preview["tag_id"] == "42"
@@ -1253,7 +1259,7 @@ def test_delete_preview_without_tag_is_empty(tmp_path):
         raise AssertionError("content queries must not run without a tag")
 
     preview = event_delete.build_plan(
-        query, event, tmp_path, tmp_path / "master.db", [["1", "2"]]
+        query, event, tmp_path, tmp_path / "master.db", [["1", "2"]], ({}, {})
     )
     assert preview["tag_id"] is None
     assert preview["tracks"] == []

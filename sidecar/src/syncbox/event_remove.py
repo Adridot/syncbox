@@ -3,11 +3,15 @@
 Shape (design.md): ONE ``safety.mutate()`` unit of work in the shape of
 ``events_service.apply_event`` — deliberately NOT ``event_delete``'s
 persisted state machine. The retained case is BLOCKED instead of migrated
-(owner decision), so nothing is copied before the commit, there is no torn
-window, and nothing has to survive a crash: a failure before the commit
-rolls back to the backup with every file still on disk. The plan therefore
-lives only in the request/response round trip and never touches the single
-``events.delete_plan`` slot a deletion preview owns.
+(owner decision), so nothing is copied before the commit: a failure before it
+leaves every file on disk. The plan lives only in the request/response round
+trip and never touches the single ``events.delete_plan`` slot a deletion
+preview owns.
+
+A cut right after the commit is settled by ``link_recovery``, like a send: the
+rows leave the event once Rekordbox is proven to have let them go, and the
+write is never replayed. The files are trashed last, so what a cut leaves is
+named among the unlisted files of the event, where the user finishes it.
 
 What this module must never do: soft-delete the event MyTag or its smart
 playlist, remove the staging directory, or delete the event row. The event
@@ -18,10 +22,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from syncbox import link_recovery
 from syncbox.event_delete import (
     EventMigrationError,
     _assert_state,
     _expected_file_state,
+    _IN_PLAYLISTS_SQL,
+    _file_id,
     _file_state,
     _fingerprint_tuple,
     _inside_staging,
@@ -30,7 +37,9 @@ from syncbox.event_delete import (
     _OTHER_TAGS_SQL,
     _verify_live_plan,
     classify_removal,
+    entries_playing,
     event_staging,
+    outside_uses,
 )
 from syncbox.events_service import (
     APPLIED_EVENT_STATUSES,
@@ -40,11 +49,12 @@ from syncbox.events_service import (
     get_event,
     list_event_tracks,
     recompute_event_status,
+    settled_status,
 )
 from syncbox.platform_os import PermanentDeleteConsentRequired, delete_file
 from syncbox.rb import open_readonly
 from syncbox.rb_write import open_rekordbox, soft_delete_content, untag_content
-from syncbox.safety.mutate import StaleSnapshotError, mutate
+from syncbox.safety.mutate import BackupRotation, StaleSnapshotError, mutate
 from syncbox.safety.paths import canonical_key, classify_ownership, resolve_stored_path
 
 REMOVAL_PLAN_VERSION = 1
@@ -86,25 +96,29 @@ def _batch(tracks: list[dict], track_ids) -> list[dict]:
 
 
 def needs_rekordbox(tracks: list[dict], track_ids) -> bool:
-    """True unless EVERY batch entry is never-applied.
+    """True unless EVERY batch entry is never-applied: the entries must be READ.
 
-    Derived from the application database alone, so the caller can decide
-    whether master.db has to be configured/closed before it is even opened:
-    a batch of never-applied rows has no Rekordbox footprint at all and runs
-    with Rekordbox running (spec: "Batch of never-applied tracks only").
+    Whether they are written to is ``needs_rekordbox`` in the plan. Derived from
+    the application database alone, so the caller can decide whether master.db
+    has to be configured before it is even opened: a batch of never-applied rows
+    has no Rekordbox footprint at all and runs with Rekordbox running (spec:
+    "Batch of never-applied tracks only").
     """
     return any(row["content_id"] for row in _batch(tracks, track_ids))
 
 
 def plan_removal(
-    query, event, tracks, track_ids, storage_root, db_path, db_fingerprint
+    query, event, tracks, track_ids, storage_root, db_path, db_fingerprint, uses
 ) -> dict:
     """Build the deterministic payload the confirmation must echo verbatim.
 
     ``query`` reads master.db (never called when the batch is never-applied
     only); ``tracks`` is the event's complete application-database row set,
-    which is what the two group-bys below need.
+    which is what the two group-bys below need. ``uses`` is outside_uses():
+    what another event, the library or a playlist of the user counts on is
+    protected like what another My Tag keeps.
     """
+    used_entries, used_files = uses
     batch = _batch(tracks, track_ids)
     batch_ids = {int(row["id"]) for row in batch}
     staging = event_staging(event, storage_root)
@@ -164,6 +178,17 @@ def plan_removal(
         for key in keys:
             holders_by_file.setdefault(key, set()).add(row_id)
 
+    batch_files = [
+        path
+        for row in batch
+        for path in (
+            (contents.get(str(row["content_id"])) or [None] * 4)[3],
+            row["staging_file_path"],
+        )
+        if path
+    ]
+    playing = entries_playing(query, batch_files, storage_root) if query else {}
+
     # --- per-entry classification, once per content id ----------------------
     decided: dict[str, dict] = {}
     for content_id in dict.fromkeys(
@@ -181,6 +206,11 @@ def plan_removal(
             "source": source,
             "retaining_ids": [],
             "retaining_names": [],
+            "playlists": [],
+            # the entry goes with its file: whoever counts on one keeps both
+            "used_by": sorted(
+                {*used_entries.get(content_id, ()), *used_files.get(_file_id(source), ())}
+            ),
             # 'tagged' is the invariant that keeps this path narrow: Syncbox
             # only ever touches an entry the EVENT ITSELF tagged. An entry
             # the user already deleted or untagged in Rekordbox gets no
@@ -197,15 +227,25 @@ def plan_removal(
                 )
                 entry["retaining_ids"] = [str(row[0]) for row in other]
                 entry["retaining_names"] = [row[1] for row in other]
+                entry["playlists"] = [
+                    row[0] for row in query(_IN_PLAYLISTS_SQL, {"content_id": content_id})
+                ]
                 entry["tagged"] = True
                 entry["action"] = classify_removal(
                     classify_ownership(folder_path, storage_root)
                     if folder_path
                     else "external",
                     _inside_staging(source, staging),
-                    entry["retaining_ids"],
+                    entry["retaining_ids"] or entry["playlists"] or entry["used_by"],
                 )
         decided[content_id] = entry
+    # their file is played by nobody once they are gone together
+    leaving = {
+        content_id
+        for content_id, entry in decided.items()
+        if entry["action"] == "delete_with_event"
+        and holders_by_content[content_id] <= batch_ids
+    }
 
     # --- per-row plan -------------------------------------------------------
     plan_tracks: list[dict] = []
@@ -218,19 +258,27 @@ def plan_removal(
         if entry is not None and entry["action"] == "migrate_to_collection":
             # Blocked, never migrated here (owner decision): the batch cannot
             # execute at all, so the row is reported ONLY as unresolved.
+            # Clear the other use, or delete the whole event — the only path
+            # that migrates a retained file into the permanent collection.
             if not any(issue["content_id"] == content_id for issue in unresolved):
+                kind, key, names, option = next(
+                    held for held in (
+                        ("retained_by_other_mytag", "retaining_mytags",
+                         entry["retaining_names"], "remove_other_mytag"),
+                        ("in_playlists", "playlists",
+                         entry["playlists"], "remove_from_playlists"),
+                        ("used_elsewhere", "used_by", entry["used_by"], "remove_there"),
+                    ) if held[2]
+                )
                 unresolved.append(
                     {
-                        "id": f"retained_by_other_mytag-{content_id}",
-                        "kind": "retained_by_other_mytag",
+                        "id": f"{kind}-{content_id}",
+                        "kind": kind,
                         "title": entry["title"] or row["title"],
                         "artist": entry["artist"] or row["artist"],
                         "content_id": content_id,
-                        "retaining_mytags": entry["retaining_names"],
-                        # Clear the other tag in Rekordbox, or delete the
-                        # whole event — the only path that migrates a
-                        # retained file into the permanent collection.
-                        "resolution_options": ["remove_other_mytag", "delete_event"],
+                        key: names,
+                        "resolution_options": [option, "delete_event"],
                     }
                 )
             continue
@@ -253,9 +301,17 @@ def plan_removal(
             and file_key is not None
             and _inside_staging(source, staging)
         )
+        # The two group-bys only see this event. The file may also be used in
+        # place by another event or the library, or played by an entry they sent.
+        file_id = _file_id(source)
+        used_by = used_files.get(file_id, []) if wants_file else []
+        played = not set(playing.get(file_id, ())) <= leaving
         # Conservative: master.db was unreadable while live rows still hold
         # entries, so no file can be PROVEN unreferenced. Keep it.
-        deletes = wants_file and file_removable and not unresolved_entries
+        deletes = (
+            wants_file and file_id is not None and file_removable
+            and not used_by and not played and not unresolved_entries
+        )
         if entry is not None:
             # Every Rekordbox-side consequence — the untag included — needs
             # the whole entry group in the batch.
@@ -274,6 +330,8 @@ def plan_removal(
                 # event no longer tags): no untag, no soft-delete, no file
                 # deletion. Only the application-database row leaves.
                 action = "keep_in_place"
+            elif not entry["tagged"] and settled_status(row) != "applied":
+                action = "never_applied"  # an entry was chosen, never sent
         if deletes:
             deletions.setdefault(file_key, Path(source))
         plan_tracks.append(
@@ -292,8 +350,10 @@ def plan_removal(
                 # happened outside the application database.
                 "shared_with_kept_track": bool(
                     (content_id is not None and not entry_removable)
-                    or (wants_file and not deletes)
+                    or (wants_file and file_id is not None and not deletes)
                 ),
+                # who else plays this file, when that is what keeps it
+                "used_by": used_by,
             }
         )
 
@@ -304,9 +364,9 @@ def plan_removal(
         "plan_version": REMOVAL_PLAN_VERSION,
         "event_id": int(event["id"]),
         "event_name": event["name"],
-        # False when every batch entry is never-applied: the confirmation
-        # dialog must not demand a closed Rekordbox for nothing.
-        "needs_rekordbox": wants_rekordbox,
+        # False when nothing is written there: the confirmation dialog must not
+        # demand a closed Rekordbox for nothing.
+        "needs_rekordbox": bool(ordered_entries),
         "fingerprint": db_fingerprint,
         "tag_id": tag_id,
         "tracks": plan_tracks,
@@ -341,17 +401,18 @@ def plan_removal(
     }
 
 
-def read_removal_plan(db_path, event, tracks, track_ids, storage_root) -> dict:
+def read_removal_plan(db_path, event, tracks, track_ids, storage_root, uses) -> dict:
     """plan_removal over a stable master.db snapshot (or none at all)."""
-    live_entries = any(
-        row["content_id"] for row in tracks if row["status"] != REMOVED_STATUS
+    needs_reading = any(
+        row["content_id"] or row["staging_file_path"]
+        for row in _batch(tracks, track_ids)
     )
     readable = bool(db_path) and Path(db_path).is_file()
-    if not needs_rekordbox(tracks, track_ids) and not (readable and live_entries):
-        # Nothing the batch writes to AND no live entry whose FolderPath the
+    if not needs_rekordbox(tracks, track_ids) and not (readable and needs_reading):
+        # Nothing the batch writes to AND no file whose other players the
         # shared-file guard would need: nothing to read, nothing to keep fresh.
         return plan_removal(
-            None, event, tracks, track_ids, storage_root, db_path, None
+            None, event, tracks, track_ids, storage_root, db_path, None, uses
         )
     db_path = Path(db_path)
     before = _serial_fingerprint(db_path)
@@ -362,7 +423,7 @@ def read_removal_plan(db_path, event, tracks, track_ids, storage_root) -> dict:
             return ro.execute(sql, params).fetchall()
 
         plan = plan_removal(
-            query, event, tracks, track_ids, storage_root, db_path, before
+            query, event, tracks, track_ids, storage_root, db_path, before, uses
         )
     finally:
         ro.close()
@@ -451,8 +512,10 @@ def remove_tracks(
         raise KeyError("event no longer exists")
     tracks = list_event_tracks(conn, event["id"])
 
+    uses = outside_uses(conn, event["id"])
+
     if dry_run:
-        return read_removal_plan(db_path, event, tracks, track_ids, storage_root)
+        return read_removal_plan(db_path, event, tracks, track_ids, storage_root, uses)
 
     if not isinstance(plan, dict):
         raise EventRemovalError("track removal requires the exact preview plan")
@@ -462,7 +525,7 @@ def remove_tracks(
         raise EventRemovalError("track removal plan targets a different event")
     if plan.get("unresolved"):
         raise EventRemovalError("track removal has unresolved cases")
-    fresh = read_removal_plan(db_path, event, tracks, track_ids, storage_root)
+    fresh = read_removal_plan(db_path, event, tracks, track_ids, storage_root, uses)
     if fresh != plan:
         raise StaleSnapshotError(
             "the track removal preview is stale; reopen it before removing"
@@ -471,78 +534,79 @@ def remove_tracks(
     staging = event_staging(event, storage_root)
     _verify_precommit(plan, staging)
     entries = plan["entries"]
-    if entries:
-        xml_path, xml_bytes = _xml_snapshot(db_path, event["staging_dir"])
-        with mutate(
-            db_path,
-            backups_root,
-            retention=retention,
-            expected_fingerprint=_fingerprint_tuple(plan["fingerprint"]),
-            open_db=open_rekordbox,
-            invalidate_cache=cache.invalidate,
-            app_db_path=app_db_path,
-            backup_reason="event_track_remove",
-        ) as db:
-            # The SAME live re-verification the deletion path runs, over the
-            # removal's entries: content still active, path unchanged, event
-            # tag link still there, retaining tags unmoved.
-            _verify_live_plan(
-                db,
-                {
-                    "tag_id": plan["tag_id"],
-                    "tracks": entries,
-                    "validation": {
-                        "active_mytags": plan["validation"]["active_mytags"]
-                    },
-                },
-                storage_root,
-            )
-            for entry in entries:
-                untag_content(db, entry["content_id"], plan["tag_id"])
-                if entry["soft_delete"]:
-                    soft_delete_content(db, entry["content_id"])
-        if xml_bytes is not None:
-            xml_path.write_bytes(xml_bytes)  # byte-identical restore (SPEC-01 1.6)
-
-    removed_files, kept_files = _cleanup_files(
-        plan,
-        staging,
-        consent=consent_to_permanent_delete,
-        allow_consent_error=not entries,
-    )
-
-    now = _now()
     removed_tracks = [track["track_id"] for track in plan["tracks"]]
-    conn.execute("BEGIN")
-    try:
-        for track_id in removed_tracks:
-            # staging_file_path is RETAINED (design.md): a file that was not
-            # deleted stays referenced and is never adopted back.
-            conn.execute(
-                "UPDATE event_tracks SET status = ?, content_id = NULL,"
-                " prior_status = NULL, updated_at = ? WHERE id = ?",
-                (REMOVED_STATUS, now, track_id),
-            )
-        event_status = event["status"]
-        if event_status in APPLIED_EVENT_STATUSES:
-            # Only for an applied event: recompute_event_status returns
-            # 'applied' as soon as nothing pending remains, which would be a
-            # lie on an event that was never applied at all.
-            event_status = recompute_event_status(
-                row["status"]
-                for row in conn.execute(
-                    "SELECT status FROM event_tracks WHERE event_id = ?",
-                    (event["id"],),
+    event_status = event["status"]
+    if event_status in APPLIED_EVENT_STATUSES:
+        # Only for an applied event: recompute_event_status returns 'applied' as
+        # soon as nothing pending remains, which would be a lie on an event that
+        # was never applied at all.
+        event_status = recompute_event_status(
+            row["status"] for row in tracks if row["id"] not in removed_tracks
+        )
+    rotation = BackupRotation()
+    with link_recovery.LinkWrite(
+        conn,
+        storage_root,
+        kind="removal",
+        event=event["id"],
+        status=event_status,
+        now=_now(),
+        tag=plan["tag_id"],
+        links=[[track["track_id"], track["content_id"]] for track in plan["tracks"]],
+        entries=[[entry["content_id"], entry["soft_delete"]] for entry in entries],
+    ) as change:
+        if entries:
+            xml_path, xml_bytes = _xml_snapshot(db_path, event["staging_dir"])
+            with mutate(
+                db_path,
+                backups_root,
+                retention=retention,
+                expected_fingerprint=_fingerprint_tuple(plan["fingerprint"]),
+                open_db=open_rekordbox,
+                invalidate_cache=cache.invalidate,
+                app_db_path=app_db_path,
+                rotation=rotation,
+                link_write=change,
+                backup_files=[xml_path] if xml_bytes is not None else (),
+                backup_reason="event_track_remove",
+            ) as db:
+                # The SAME live re-verification the deletion path runs, over the
+                # removal's entries: content still active, path unchanged, event
+                # tag link still there, retaining tags unmoved.
+                _verify_live_plan(
+                    db,
+                    {
+                        "tag_id": plan["tag_id"],
+                        "tracks": entries,
+                        "validation": {
+                            "active_mytags": plan["validation"]["active_mytags"]
+                        },
+                    },
+                    storage_root,
                 )
+                for entry in entries:
+                    untag_content(db, entry["content_id"], plan["tag_id"])
+                    if entry["soft_delete"]:
+                        soft_delete_content(db, entry["content_id"])
+            if xml_bytes is not None and xml_path.read_bytes() != xml_bytes:
+                xml_path.write_bytes(xml_bytes)  # byte-identical restore (SPEC-01 1.6)
+        else:
+            # Nothing to write there: the files go first, so that a permanent
+            # deletion can still be refused with the tracks in place.
+            removed_files, kept_files = _cleanup_files(
+                plan,
+                staging,
+                consent=consent_to_permanent_delete,
+                allow_consent_error=True,
             )
-            conn.execute(
-                "UPDATE events SET status = ? WHERE id = ?",
-                (event_status, event["id"]),
-            )
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
+    if entries:
+        removed_files, kept_files = _cleanup_files(
+            plan,
+            staging,
+            consent=consent_to_permanent_delete,
+            allow_consent_error=False,
+        )
+    rotation.finish()
     return {
         **plan,
         "dry_run": False,

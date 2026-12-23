@@ -18,6 +18,12 @@ looks for it, and never opens its data.
 Links, downloads and the Deezer search are played by this file, without any
 network: paste the addresses of LINKS. A download takes a few seconds and writes a silent file;
 Ondes fails the first time. --no-downloads leaves the add-on out.
+
+Studio 17 follows a made-up Spotify playlist: read again, it lost two tracks,
+renamed one and gained two; the next time, one of the lost is back. Its tracks
+are in the collection, one owned before, one tagged "Favoris" as well, one that
+Club Atlas is about to send. What is deleted goes to the trash folder next to
+the databases, never to the one of the Mac.
 """
 
 import asyncio
@@ -43,7 +49,9 @@ from pyrekordbox.db6.registry import RekordboxAgentRegistry  # noqa: E402
 from sqlalchemy import event  # noqa: E402
 from test_synthetic_collection import _CollectionSession, _create_schema, _engine  # noqa: E402
 
-from syncbox import acquisition, api, appdb, rb_write, server  # noqa: E402
+from syncbox import (  # noqa: E402
+    acquisition, api, appdb, event_delete, event_remove, events_service, rb_write, server,
+)
 from syncbox.music_links import LinkError, parse_link  # noqa: E402
 
 NIGHTS = json.loads((Path(__file__).parent / "nights.json").read_text(encoding="utf-8"))
@@ -198,6 +206,78 @@ def seed(conn, storage: Path) -> None:
         )
 
 
+STUDIO, ATLAS = "Studio 17", "Club Atlas"
+
+
+class Spotify:
+    """The playlist of Studio 17, that changes between two readings."""
+
+    def __init__(self):
+        self.readings = 0
+        self.tracks = next(e for e in NIGHTS["events"] if e["name"] == STUDIO)["tracks"]
+
+    def get(self, path):
+        self.readings += 1
+        lost = {"studio-5", "studio-7"} if self.readings == 1 else {"studio-7"}
+        rows = [(f"studio-{n}", *track[:3]) for n, track in enumerate(self.tracks)]
+        rows += [("studio-new-1", "Riviera", "Lumen", 479000), ("studio-new-2", "Contre-jour", "Lumen", 254000)]
+        return {"items": {"next": None, "items": [
+            {"item": {
+                "id": item, "type": "track", "artists": [{"name": artist}], "duration_ms": duration,
+                "name": f"{title} (2026 Remaster)" if item == "studio-6" else title, "external_ids": {},
+            }}
+            for item, title, artist, duration in rows if item not in lost
+        ]}}
+
+
+def play_studio(deps, collection: Path) -> None:
+    """Studio 17 as it is after a real send: entries, files, tag and playlist."""
+    night = dict(deps.conn.execute("SELECT * FROM events WHERE name = ?", (STUDIO,)).fetchone())
+    if not night["spotify_playlist_id"].startswith("manual:"):
+        return
+    deps.conn.execute(
+        "UPDATE events SET spotify_playlist_id = ? WHERE id = ?", ("studio17" + "0" * 14, night["id"]))
+    with _CollectionSession(_engine(collection), info={"ids": Ids()}) as db:
+        tag = rb_write.find_or_create_mytag(db, STUDIO, events_service.SITUATION_CATEGORY)
+        other = rb_write.find_or_create_mytag(db, "Favoris", "Genre")
+        folder = rb_write.ensure_playlist_folder(db, events_service.EVENT_FOLDER_NAME)
+        rb_write.create_or_repair_smart_playlist(db, STUDIO, folder.ID, tag.ID)
+        for n, track in enumerate(events_service.list_event_tracks(deps.conn, night["id"])):
+            item = f"studio-{n}"
+            audio = None
+            if track["status"] == "applied":
+                name = f"{track['artist']} - {track['title']}.wav"
+                audio = (Path(deps.storage_root) / "collection" if n == 1
+                         else Path(night["staging_dir"]) / "audio") / name
+                silent_file(audio)
+                db.add(tables.DjmdContent.create(
+                    ID=item, UUID=item, Title=track["title"],
+                    ArtistID=rb_write.find_or_create_artist(db, track["artist"]).ID,
+                    Length=track["duration_ms"] // 1000, FolderPath=str(audio), **rb_write.NEW_ROW_STATUS,
+                ))
+                rb_write.tag_content(db, item, tag.ID)
+                if n == 2:
+                    rb_write.tag_content(db, item, other.ID)
+            deps.conn.execute(
+                "UPDATE event_tracks SET spotify_track_id = ?, origin = 'playlist', content_id = ?,"
+                " staging_file_path = ? WHERE id = ?",
+                (item, audio and item, str(audio) if audio and n != 1 else None, track["id"]))
+            if n == 4:
+                deps.conn.execute(
+                    "INSERT INTO event_tracks (event_id, title, artist, duration_ms, status, origin,"
+                    " content_id, chosen_content_id, confidence)"
+                    " SELECT id, ?, ?, ?, 'matched', 'manual', ?, ?, 100 FROM events WHERE name = ?",
+                    (track["title"], track["artist"], track["duration_ms"], item, item, ATLAS))
+        db.commit()
+
+
+def to_demo_trash(path, *, consent_to_permanent_delete=False):
+    trash = HOME / "trash"
+    trash.mkdir(exist_ok=True)
+    os.replace(path, trash / Path(path).name)
+    return "trashed"
+
+
 def deps_in(home: Path, *, downloads: bool = False, writable: bool = False) -> api.Deps:
     storage = home / "music"
     storage.mkdir(parents=True, exist_ok=True)
@@ -232,6 +312,10 @@ if __name__ == "__main__":
                 "installed": True, "capabilities": ["exact_deezer_item"],
             }
         deps = deps_in(HOME, downloads=downloads, writable=True)
+        play_studio(deps, HOME / "collection.db")
+        deps.spotify_client = Spotify()
+        for module in (event_delete, event_remove, events_service):
+            module.delete_file = to_demo_trash
         use_collection(HOME / "collection.db", stop=next(
             (side for side in ("before", "after") if f"--stop-{side}-commit" in sys.argv), None))
         api.recover_links(deps)  # as __main__._serve does, before the workers

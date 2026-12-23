@@ -20,7 +20,9 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from syncbox import event_delete, link_recovery, relink, source_identity
+from syncbox.event_delete import _file_id, _same_name
 from syncbox.matching import _isrc, find_recording, local_candidate, match
+from syncbox.platform_os import delete_file
 from syncbox.provider_http import artwork_url
 from syncbox.rb_write import (
     audio_metadata,
@@ -267,7 +269,10 @@ _UNSIGNALLABLE = frozenset({"ignored", "removed_upstream", "removed"})
 
 def refresh_from_playlist(conn, event, fetched: list[dict]) -> dict:
     """Reconcile the event with ``fetched`` (library_service.fetch_playlist)
-    IN PLACE; returns {added, updated, removed}.
+    IN PLACE; returns {added, updated, removed}, plus the row behind each count
+    in ``changes`` (kind: added, updated, returned or removed; ``was``: what the
+    row was called before) and, in ``set_aside``, how many playlist tracks stay
+    out because the user refused them or took them out.
 
     NOT the 5.6 library diff: sync_one_source replaces a source's rows
     wholesale because a library row carries no irreplaceable local state,
@@ -297,6 +302,11 @@ def refresh_from_playlist(conn, event, fetched: list[dict]) -> dict:
     carried = {t["spotify_track_id"] for t in tracks if t["spotify_track_id"]}
     now = _now()
     updated = removed = 0
+    changes = []
+
+    def note(track, kind, was=None):
+        changes.append({"track_id": track["id"], "kind": kind, "was": was})
+
     for track in tracks:
         if track["origin"] != "playlist":
             continue
@@ -312,6 +322,7 @@ def refresh_from_playlist(conn, event, fetched: list[dict]) -> dict:
                 (track["status"], now, track["id"]),
             )
             removed += 1
+            note(track, "removed")
             continue
         if track["status"] == "removed_upstream":
             # It CAME BACK. Clearing the signal here is the one case where the
@@ -337,6 +348,8 @@ def refresh_from_playlist(conn, event, fetched: list[dict]) -> dict:
         changed = {c: meta.get(c) for c in _REFRESHED_COLUMNS if meta.get(c) != track[c]}
         if not changed:
             updated += came_back  # a return alone is still a change to report
+            if came_back:
+                note(track, "returned")
             continue  # an unchanged playlist must report 'nothing changed'
         # Metadata ONLY - never status, content_id nor staging_file_path.
         conn.execute(
@@ -346,6 +359,12 @@ def refresh_from_playlist(conn, event, fetched: list[dict]) -> dict:
             (*changed.values(), now, track["id"]),
         )
         updated += 1
+        renamed = {"title", "artist"} & changed.keys()
+        note(
+            track,
+            "returned" if came_back else "updated",
+            {key: track[key] for key in ("title", "artist")} if renamed else None,
+        )
 
     added = 0
     for track_id, meta in playlist.items():
@@ -354,7 +373,7 @@ def refresh_from_playlist(conn, event, fetched: list[dict]) -> dict:
         # add_track's own rule sets added_after_apply on an applied event, so
         # the import lands in the existing 11.2 delta / re-apply flow with no
         # new way for a track to reach Rekordbox.
-        add_track(
+        row = add_track(
             conn,
             event,
             spotify_track_id=track_id,
@@ -362,7 +381,21 @@ def refresh_from_playlist(conn, event, fetched: list[dict]) -> dict:
             origin="playlist",
         )
         added += 1
-    return {"added": added, "updated": updated, "removed": removed}
+        note(row, "added")
+    return {
+        "added": added,
+        "updated": updated,
+        "removed": removed,
+        "changes": changes,
+        "set_aside": len(
+            {
+                track["spotify_track_id"]
+                for track in tracks
+                if track["status"] in ("ignored", "removed")
+                and track["spotify_track_id"] in playlist
+            }
+        ),
+    }
 
 
 # --- matching (5.7 event flavor) ---------------------------------------------------
@@ -635,20 +668,6 @@ def adopt_staged_files(conn, event) -> list[dict]:
     return adopted
 
 
-def _same_name(path) -> str:
-    """Macs write accents in two ways, and mostly ignore the case."""
-    return unicodedata.normalize("NFC", Path(path).name).casefold()
-
-
-def _file_id(path):
-    """What tells one file from another, whatever the path to it, or None."""
-    try:
-        found = os.stat(path)
-    except OSError:
-        return None
-    return found.st_dev, found.st_ino
-
-
 def unlisted_files(conn, event, storage_root, collection) -> list[str]:
     """Audio files of the event folder that nothing uses: the download of a
     track taken out, or replaced by another version. They stay until the user
@@ -660,6 +679,10 @@ def unlisted_files(conn, event, storage_root, collection) -> list[str]:
     staging = Path(event["staging_dir"]) if event["staging_dir"] else None
     if collection is None or staging is None or not staging.is_dir():
         return []
+    try:
+        event_delete.event_staging(event, storage_root)
+    except event_delete.EventMigrationError:
+        return []  # a link, or a folder that is not ours: nothing to clean there
     files = {str(path): _file_id(path) for path in relink.iter_audio_files([staging])}
     if not files:
         return []
@@ -677,13 +700,8 @@ def unlisted_files(conn, event, storage_root, collection) -> list[str]:
                 used.add(entry_file)
                 playable.add(content_id)
     # an exact recording is shared in place between events and the library
-    others = conn.execute(
-        "SELECT staging_file_path, selected_local_path FROM event_tracks "
-        "WHERE event_id != ? AND status != 'removed' "
-        "UNION ALL SELECT staging_file_path, selected_local_path FROM library_tracks",
-        (event["id"],),
-    )
-    own = [path for row in others for path in row if path and _same_name(path) in names]
+    used.update(event_delete.outside_uses(conn, event["id"], names)[1])
+    own = []
     for track in tracks:
         status = settled_status(track)
         # once linked, the track plays the file of its entry, applied or not,
@@ -697,6 +715,25 @@ def unlisted_files(conn, event, storage_root, collection) -> list[str]:
     used.update(_file_id(path) for path in own)
     # None: a file that went away meanwhile, or that cannot be told apart
     return sorted(path for path, file in files.items() if file and file not in used)
+
+
+def file_mark(path) -> str:
+    """Tells a file from another put at the same place since it was shown."""
+    info = os.lstat(path)
+    return f"{info.st_ino}-{info.st_size}-{info.st_mtime_ns}"
+
+
+def trash_unlisted(conn, event, storage_root, collection, files, *, consent=False) -> dict:
+    """Finish a cleanup: the named files, a mark by path, go to the Trash if,
+    checked again now, they are the same and still nothing uses them. One that
+    went away meanwhile is not an error, which is also what lets the user agree
+    to a permanent deletion half way through."""
+    free = set(unlisted_files(conn, event, storage_root, collection))
+    left = [path for path in files if os.path.lexists(path)]
+    if any(path not in free or file_mark(path) != files[path] for path in left):
+        raise StaleSnapshotError("the files of the event folder changed; review them again")
+    how = {delete_file(path, consent_to_permanent_delete=consent) for path in left}
+    return {"removed_files": left, "permanently": "deleted_permanently" in how}
 
 
 # --- apply (5.7 + 11.2 delta reapply) ----------------------------------------------

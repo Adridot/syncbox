@@ -100,6 +100,15 @@ A refresh SHALL report every playlist-sourced track of the event that is no long
 - **WHEN** a refresh runs over a track that is already reported as departed, or that the user rejected
 - **THEN** it is not signalled a second time and the record of its previous status is left intact
 
+### Requirement: Each change is named, and a refusal holds
+
+A refresh SHALL return every change with its track and kind: added, updated with the previous name, returned or removed. A playlist track that the user refused or removed SHALL stay out of the event when the playlist is read again, and the result SHALL count it.
+
+#### Scenario: A refused track is still in the playlist
+
+- **WHEN** the user takes a playlist track out of the event and the event is refreshed
+- **THEN** the track is not imported again and the result says that it stays out
+
 ### Requirement: A departure signal can be dismissed
 
 The user SHALL be able to keep a track that has left the playlist. Keeping it SHALL restore the status the track held before the signal and SHALL prevent the track from being signalled again by a later refresh, while leaving it otherwise unchanged.

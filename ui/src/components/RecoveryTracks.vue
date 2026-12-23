@@ -14,7 +14,7 @@ interface Found {
   file_missing: boolean
 }
 export interface RecoveryReview {
-  kind: 'event' | 'library' | 'duplicate'
+  kind: 'event' | 'library' | 'duplicate' | 'removal'
   /** duplicate: the copy that was to replace the others */
   keeper: Found | null
   rows: Array<{
@@ -38,7 +38,8 @@ const props = defineProps<{
 const emit = defineEmits<{ answer: [id: string, right: boolean] }>()
 const { t } = useI18n()
 
-const kind = props.review.kind === 'duplicate' ? 'copy' : 'track'
+const { kind: asked } = props.review
+const kind = asked === 'duplicate' ? 'copy' : asked === 'removal' ? 'removal' : 'track'
 const describe = (one: Found) =>
   [trackName(one) || t('track.untitled'), one.file, formatDuration(one.duration_ms)].filter(Boolean).join(' · ')
 </script>
@@ -54,7 +55,7 @@ const describe = (one: Found) =>
           <span v-if="row.duration_ms" class="dim">{{ formatDuration(row.duration_ms) }}</span>
         </legend>
         <p :class="row.state === 'applied' ? 'dim' : 'cue'">{{ t(`recovery.manual.state.${kind}.${row.state}`) }}</p>
-        <p v-if="kind === 'track' && row.found" class="dim">
+        <p v-if="kind !== 'copy' && row.found" class="dim">
           {{ t('recovery.manual.found', { name: describe(row.found) }) }}
         </p>
         <p v-if="row.found?.file_missing && kind === 'track'" class="cue">{{ t('recovery.manual.fileMissing') }}</p>

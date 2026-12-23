@@ -91,6 +91,11 @@ function onDeleted(n: number) {
   notice.value = { tone: 'success', text: t('deleteEvents.done', n) }
   void load()
 }
+/** An interrupted deletion can turn back into a plain event: read them again. */
+function closeDeletion() {
+  deleting.value = null
+  void load()
+}
 /** Once, after the event on screen: the others are searched in the collection
     too, one by one, so that the list tells what is really left. Whatever
     prevents it only puts it off. */
@@ -99,7 +104,8 @@ async function checkOthers() {
   if (othersChecked) return
   othersChecked = true
   let found = false
-  for (const { id, counts: by } of events.value ?? []) {
+  for (const { id, counts: by, delete_phase } of events.value ?? []) {
+    if (delete_phase) continue
     if (status.rbOpen || status.recoveryPending || status.unavailablePaths.length) {
       othersChecked = false
       break
@@ -202,7 +208,7 @@ const pickedEvents = computed(
     <DeleteEventsModal
       v-if="deleting"
       :events="deleting"
-      @close="deleting = null"
+      @close="closeDeletion"
       @deleted="onDeleted"
     />
   </div>

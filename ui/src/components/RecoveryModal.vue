@@ -134,7 +134,10 @@ async function verify() {
           <router-link class="link" to="/settings/backups" @click="close">{{ t('recovery.backups') }}</router-link>
         </p>
       </template>
-      <p v-else>{{ t(`recovery.${recovery.state}`, { kept: recovery.kept, left: recovery.left }) }}</p>
+      <template v-else>
+        <p>{{ t(`recovery.${recovery.state}`, { kept: recovery.kept, left: recovery.left }) }}</p>
+        <p v-if="recovery.kind === 'removal' && (recovery.state === 'repaired' || recovery.kept)">{{ t('recovery.filesLeft') }}</p>
+      </template>
     </div>
     <p v-if="status.recoveryPending" class="dim">{{ t(review ? 'recovery.manual.scope' : 'recovery.readsOnly') }}</p>
     <p v-if="error && !review" class="field-error" role="alert">{{ error }}</p>

@@ -15,6 +15,7 @@ const picked = defineModel<number[] | null>('picked', { default: null })
 const { t } = useI18n()
 
 function state(event: EventSummary): string {
+  if (event.delete_phase) return t('events.unfinished')
   const counts = countGroups(event.counts)
   const waiting = counts.find + counts.choose + counts.unchecked + counts.ready
   if (waiting) return t('events.pending', waiting)
@@ -50,7 +51,7 @@ function state(event: EventSummary): string {
               <Icon name="pin" /><span class="sr-only">{{ t('events.pinned') }}</span>
             </template>
           </span>
-          <span class="state cut">{{ state(event) }}</span>
+          <span class="state">{{ state(event) }}</span>
         </span>
       </component>
     </li>

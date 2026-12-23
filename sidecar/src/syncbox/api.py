@@ -664,6 +664,9 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
                     )
 
         def work():
+            event_id = request.path_params.get("event_id")
+            # one rule for every action on an event, whatever is added later
+            whole = event_id is not None and request.method != "GET" and handler is not events_delete
             preview = handler in (events_delete, events_tracks_remove) and body.get("dry_run", True)
             writes = (
                 request.method not in ("GET", "HEAD")
@@ -675,12 +678,17 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
                 if writes:
                     with deps.lock:
                         _require_recovered_links(deps)
+                        if whole:
+                            _require_whole_event(deps, event_id)
                 return handler(deps, request, body)
-            sends = handler in (duplicates_resolve, library_apply, events_apply, events_reapply)
+            sends = not preview and handler in (
+                duplicates_resolve, library_apply, events_apply, events_reapply, events_tracks_remove)
             with deps.lock:
                 told = deps.recovery_result
                 if writes:
                     _require_recovered_links(deps)
+                if whole:
+                    _require_whole_event(deps, event_id)
                 try:
                     result = handler(deps, request, body)
                 except Exception as exc:
@@ -1372,7 +1380,12 @@ def events_list(deps, request, body):
         statuses.setdefault(row["event_id"], {})[row["status"]] = row["n"]
     return {
         "events": [
-            {**event, "counts": statuses.get(event["id"], {})}
+            {
+                # the plan of an interrupted deletion can be large: it is asked
+                # for when the user goes back to it
+                **{k: v for k, v in event.items() if k not in ("delete_plan", "delete_backup")},
+                "counts": statuses.get(event["id"], {}),
+            }
             for event in events_service.list_events(deps.conn)
         ]
     }
@@ -1537,6 +1550,22 @@ def events_link_import_dismiss(deps, request, body):
     return link_imports.dismiss(deps.conn, request.path_params["event_id"], request.path_params["import_id"])
 
 
+def _require_whole_event(deps: Deps, event_id) -> None:
+    """An event whose deletion was cut short can only be deleted: Rekordbox may
+    have let go of its tracks already."""
+    if _get_event(deps, event_id)["delete_phase"]:
+        raise ConflictError("event_deletion_unfinished")
+
+
+def _require_whole_event_of(deps: Deps, scope, row_id) -> None:
+    """The same, for the screens that name a track and not its event."""
+    row = scope == "event" and deps.conn.execute(
+        "SELECT event_id FROM event_tracks WHERE id = ?", (row_id,)
+    ).fetchone()
+    if row:
+        _require_whole_event(deps, row["event_id"])
+
+
 def _get_event_track(deps: Deps, event: dict, track_id: int) -> dict:
     row = next(
         (
@@ -1565,8 +1594,9 @@ def events_track_remove(deps, request, body):
             "an applied track is in Rekordbox; the event delete/reapply "
             "flows own that transition"
         )
-    if row["staging_file_path"]:
-        # The row holds a file of the event's folder (dropped there, or
+    if row["staging_file_path"] or row["origin"] == "playlist":
+        # The next reading of the playlist would add it right back: a refusal
+        # has to outlive it. The same goes for a file: the row holds a file of the event's folder (dropped there, or
         # downloaded): deleting it would leave that file unreferenced and the
         # next claim would adopt it right back. 'ignored' is inert (never
         # matched, claimed, applied nor counted) and the RETAINED staged path
@@ -1727,7 +1757,7 @@ def events_track_keep(deps, request, body):
 
 def events_refresh(deps, request, body):
     """Re-read the event's Spotify playlist and reconcile it (5.7 +
-    event-playlist-refresh): {added, updated, removed}.
+    event-playlist-refresh): {added, updated, removed, changes, set_aside}.
 
     NO _require_rekordbox and no mutate(): the whole thing reads Spotify and
     writes the app DB, so it stays available with Rekordbox open. Imported
@@ -1809,31 +1839,51 @@ def events_claim(deps, request, body):
     return {"claimed": _event_tracks(deps, claimed)}
 
 
+def _collection_or_none(deps: Deps):
+    try:
+        return deps.cache().get(deps.storage_root)
+    except Exception as exc:  # noqa: BLE001 - the answer is then the cautious one
+        log.warning("Collection unavailable for the event folder (%s)", type(exc).__name__)
+        return None
+
+
 def events_unlisted(deps, request, body):
     """The files of the event folder no track uses. A read, apart from claim:
     it is asked after each action, and must neither match nor adopt."""
     event = _get_event(deps, request.path_params["event_id"])
+    paths = events_service.unlisted_files(
+        deps.conn, event, deps.storage_root, _collection_or_none(deps)
+    )
+    return {"unlisted": [{"path": path, "mark": events_service.file_mark(path)} for path in paths]}
+
+
+def events_unlisted_trash(deps, request, body):
+    """Send the files shown to the user to the Trash. Rekordbox is only read."""
+    event = _get_event(deps, request.path_params["event_id"])
     try:
-        collection = deps.cache().get(deps.storage_root)
-    except Exception as exc:  # noqa: BLE001 - the answer is then the cautious one
-        log.warning("Collection unavailable for the event folder (%s)", type(exc).__name__)
-        collection = None
-    return {
-        "unlisted": events_service.unlisted_files(
-            deps.conn, event, deps.storage_root, collection
-        )
-    }
+        files = {str(one["path"]): one["mark"] for one in _require_list(body, "files")}
+    except (KeyError, TypeError) as exc:
+        raise ValueError("files must be the ones shown, each with its mark") from exc
+    _require_mounted_storage(deps)
+    return events_service.trash_unlisted(
+        deps.conn, event, deps.storage_root, _collection_or_none(deps), files,
+        consent=bool(body.get("consent_to_permanent_delete")),
+    )
+
+
+def _require_mounted_storage(deps: Deps) -> None:
+    """An unplugged drive says nothing about the tracks: stop before any of
+    them is taken for missing, or their files for gone."""
+    _require_storage(deps)
+    if _path_setting_error("storage_root", deps.storage_root):
+        raise ConflictError("storage_unavailable")
 
 
 def _require_paths(deps: Deps) -> None:
-    """An unplugged drive says nothing about the tracks: stop before any of
-    them is taken for missing."""
     _require_rekordbox(deps)
-    for key, code in (
-        ("storage_root", "storage_unavailable"), ("rekordbox_db_path", "database_unavailable")
-    ):
-        if _path_setting_error(key, deps.settings.get(key)):
-            raise ConflictError(code)
+    _require_mounted_storage(deps)
+    if _path_setting_error("rekordbox_db_path", deps.db_path):
+        raise ConflictError("database_unavailable")
 
 
 def _require_collection(deps: Deps) -> None:
@@ -1900,10 +1950,10 @@ def events_tracks_remove(deps, request, body):
     """
     event = _get_event(deps, request.path_params["event_id"])
     track_ids = _require_list(body, "track_ids")
-    _require_storage(deps)
+    _require_mounted_storage(deps)
     tracks = events_service.list_event_tracks(deps.conn, event["id"])
     if event_remove.needs_rekordbox(tracks, track_ids):
-        _require_rekordbox(deps)
+        _require_paths(deps)
     return event_remove.remove_tracks(
         deps.conn,
         deps.db_path,
@@ -1923,7 +1973,7 @@ def events_tracks_remove(deps, request, body):
 def events_delete(deps, request, body):
     """Preview by default; execution must echo the complete displayed plan."""
     event = _get_event(deps, request.path_params["event_id"])
-    _require_rekordbox(deps)
+    _require_paths(deps)
     return events_service.delete_event(
         deps.conn,
         deps.db_path,
@@ -1960,27 +2010,22 @@ def missing_list(deps, request, body):
 
 def missing_status(deps, request, body):
     scope, row_id = request.path_params["scope"], request.path_params["row_id"]
+    _require_whole_event_of(deps, scope, row_id)
     status = _require(body, "status")
     if status != "relinked":
         return missing_service.set_missing_status(deps.conn, scope, row_id, status)
     path = _body_path(body, must_exist=True).resolve()
     if path.suffix.lower() not in FILE_TYPE_BY_EXT or not audio_metadata(path):
         raise ValueError("invalid_local_audio_file")
-    if scope == "event":
-        row = deps.conn.execute(
-            "SELECT event_id FROM event_tracks WHERE id = ?", (row_id,)
-        ).fetchone()
-        if row is not None and _get_event(deps, row["event_id"]).get("delete_phase"):
-            raise ConflictError("event_track_not_available_for_selection")
     return missing_service.set_missing_status(
         deps.conn, scope, row_id, status, path=path, sha256=_file_sha256(path)
     )
 
 
 def missing_restore(deps, request, body):
-    return missing_service.restore_missing(
-        deps.conn, request.path_params["scope"], request.path_params["row_id"]
-    )
+    scope, row_id = request.path_params["scope"], request.path_params["row_id"]
+    _require_whole_event_of(deps, scope, row_id)
+    return missing_service.restore_missing(deps.conn, scope, row_id)
 
 
 def missing_remove(deps, request, body):
@@ -3675,6 +3720,7 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/events/{event_id:int}/match", events_match, ["POST"]),
         r("/api/events/{event_id:int}/claim", events_claim, ["POST"]),
         r("/api/events/{event_id:int}/unlisted", events_unlisted, ["GET"]),
+        r("/api/events/{event_id:int}/unlisted/trash", events_unlisted_trash, ["POST"]),
         r("/api/events/{event_id:int}/apply", events_apply, ["POST"]),
         r("/api/events/{event_id:int}/reapply", events_reapply, ["POST"]),
         r(

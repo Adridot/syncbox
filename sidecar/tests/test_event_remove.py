@@ -34,6 +34,9 @@ def conn(tmp_path):
     connection.close()
 
 
+NOBODY = ({}, {})  # no other event, nor the library, counts on anything
+
+
 def rb_query(contents=(), tag=None, links=()):
     """A `query` callable over the REAL SQL of the removal planner.
 
@@ -49,6 +52,9 @@ def rb_query(contents=(), tag=None, links=()):
         "CREATE TABLE djmdMyTag (ID TEXT, Name TEXT, ParentID TEXT,"
         " rb_local_deleted INTEGER);"
         "CREATE TABLE djmdSongMyTag (ContentID TEXT, MyTagID TEXT,"
+        " rb_local_deleted INTEGER);"
+        "CREATE TABLE djmdPlaylist (ID TEXT, Name TEXT, rb_local_deleted INTEGER);"
+        "CREATE TABLE djmdSongPlaylist (ContentID TEXT, PlaylistID TEXT,"
         " rb_local_deleted INTEGER);"
     )
     for content_id, title, artist, folder_path in contents:
@@ -148,7 +154,7 @@ def test_plan_covers_untag_only_and_delete_with_event(conn, tmp_path):
     )
 
     plan = event_remove.plan_removal(
-        query, event, tracks, ids, storage, tmp_path / "master.db", [["1", "2"]]
+        query, event, tracks, ids, storage, tmp_path / "master.db", [["1", "2"]], NOBODY
     )
 
     assert plan["plan_version"] == 1 and plan["needs_rekordbox"] is True
@@ -193,7 +199,7 @@ def test_shared_isrc_group_degrades_to_no_action_when_partially_covered(
     )
 
     partial = event_remove.plan_removal(
-        query, event, tracks, [ids[0]], storage, tmp_path / "master.db", None
+        query, event, tracks, [ids[0]], storage, tmp_path / "master.db", None, NOBODY
     )
     assert partial["entries"] == []  # no untag, no soft-delete
     assert partial["expected_file_deletions"] == []
@@ -202,7 +208,7 @@ def test_shared_isrc_group_degrades_to_no_action_when_partially_covered(
     assert partial["tracks"][0]["shared_with_kept_track"] is True
 
     whole = event_remove.plan_removal(
-        query, event, tracks, ids, storage, tmp_path / "master.db", None
+        query, event, tracks, ids, storage, tmp_path / "master.db", None, NOBODY
     )
     # Both rows lose their audio, but the entry and the file go exactly ONCE.
     assert [t["file_deleted"] for t in whole["tracks"]] == [True, True]
@@ -234,7 +240,7 @@ def test_file_shared_with_a_row_outside_the_batch_is_kept(conn, tmp_path):
     )
 
     plan = event_remove.plan_removal(
-        query, event, tracks, [ids[0]], storage, tmp_path / "master.db", None
+        query, event, tracks, [ids[0]], storage, tmp_path / "master.db", None, NOBODY
     )
     assert plan["entries"][0]["soft_delete"] is True
     assert plan["expected_file_deletions"] == []
@@ -269,7 +275,7 @@ def test_a_never_applied_batch_still_honours_the_file_group(conn, tmp_path):
     # the batch is the never-applied row alone, so it needs no Rekordbox write
     assert event_remove.needs_rekordbox(tracks, [ids[1]]) is False
     plan = event_remove.plan_removal(
-        query, event, tracks, [ids[1]], storage, db_path, None
+        query, event, tracks, [ids[1]], storage, db_path, None, NOBODY
     )
 
     assert plan["needs_rekordbox"] is False
@@ -301,7 +307,7 @@ def test_a_never_applied_batch_reads_master_db_to_prove_the_file_is_free(
     # master.db unreadable while live rows hold entries: nothing can be proven
     # unreferenced, so no file is deleted (conservative, never optimistic).
     plan = event_remove.plan_removal(
-        None, event, tracks, [tracks[1]["id"]], storage, missing_db, None
+        None, event, tracks, [tracks[1]["id"]], storage, missing_db, None, NOBODY
     )
     assert plan["expected_file_deletions"] == []
 
@@ -320,7 +326,7 @@ def test_retained_by_another_mytag_blocks_the_batch(conn, tmp_path):
     )
 
     plan = event_remove.plan_removal(
-        query, event, tracks, ids, storage, tmp_path / "master.db", None
+        query, event, tracks, ids, storage, tmp_path / "master.db", None, NOBODY
     )
     assert plan["unresolved"] == [
         {
@@ -356,7 +362,7 @@ def test_never_applied_batch_needs_no_rekordbox_at_all(conn, tmp_path):
     # No query callable is ever used: a never-applied batch must not need
     # master.db to be readable, let alone closed.
     plan = event_remove.plan_removal(
-        None, event, tracks, ids, storage, tmp_path / "master.db", None
+        None, event, tracks, ids, storage, tmp_path / "master.db", None, NOBODY
     )
     assert plan["needs_rekordbox"] is False and plan["tag_id"] is None
     assert [t["action"] for t in plan["tracks"]] == ["never_applied"] * 2
@@ -372,11 +378,11 @@ def test_plan_refuses_a_foreign_or_already_removed_track(conn, tmp_path):
     tracks = list_event_tracks(conn, event["id"])
     with pytest.raises(event_remove.EventRemovalError, match="already removed"):
         event_remove.plan_removal(
-            None, event, tracks, ids, storage, tmp_path / "master.db", None
+            None, event, tracks, ids, storage, tmp_path / "master.db", None, NOBODY
         )
     with pytest.raises(KeyError):
         event_remove.plan_removal(
-            None, event, tracks, [999], storage, tmp_path / "master.db", None
+            None, event, tracks, [999], storage, tmp_path / "master.db", None, NOBODY
         )
 
 
@@ -451,8 +457,8 @@ def test_execution_untags_soft_deletes_and_then_trashes_the_file(
     monkeypatch.setattr(
         event_remove,
         "read_removal_plan",
-        lambda db, ev, tr, tid, root: event_remove.plan_removal(
-            query, ev, tr, tid, root, db, [["1", "2"]]
+        lambda db, ev, tr, tid, root, uses: event_remove.plan_removal(
+            query, ev, tr, tid, root, db, [["1", "2"]], uses
         ),
     )
     calls = _execute_harness(monkeypatch)
@@ -530,8 +536,8 @@ def test_execution_refuses_a_stale_foreign_or_unresolved_plan(
     monkeypatch.setattr(
         event_remove,
         "read_removal_plan",
-        lambda db, ev, tr, tid, root: event_remove.plan_removal(
-            query, ev, tr, tid, root, db, [["1", "2"]]
+        lambda db, ev, tr, tid, root, uses: event_remove.plan_removal(
+            query, ev, tr, tid, root, db, [["1", "2"]], uses
         ),
     )
     _execute_harness(monkeypatch)
@@ -579,8 +585,8 @@ def test_a_file_that_moved_after_the_preview_is_kept_and_reported(
     monkeypatch.setattr(
         event_remove,
         "read_removal_plan",
-        lambda db, ev, tr, tid, root: event_remove.plan_removal(
-            query, ev, tr, tid, root, db, [["1", "2"]]
+        lambda db, ev, tr, tid, root, uses: event_remove.plan_removal(
+            query, ev, tr, tid, root, db, [["1", "2"]], uses
         ),
     )
     _execute_harness(monkeypatch)
@@ -659,8 +665,8 @@ def test_a_failed_rekordbox_write_deletes_no_file_and_removes_no_row(
     monkeypatch.setattr(
         event_remove,
         "read_removal_plan",
-        lambda db, ev, tr, tid, root: event_remove.plan_removal(
-            query, ev, tr, tid, root, db, [["1", "2"]]
+        lambda db, ev, tr, tid, root, uses: event_remove.plan_removal(
+            query, ev, tr, tid, root, db, [["1", "2"]], uses
         ),
     )
     _execute_harness(monkeypatch, fail=True)
@@ -730,7 +736,7 @@ def test_a_planned_path_outside_staging_is_never_deleted(conn, tmp_path, monkeyp
     outside = tmp_path / "precious.mp3"
     outside.write_bytes(b"not yours")
     plan = event_remove.read_removal_plan(
-        tmp_path / "master.db", event, list_event_tracks(conn, event["id"]), ids, storage
+        tmp_path / "master.db", event, list_event_tracks(conn, event["id"]), ids, storage, NOBODY
     )
     plan["expected_file_deletions"] = [str(outside)]
     with pytest.raises(event_remove.EventMigrationError, match="escapes event staging"):

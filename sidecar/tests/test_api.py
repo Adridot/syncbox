@@ -126,7 +126,7 @@ def make_env(
         deps=deps,
         cache=cache,
         app=app,
-        client=TestClient(app),
+        client=TestClient(app, base_url="http://127.0.0.1"),
         storage=storage,
         db_file=db_file,
     )
@@ -241,7 +241,7 @@ def test_app_keeps_answering_while_spotify_is_slow(tmp_path):
 
     env = make_env(tmp_path, spotify_client=SimpleNamespace(get=slow_get))
     seed_source(env.conn, [])
-    with TestClient(env.app) as client:
+    with TestClient(env.app, base_url="http://127.0.0.1") as client:
         sync = threading.Thread(target=client.post, args=("/api/sources/sync",))
         sync.start()
         try:
@@ -376,7 +376,7 @@ def test_sync_all_publishes_real_progress_on_the_bus(tmp_path, monkeypatch):
         await real_publish(event_type, payload)
 
     monkeypatch.setattr(env.deps.bus, "publish", spying_publish)
-    with TestClient(env.app) as client:
+    with TestClient(env.app, base_url="http://127.0.0.1") as client:
         response = client.post("/api/sources/sync")
 
     assert response.status_code == 200
@@ -1201,6 +1201,7 @@ def test_event_tracks_remove_round_trip_echoes_the_preview(tmp_path, monkeypatch
     monkeypatch.setattr(
         api.event_remove, "delete_file", lambda p, **kw: trashed.append(str(p))
     )
+    env.deps.settings.update({"rekordbox_db_path": ""})  # nothing to ask Rekordbox
 
     preview = env.client.post(
         f"/api/events/{event['id']}/tracks/remove", json={"track_ids": [going]}
@@ -2692,16 +2693,14 @@ def test_events_refresh_reconciles_with_the_playlist(tmp_path):
     # whose metadata actually moved, never every survivor (the UI reads
     # added + updated + removed == 0 as "nothing changed").
     assert env.client.post(f"/api/events/{event['id']}/refresh").json() == {
-        "added": 0,
-        "updated": 0,
-        "removed": 0,
-    }
+        "added": 0, "updated": 0, "removed": 0, "changes": [], "set_aside": 0}
 
     client.items = [playlist_item("stay", name="Renamed"), playlist_item("fresh")]
     result = env.client.post(f"/api/events/{event['id']}/refresh")
 
     assert result.status_code == 200
-    assert result.json() == {"added": 1, "updated": 1, "removed": 1}
+    told = result.json()
+    assert (told["added"], told["updated"], told["removed"]) == (1, 1, 1)
     tracks = {
         t["spotify_track_id"]: t
         for t in env.client.get(f"/api/events/{event['id']}").json()["tracks"]
@@ -2710,6 +2709,12 @@ def test_events_refresh_reconciles_with_the_playlist(tmp_path):
     assert tracks["gone"]["status"] == "removed_upstream"
     assert tracks["gone"]["prior_status"] == "applied"
     assert tracks["fresh"]["origin"] == "playlist"
+    # each count comes with its rows, and with what a title was called before
+    assert {c["track_id"]: (c["kind"], (c["was"] or {}).get("title")) for c in told["changes"]} == {
+        tracks["stay"]["id"]: ("updated", "Stay"),
+        tracks["gone"]["id"]: ("removed", None),
+        tracks["fresh"]["id"]: ("added", None),
+    }
 
     card = env.client.get("/api/events").json()["events"][0]
     # the departure is its own signal, beside "stay" and "fresh"
@@ -2768,6 +2773,27 @@ def test_events_refresh_runs_with_rekordbox_open(tmp_path, monkeypatch):
     assert not env.deps.backups_root.exists()
 
 
+def test_a_refused_playlist_track_stays_out_when_the_playlist_is_read_again(tmp_path):
+    """It used to be deleted, and the next reading brought it right back."""
+    client = FakePlaylistClient(playlist_item("no"), playlist_item("yes"))
+    env = make_env(tmp_path, spotify_client=client)
+    event = env.client.post(
+        "/api/events", json={"name": "Gig", "spotify_playlist_id": PLAYLIST_ID}
+    ).json()
+    url = f"/api/events/{event['id']}"
+    refused = next(
+        t for t in env.client.get(url).json()["tracks"] if t["spotify_track_id"] == "no"
+    )
+    assert env.client.delete(f"{url}/tracks/{refused['id']}").status_code == 200
+
+    told = env.client.post(f"{url}/refresh").json()
+    assert (told["added"], told["changes"], told["set_aside"]) == (0, [], 1)
+    rows = {t["spotify_track_id"]: t["status"] for t in env.client.get(url).json()["tracks"]}
+    assert rows == {"no": "ignored", "yes": "missing"}
+    # and it can still be taken back
+    assert env.client.post(f"{url}/tracks/{refused['id']}/restore").status_code == 200
+
+
 def test_event_track_keep_clears_the_departure_for_good(tmp_path):
     """5.5: keep restores prior_status and turns the row 'manual', so the
     NEXT refresh does not signal it a second time."""
@@ -2789,10 +2815,7 @@ def test_event_track_keep_clears_the_departure_for_good(tmp_path):
     assert kept.json()["origin"] == "manual"
 
     assert env.client.post(f"/api/events/{event['id']}/refresh").json() == {
-        "added": 0,
-        "updated": 0,
-        "removed": 0,
-    }
+        "added": 0, "updated": 0, "removed": 0, "changes": [], "set_aside": 0}
     row = env.client.get(f"/api/events/{event['id']}").json()["tracks"][0]
     assert row["status"] == "missing"
     # a row that never left the playlist cannot be kept

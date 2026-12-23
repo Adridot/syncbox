@@ -431,7 +431,9 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     failed tracks. Links not added yet are local to the Mac: an identifier for
     those the engine has, the address for the others.
   - The files of the event folder that nothing uses are named
-    (`GET …/unlisted`, a read) and never deleted before the event is. A file
+    (`GET …/unlisted`, a read) and go to the trash only when asked
+    (`POST …/unlisted/trash`, which checks each name again, and with the `mark`
+    of the list that the file was not replaced since). A file
     that a collection entry, another event or the library plays is not named,
     and none is while the collection cannot be read.
   - Covers come only from the image hosts of Spotify and Deezer. Disconnecting
@@ -450,6 +452,30 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     checked, and the same diagnosis opens from the banner and the settings. An
     engine that stops answering during a send never counts as a success or a
     failure: once back, it says how the send ended.
+  - Reading a playlist again returns each change (`added`, `updated` with the
+    previous name, `returned`, `removed`) and how many refused tracks stay out.
+    The list shows them until the next reading or the end of the session. A
+    playlist track taken out by the user is `ignored` or `removed`, never
+    imported again.
+  - A removal is reviewed by fate. It never deletes an entry or a file that
+    another event or the library counts on: `used_elsewhere` blocks it, like
+    another My Tag. A playlist of the user counts too (`in_playlists`). A full
+    deletion moves such a file to the Collection folder, except one that another
+    event is about to send without an entry: that blocks it. A track set aside
+    elsewhere counts on nothing.
+  - A removal is journaled like a send (kind `removal`). Its files go to the
+    trash after the commit. One that writes nothing to Rekordbox has no journal:
+    its files go first, and a cut leaves its tracks in the list.
+  - A deletion cut before its commit is always planned again, never replayed
+    (`resume: retry`). One cut after only has its cleanup left
+    (`resume: cleanup`): `left.trash` goes, `left.keep` stays in the folder, each
+    file with its `reason` (`added`, `changed`, `used`, `copy_missing`). The
+    plan is refused if that has changed at the time to confirm. Opening the
+    preview never erases the trace of a write that may have begun.
+  - While its deletion is unfinished, an event accepts nothing else: every write
+    route answers `event_deletion_unfinished`. Without the drive, a deletion, a
+    removal or a cleanup answers `storage_unavailable` and changes nothing.
+  - The engine answers this Mac only: a foreign `Host` or `Origin` gets 403.
   - The active event is matched first, the others once in the background, as
     soon as Rekordbox is closed and the drive is there.
   - *A refusal says why and what to do.* Everything can be prepared while

@@ -6,7 +6,7 @@ Reconcile local references safely when a collection operation outlives the Syncb
 
 ### Requirement: Reconcile interrupted local links
 
-Syncbox SHALL persist the intended local changes before a duplicate, library or event collection commit. Recovery SHALL operate on the application database alone.
+Syncbox SHALL persist the intended local changes before a duplicate, library, event or track removal collection commit. Recovery SHALL operate on the application database alone.
 
 #### Scenario: The collection commit is durable
 

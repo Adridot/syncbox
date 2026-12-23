@@ -3,7 +3,7 @@
 
 import { defineStore } from 'pinia'
 
-import type { EventSummary, EventTrack } from '../api/types'
+import type { EventSummary, EventTrack, PlaylistChange } from '../api/types'
 import type { WorkFilter } from '../lib/eventWork'
 import { fromSpotify } from '../lib/links'
 
@@ -25,6 +25,8 @@ export interface View {
   filter: WorkFilter
   query: string
   scroll: { id: number; delta: number } | null
+  /** what the last reading of its playlist moved, still to look at */
+  changes?: PlaylistChange[]
 }
 
 const KEY = 'syncbox.place'

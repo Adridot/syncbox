@@ -136,7 +136,7 @@ def test_artwork_follows_the_track_from_the_catalogue_to_the_event(tmp_path):
     )
     refresh(None)
     # an event made before 0018 gets its artwork without being told changed
-    assert refresh(COVER) == {"added": 0, "updated": 0, "removed": 0}
+    assert refresh(COVER)["changes"] == []
     assert env.client.get(f"/api/events/{event['id']}").json()["tracks"][0]["cover_url"] == COVER
     refresh(None)  # a playlist that says nothing takes nothing away
     assert events_service.list_event_tracks(env.conn, event["id"])[0]["cover_url"] == COVER
@@ -198,7 +198,7 @@ def test_a_file_no_track_uses_is_named_until_the_user_cleans_up(tmp_path):
     track_id = int(path.rsplit("/", 1)[1])
     staged = tmp_path / "storage" / "_syncbox" / "events" / "gig" / "audio" / "mirage.mp3"
     staged.write_bytes(b"audio")
-    unlisted = lambda: env.client.get(f"/api/events/{event['id']}/unlisted").json()["unlisted"]  # noqa: E731
+    unlisted = lambda: [one["path"] for one in env.client.get(f"/api/events/{event['id']}/unlisted").json()["unlisted"]]  # noqa: E731
     change(env, track_id, status="ready", staging_file_path=str(staged))
     assert unlisted() == []
 

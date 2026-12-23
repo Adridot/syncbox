@@ -92,7 +92,7 @@ def make_env(tmp_path, *, rows=(), runner=None, installer=None):
         conn=conn,
         deps=deps,
         secrets=secrets,
-        client=TestClient(app),
+        client=TestClient(app, base_url="http://127.0.0.1"),
         storage=storage,
     )
 

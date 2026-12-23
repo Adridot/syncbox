@@ -75,7 +75,7 @@ def test_a_folder_that_went_away_is_reported_and_comes_back(tmp_path):
 
 
 def test_the_demo_nights_go_through_the_real_engine(tmp_path):
-    client = TestClient(api.build_app(demo.deps_in(tmp_path)))
+    client = TestClient(api.build_app(demo.deps_in(tmp_path)), base_url="http://127.0.0.1")
     events = client.get("/api/events").json()["events"]
     assert [(e["name"], e["held_on"], e["pinned"], e["counts"]) for e in events] == [
         ("Maud & Léo", "2026-12-28", 1, {"ambiguous": 1, "applied": 40}),
@@ -127,7 +127,7 @@ def test_two_links_two_downloads_and_only_the_failed_one_again(tmp_path, monkeyp
         return value
 
     deps = demo.deps_in(tmp_path, downloads=True)
-    client = TestClient(api.build_app(deps))
+    client = TestClient(api.build_app(deps), base_url="http://127.0.0.1")
     workers = [api.LinkImportWorker(deps), api.AcquisitionWorker(deps)]
     for worker in workers:
         worker.start()
@@ -217,7 +217,7 @@ def test_missing_normalized_title_or_artist_never_implies_a_shared_version(tmp_p
 
 def test_an_applied_choice_keeps_its_label_without_replacing_the_request(tmp_path):
     deps = demo.deps_in(tmp_path)
-    client = TestClient(api.build_app(deps))
+    client = TestClient(api.build_app(deps), base_url="http://127.0.0.1")
     path = "/api/events/1"
     client.post(f"{path}/tracks/38/match", json={"content_id": "mirage-long"}).raise_for_status()
     deps.conn.execute("UPDATE event_tracks SET status = 'applied' WHERE id = 38")

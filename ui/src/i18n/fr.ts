@@ -6,6 +6,8 @@ export const fr: typeof en = {
     loading: 'Chargement…',
     retry: 'Réessayer',
     cancel: 'Annuler',
+    checked: 'Vérification terminée. Lis ce qui suit avant de confirmer.',
+    checkedBlocked: 'Vérification terminée. Un point au moins est à régler d’abord.',
     close: 'Fermer',
     closePanel: 'Fermer le panneau',
     save: 'Enregistrer',
@@ -150,6 +152,7 @@ export const fr: typeof en = {
       ready: '{n} à appliquer | {n} à appliquer',
       left: '{n} sorti de la playlist | {n} sortis de la playlist',
       ignored: '{n} mis de côté | {n} mis de côté',
+      changes: '{n} écart | {n} écarts',
     },
   },
   next: {
@@ -220,11 +223,41 @@ export const fr: typeof en = {
     unlisted: '{n} fichier hors liste | {n} fichiers hors liste',
     unlistedTitle: 'Fichiers hors liste',
     unlistedBody:
-      'Aucun titre de cette soirée n’utilise ces fichiers. Syncbox les garde tant que tu ne les retires pas du dossier, ou que tu ne supprimes pas la soirée.',
+      'Aucun titre de cette soirée, d’une autre ou de Rekordbox n’utilise ces fichiers. Syncbox les garde tant que tu ne les jettes pas, ou que tu ne supprimes pas la soirée.',
+    trashUnlisted: 'Mettre {n} fichier à la corbeille | Mettre {n} fichiers à la corbeille',
+    unlistedTrashed: '{n} fichier mis à la corbeille. | {n} fichiers mis à la corbeille.',
+    unlistedErased: '{n} fichier effacé pour de bon. | {n} fichiers effacés pour de bon.',
+    filesKept:
+      '{n} fichier est resté dans le dossier : regarde les fichiers hors liste. | {n} fichiers sont restés dans le dossier : regarde les fichiers hors liste.',
+    unfinished: 'Suppression à terminer',
+    unfinishedBody: 'La suppression de cette soirée a été interrompue. Syncbox vérifie d’abord ce qui est déjà fait, et ne le refait pas.',
+    finishDeletion: 'Terminer la suppression…',
+    pickToRemove: 'Sélectionner des titres à retirer…',
+    picked: '{n} titre sélectionné | {n} titres sélectionnés',
+    pickedHidden: 'dont {n} hors de la vue | dont {n} hors de la vue',
+    pickShown: 'Sélectionner {n} titre affiché | Sélectionner les {n} titres affichés',
+    reviewRemoval: 'Revoir le retrait…',
     openFolder: 'Ouvrir le dossier',
     filesAdded: '{n} fichier du dossier ajouté. | {n} fichiers du dossier ajoutés.',
     removed: '{n} titre retiré de la soirée. | {n} titres retirés de la soirée.',
-    refreshed: 'Playlist relue : {added} nouveaux, {removed} partis.',
+    refreshed: 'Playlist relue : {changes}.',
+    refreshedParts: {
+      added: '{n} ajouté | {n} ajoutés',
+      updated: '{n} modifié | {n} modifiés',
+      returned: '{n} de retour | {n} de retour',
+      removed: '{n} sorti | {n} sortis',
+    },
+    refreshedAside:
+      '{n} titre que tu as refusé ou retiré reste de côté. | {n} titres que tu as refusés ou retirés restent de côté.',
+    change: {
+      added: 'Ajouté à la playlist.',
+      updated: 'Durée ou référence mise à jour.',
+      returned: 'De retour dans la playlist.',
+      removed: 'Sorti de la playlist. À toi de choisir : le garder ou le retirer.',
+      stillApplied: 'Sorti de la playlist, toujours dans Rekordbox. À toi de choisir : le garder ou le retirer.',
+      kept: 'Sorti de la playlist, gardé ici.',
+      was: 'Avant : {name}',
+    },
     refreshedNothing: 'La playlist n’a pas changé.',
     pin: 'Épingler en haut',
     unpin: 'Ne plus épingler',
@@ -470,16 +503,39 @@ export const fr: typeof en = {
   },
   deleteEvents: {
     titleOne: 'Supprimer « {name} » ?',
+    titleResume: 'Terminer la suppression de « {name} » ?',
     title: 'Supprimer {n} soirée ? | Supprimer {n} soirées ?',
     planning: 'Vérification de ce qui serait supprimé, {n} sur {total}…',
     playlist:
       'La soirée disparaît de Rekordbox, avec sa playlist et son tag. | Les soirées disparaissent de Rekordbox, avec leurs playlists et leurs tags.',
+    unsent:
+      'Jamais envoyée dans Rekordbox : la soirée ne disparaît que de Syncbox. | Jamais envoyées dans Rekordbox : {n} soirées ne disparaissent que de Syncbox.',
     tracksDeleted:
-      '{n} titre téléchargé pour lui et utilisé nulle part ailleurs est supprimé, avec son fichier. | {n} titres téléchargés pour eux et utilisés nulle part ailleurs sont supprimés, avec leurs fichiers.',
+      '{n} titre ajouté par Syncbox et utilisé nulle part ailleurs est supprimé, avec son fichier. | {n} titres ajoutés par Syncbox et utilisés nulle part ailleurs sont supprimés, avec leurs fichiers.',
     tracksMoved:
-      '{n} titre qui a aussi d’autres tags est gardé : son fichier rejoint ta collection. | {n} titres qui ont aussi d’autres tags sont gardés : leurs fichiers rejoignent ta collection.',
+      '{n} titre qui sert aussi ailleurs est gardé : son fichier rejoint ta collection. | {n} titres qui servent aussi ailleurs sont gardés : leurs fichiers rejoignent ta collection.',
+    keptFor: '(sert à {names})',
     tracksKept: '{n} titre que tu avais déjà ne bouge pas. | {n} titres que tu avais déjà ne bougent pas.',
+    looseFiles:
+      '{n} autre fichier du dossier part aussi à la corbeille : jamais envoyé, mis de côté ou hors liste. | {n} autres fichiers du dossier partent aussi à la corbeille : jamais envoyés, mis de côté ou hors liste.',
     backup: 'Syncbox sauvegarde d’abord Rekordbox.',
+    backupNoAudio:
+      'Syncbox sauvegarde d’abord Rekordbox, mais pas l’audio : pour récupérer un fichier, il faut le sortir de la corbeille.',
+    resumeCleanup:
+      'Rekordbox est déjà à jour pour « {name} » et ne sera pas modifié. Il reste à vider le dossier de la soirée.',
+    resumeRetry: 'Une suppression a été interrompue avant d’écrire dans Rekordbox. Voici ce qu’elle ferait maintenant.',
+    left:
+      '{n} fichier reste dans ce dossier, que Syncbox ne montrera plus : | {n} fichiers restent dans ce dossier, que Syncbox ne montrera plus :',
+    leftBecause: {
+      added: '(ajouté depuis)',
+      changed: '(modifié depuis)',
+      used: '(Rekordbox le lit encore ici)',
+      copy_missing: '(sa copie dans ta collection manque ou a changé)',
+    },
+    finish: 'Terminer le nettoyage',
+    cut: 'Rekordbox est à jour, mais le dossier n’a pas pu être vidé jusqu’au bout. Il ne reste que ce nettoyage : vérifie ce qui suit, puis confirme.',
+    stale: 'Quelque chose a changé depuis cette vérification. Rien n’a été supprimé : relis ce qui suit, puis confirme à nouveau.',
+    lost: 'Syncbox ne répond plus. La suppression a peut-être eu lieu, en entier ou en partie : la liste le dira dès son retour.',
     files: 'Voir le fichier mis à la corbeille | Voir les {n} fichiers mis à la corbeille',
     blocked: '« {name} » ne peut pas encore être supprimé.',
     issue: {
@@ -488,6 +544,8 @@ export const fr: typeof en = {
         '{track} doit être gardé, mais son fichier a disparu. Retrouve le fichier ou retire le titre dans Rekordbox.',
       unsafe_retained_source:
         '{track} doit être gardé, mais ne pointe pas vers un fichier normal. Corrige-le ou retire-le dans Rekordbox.',
+      used_elsewhere:
+        '{track} est rangé dans ce dossier et sert aussi à : {names}. Envoie-le ou retire-le là-bas, puis réessaie.',
     },
     changed:
       'La suppression précédente a changé ce que la suivante supprimerait. Vérifie les nouveaux chiffres, puis confirme à nouveau.',
@@ -499,24 +557,39 @@ export const fr: typeof en = {
     title: 'Retirer {n} titre de « {name} » ? | Retirer {n} titres de « {name} » ?',
     fate: {
       delete_with_event:
-        'Téléchargé pour cet événement et utilisé nulle part ailleurs : supprimé de Rekordbox, avec son fichier. | Téléchargés pour cet événement et utilisés nulle part ailleurs : supprimés de Rekordbox, avec leurs fichiers.',
+        'Ajouté pour cette soirée et utilisé nulle part ailleurs : supprimé de Rekordbox, son fichier va à la corbeille. | Ajoutés pour cette soirée et utilisés nulle part ailleurs : supprimés de Rekordbox, leurs fichiers vont à la corbeille.',
+      entry_only:
+        'Supprimé de Rekordbox. Aucun fichier à la corbeille : le sien sert encore ailleurs, ou n’est déjà plus là. | Supprimés de Rekordbox. Aucun fichier à la corbeille : les leurs servent encore ailleurs, ou ne sont déjà plus là.',
       never_applied:
         'Jamais écrit dans Rekordbox : seul le fichier téléchargé va à la corbeille. | Jamais écrits dans Rekordbox : seuls les fichiers téléchargés vont à la corbeille.',
       keep_in_place:
-        'Reste dans ta collection, sans le tag de l’événement. | Restent dans ta collection, sans le tag de l’événement.',
+        'Tu l’avais déjà : reste dans ta collection avec son fichier et ses points cue, sans le tag de la soirée. | Tu les avais déjà : restent dans ta collection avec leurs fichiers et leurs points cue, sans le tag de la soirée.',
+      file_kept:
+        'Jamais écrit dans Rekordbox. Son fichier reste : il sert encore ailleurs. | Jamais écrits dans Rekordbox. Leurs fichiers restent : ils servent encore ailleurs.',
+      list_only:
+        'Jamais écrit dans Rekordbox : quitte la liste, aucun fichier ne bouge. | Jamais écrits dans Rekordbox : quittent la liste, aucun fichier ne bouge.',
+      already_out:
+        'N’a plus le tag de la soirée dans Rekordbox : quitte la liste, rien d’autre ne change. | N’ont plus le tag de la soirée dans Rekordbox : quittent la liste, rien d’autre ne change.',
       shared:
-        'Quitte la liste, rien d’autre ne change : un autre titre de l’événement utilise le même fichier. | Quittent la liste, rien d’autre ne change : d’autres titres de l’événement utilisent les mêmes fichiers.',
+        'Quitte la liste, rien d’autre ne change : un autre titre de la soirée utilise le même fichier. | Quittent la liste, rien d’autre ne change : d’autres titres de la soirée utilisent les mêmes fichiers.',
     },
+    usedBy: '(sert à {names})',
+    changed: 'Quelque chose a changé depuis cette vérification. Rien n’a été retiré : relis ce qui suit, puis confirme à nouveau.',
+    lost: 'Syncbox ne répond plus. Le retrait a peut-être eu lieu : la liste le dira dès son retour.',
     issue: {
       retained_by_other_mytag:
         '{track} a aussi d’autres tags dans Rekordbox ({tags}). Il ne peut pas être retiré tant qu’il les a.',
+      in_playlists: '{track} est aussi dans des playlists de Rekordbox ({names}). Il ne peut pas être retiré tant qu’il y est.',
+      used_elsewhere: '{track} sert aussi à : {names}. Il ne peut pas être retiré d’ici pour l’instant.',
       missing_retained_source: '{track} doit être gardé, mais son fichier a disparu.',
       unsafe_retained_source: '{track} doit être gardé, mais ne pointe pas vers un fichier normal.',
       active_acquisition: '{track} est encore en téléchargement. Attends la fin.',
     },
     option: {
       remove_other_mytag: 'Retire ses autres tags dans Rekordbox, puis réessaie.',
-      delete_event: 'Ou supprime tout l’événement : le fichier rejoint alors ta collection.',
+      remove_from_playlists: 'Retire-le de ces playlists dans Rekordbox, puis réessaie.',
+      remove_there: 'Retire-le d’abord là-bas, puis réessaie.',
+      delete_event: 'Ou supprime toute la soirée : le fichier rejoint alors ta collection.',
       relink_in_rekordbox: 'Retrouve le fichier dans Rekordbox, puis réessaie.',
       remove_from_rekordbox: 'Retire le titre dans Rekordbox, puis réessaie.',
     },
@@ -681,6 +754,7 @@ export const fr: typeof en = {
       event: 'Envoi de « {name} », {n} titre | Envoi de « {name} », {n} titres',
       library: 'Envoi de la bibliothèque, {n} titre | Envoi de la bibliothèque, {n} titres',
       duplicate: 'Fusion de {n} copie | Fusion de {n} copies',
+      removal: 'Retrait de « {name} », {n} titre | Retrait de « {name} », {n} titres',
       null: 'Opération non identifiée',
     },
     andMore: '{shown} et {n} de plus',
@@ -692,7 +766,8 @@ export const fr: typeof en = {
     checking: 'Vérification…',
     repaired: 'Rekordbox avait bien reçu ces changements. Syncbox a remis ses liens à jour, sans rien renvoyer.',
     uncommitted: 'Rekordbox n’a rien reçu et n’a pas changé. Refais l’opération quand tu veux.',
-    accepted: 'Tu as accepté l’état actuel de Rekordbox. Liés : {kept}. Laissés tels quels : {left}. Rien n’a été écrit dans Rekordbox.',
+    accepted: 'Tu as accepté l’état actuel de Rekordbox. Confirmés : {kept}. Laissés tels quels : {left}. Rien n’a été écrit dans Rekordbox.',
+    filesLeft: 'Si des fichiers devaient partir à la corbeille, ils sont restés dans le dossier de la soirée, parmi ses fichiers hors liste.',
     stuck: 'Tu peux revenir à la sauvegarde faite juste avant. Ce que tu as changé depuis dans Rekordbox sera perdu.',
     manual: {
       offer: 'Une nouvelle vérification ne suffira sans doute pas. Regarde toi-même ce que Rekordbox contient, puis accepte-le.',
@@ -700,6 +775,7 @@ export const fr: typeof en = {
       open: 'Contrôler un par un',
       trackIntro: 'Voici ce que Rekordbox contient maintenant. Pour chaque titre, dis si c’est le bon.',
       copyIntro: 'Voici ce que Rekordbox contient maintenant. Pour chaque copie, dis si elle a bien été remplacée.',
+      removalIntro: 'Voici ce que Rekordbox contient maintenant. Pour chaque titre, dis s’il a bien été retiré.',
       keeper: 'Copie gardée : {name}',
       found: 'Rekordbox : {name}',
       fileMissing: 'Son fichier audio est introuvable.',
@@ -707,6 +783,8 @@ export const fr: typeof en = {
       trackLeave: 'Laisser à envoyer',
       copyRight: 'Remplacée',
       copyLeave: 'Laisser telle quelle',
+      removalRight: 'Retiré',
+      removalLeave: 'Laisser dans la soirée',
       state: {
         track: {
           applied: 'Dans Rekordbox, avec son tag',
@@ -714,6 +792,11 @@ export const fr: typeof en = {
           unlisted: 'Dans Rekordbox, mais la playlist de la soirée a disparu ou a changé. Le prochain envoi la remet en place.',
           absent: 'Absent de Rekordbox',
           changed: 'A changé dans Syncbox depuis l’envoi',
+        },
+        removal: {
+          applied: 'N’est plus lié à cette soirée dans Rekordbox',
+          present: 'Toujours dans Rekordbox avec le tag de la soirée',
+          changed: 'A changé dans Syncbox depuis le retrait',
         },
         copy: {
           applied: 'Retirée de Rekordbox',
@@ -745,6 +828,7 @@ export const fr: typeof en = {
     link_journal_unreadable: 'La trace de cette opération est illisible : ses titres ne peuvent pas être listés. Il reste la sauvegarde faite juste avant.',
     storage_unavailable: 'Rien n’a été écrit. Le dossier de musique n’est plus là : rebranche son disque, puis réessaie.',
     database_unavailable: 'Rien n’a été écrit. La collection Rekordbox n’est plus à sa place : rebranche son disque, puis réessaie.',
+    event_deletion_unfinished: 'La suppression de cette soirée a été interrompue. Termine-la d’abord.',
     event_name_taken: 'Une soirée, ou un tag Rekordbox, porte déjà ce nom. Donnes-en un autre.',
     duplicate_incompatible_metadata: 'Les informations divergent ou sont incomplètes. Vérifie les enregistrements dans Rekordbox.',
     duplicate_multiple_cued_tracks: 'Plusieurs copies ont des points cue. La fusion en laisserait de côté.',

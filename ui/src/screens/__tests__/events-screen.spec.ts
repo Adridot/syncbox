@@ -215,15 +215,52 @@ test('a track set aside shows nowhere but under its filter, where it can come ba
 })
 
 test('reading the playlist again says what changed, or that nothing did', async () => {
-  let changes = { added: 2, updated: 5, removed: 1 }
-  const { wrapper } = await open([eventTrack()], {}, () => ({
-    'POST /api/events/1/refresh': () => changes,
-  }))
+  const change = (track_id: number, kind: string, was: object | null = null) => ({ track_id, kind, was })
+  let told: object = {
+    changes: [
+      change(2, 'added'), change(3, 'updated', { title: 'Old Name', artist: 'Artist' }),
+      change(4, 'returned'), change(5, 'removed'),
+    ],
+    set_aside: 1,
+  }
+  const { wrapper } = await open(
+    [
+      eventTrack({ id: 1, title: 'Same' }),
+      eventTrack({ id: 2, title: 'New One' }),
+      eventTrack({ id: 3, title: 'New Name' }),
+      eventTrack({ id: 4, title: 'Back Again' }),
+      eventTrack({ id: 5, title: 'Gone', status: 'removed_upstream', prior_status: 'applied' }),
+    ],
+    {},
+    (state) => ({
+      'POST /api/events/1/refresh': () => told,
+      'POST /api/events/1/tracks/5/keep': () => setStatus(state, 5, 'applied'),
+    }),
+  )
   await press(wrapper, 'Read the Spotify playlist again')
-  expect(notice(wrapper)).toBe('Playlist read again: 2 new, 1 gone.')
-  changes = { added: 0, updated: 0, removed: 0 }
+  expect(notice(wrapper)).toBe(
+    'Playlist read again: 1 new, 1 updated, 1 back, 1 gone. 1 track you refused or removed stays out.')
+  // in the list, each with what moved; the one that left is only a question
+  expect(titles(wrapper)).toEqual(['New One', 'New Name', 'Back Again', 'Gone'])
+  expect(wrapper.findAll('.row-note').map((one) => one.text())).toEqual([
+    'Added to the playlist.', 'Before: Artist - Old Name', 'Back in the playlist.',
+    'Left the playlist, still in Rekordbox. Your choice: keep it or remove it.',
+  ])
+  await look(wrapper, 'Gone')
+  await press(wrapper, 'Keep')
+  expect(wrapper.findAll('.row-note').at(-1)!.text()).toBe('Left the playlist, kept here.')
+  await press(wrapper, 'All')
+  expect(titles(wrapper)).toEqual(['Same', 'New One', 'New Name', 'Back Again', 'Gone'])
+
+  // Spotify does not answer: the list stays where it was
+  told = refuse(404, 'spotify_api_error', { status_code: 404 })
+  await press(wrapper, 'Read the Spotify playlist again')
+  expect(titles(wrapper)).toHaveLength(5)
+
+  told = { changes: [], set_aside: 0 }
   await press(wrapper, 'Read the Spotify playlist again')
   expect(notice(wrapper)).toBe('The playlist has not changed.')
+  expect(button(wrapper, '4 changes')).toBeUndefined()
 
   const manual = await open([eventTrack()], { spotify_playlist_id: 'manual:1' })
   expect(button(manual.wrapper, 'Read the Spotify playlist again')).toBeUndefined()
@@ -291,6 +328,99 @@ test('a track never written to Rekordbox leaves at once; one that was asks first
   await look(wrapper, 'New')
   await press(wrapper, 'Remove from the event')
   expect(calls).toContainEqual({ method: 'DELETE', path: '/api/events/1/tracks/1', body: undefined })
+})
+
+test('tracks are ticked before the review, and stay ticked out of view', async () => {
+  const { wrapper, calls } = await open(
+    [
+      eventTrack({ id: 1, title: 'One', status: 'applied' }),
+      eventTrack({ id: 2, title: 'Two', status: 'applied' }),
+      eventTrack({ id: 3, title: 'Three', status: 'ready' }),
+      eventTrack({ id: 4, title: 'Refused', status: 'ignored' }),
+    ],
+    { status: 'partially_applied' },
+    () => ({
+      'POST /api/events/1/tracks/remove': {
+        needs_rekordbox: true, tracks: [], entries: [], expected_file_deletions: [],
+      },
+    }),
+  )
+  await press(wrapper, 'Select tracks to remove…')
+  expect(button(wrapper, 'Review the removal…')!.attributes('disabled')).toBeDefined()
+  await wrapper.get('.row[data-id="1"]').trigger('click')
+  await wrapper.get('.row[data-id="1"]').trigger('keydown', { key: 'ArrowDown' })
+  await wrapper.get('.row[data-id="2"]').trigger('keydown', { key: ' ' })
+  expect(wrapper.find('.side-panel').exists()).toBe(false) // it ticks, it does not open
+  expect(wrapper.findAll('.row[aria-selected="true"]')).toHaveLength(2)
+
+  await wrapper.get<HTMLInputElement>('input[type="search"]').setValue('two')
+  expect(wrapper.get('.next [role="status"]').text()).toMatch(/2 tracks selected\s*1 of them out of view/)
+  await press(wrapper, 'Review the removal…')
+  expect(calls.at(-1)!.body).toEqual({ track_ids: [1, 2], dry_run: true })
+  await press(wrapper, 'Remove 2 tracks')
+  expect(wrapper.find('.tick').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+test('ticking what is shown takes nothing else, and leaves the keyboard in the list', async () => {
+  const { wrapper } = await open(
+    [
+      eventTrack({ id: 1, title: 'One', status: 'applied' }),
+      eventTrack({ id: 2, title: 'Two', status: 'applied' }),
+      eventTrack({ id: 3, title: 'Two again', status: 'applied' }),
+    ],
+    { status: 'applied' },
+  )
+  document.body.append(wrapper.element)
+  await press(wrapper, 'Select tracks to remove…')
+  await wrapper.get<HTMLInputElement>('input[type="search"]').setValue('two')
+  await press(wrapper, 'Select the 2 tracks shown')
+  await flushPromises()
+  expect(wrapper.get('.next [role="status"]').text()).toBe('2 tracks selected')
+  // the button is gone: the keyboard is not lost with it
+  expect(document.activeElement?.getAttribute('data-id')).toBe('2')
+  wrapper.unmount()
+})
+
+test('an event whose deletion was cut can only be finished', async () => {
+  const { wrapper, calls } = await open(
+    [eventTrack({ status: 'applied' })], { delete_phase: 'committed' },
+    () => ({ 'POST /api/events/1/delete': { resume: 'cleanup', tracks: [], expected_file_deletions: [] } }),
+  )
+  expect(wrapper.get('.split-item .state').text()).toBe('Deletion to finish')
+  expect(wrapper.findAll('.row')).toHaveLength(0)
+  for (const gone of ['Read the Spotify playlist again', 'Add files from a folder…', 'Pin to the top', 'Name and date…'])
+    expect(button(wrapper, gone)).toBeUndefined()
+  expect(calls.some((call) => /claim|match/.test(call.path))).toBe(false)
+  await press(wrapper, 'Finish deleting…')
+  expect(calls.at(-1)).toMatchObject({ path: '/api/events/1/delete' })
+  expect(wrapper.get('.modal .btn-danger').text()).toBe('Finish the cleanup')
+  wrapper.unmount()
+})
+
+test('files outside the list go to the trash from their panel', async () => {
+  let files = [{ path: '/x/audio/a.wav', mark: 'm1' }]
+  let permanently = false
+  const { wrapper, calls } = await open([eventTrack({ status: 'applied' })], {}, () => ({
+    'GET /api/events/1/unlisted': () => ({ unlisted: files }),
+    'POST /api/events/1/unlisted/trash': () => ((files = []), { removed_files: ['/x/audio/a.wav'], permanently }),
+  }))
+  await press(wrapper, '1 file outside the list')
+  await press(wrapper, 'Move 1 file to the trash')
+  expect(calls.find((call) => call.path.endsWith('/trash'))!.body).toEqual({
+    files: [{ path: '/x/audio/a.wav', mark: 'm1' }], // the engine checks that it is still the same
+  })
+  expect(notice(wrapper)).toBe('1 file moved to the trash.')
+  expect(wrapper.find('.side-panel').exists()).toBe(false)
+
+  files = [{ path: '/x/audio/a.wav', mark: 'm2' }]
+  permanently = true // a disk without a trash
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  await press(wrapper, '1 file outside the list')
+  await press(wrapper, 'Move 1 file to the trash')
+  expect(notice(wrapper)).toBe('1 file deleted for good.')
+  wrapper.unmount()
 })
 
 // --- finding one's place again ----------------------------------------------
@@ -1052,14 +1182,14 @@ test('“mark as missing” can be undone, and a download turned off says where 
 })
 
 test('a file no track uses any more is named after a choice, one click from its folder', async () => {
-  let unlisted: string[] = []
+  let unlisted: { path: string; mark: string }[] = []
   const { wrapper, calls } = await open([eventTrack({ status: 'ambiguous', title: 'Mirage' })], {}, (state) => ({
     'GET /api/events/1/unlisted': () => ({ unlisted }),
     'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
     'POST /api/events/1/tracks/1/match': () => setStatus(state, 1, 'matched'),
   }))
   expect(button(wrapper, '1 file outside the list')).toBeUndefined()
-  unlisted = ['/Music/a/Mirage.mp3']
+  unlisted = [{ path: '/Music/a/Mirage.mp3', mark: 'm1' }]
   const claims = () => calls.filter((call) => call.path.endsWith('/claim')).length
   const before = claims()
   await press(wrapper, 'Compare Mirage')

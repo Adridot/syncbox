@@ -14,7 +14,7 @@ import {
 import { useI18n } from 'vue-i18n'
 
 import { api } from '../api/client'
-import type { EventSummary, EventTrack } from '../api/types'
+import type { EventSummary, EventTrack, PlaylistChange, PlaylistRefresh, UnlistedFile } from '../api/types'
 import { acquisitionDetails, acquisitionError, otherJobs } from '../lib/acquisition'
 import { formatNight, fromDay } from '../lib/dates'
 import { describeError } from '../lib/errors'
@@ -27,6 +27,7 @@ import {
   downloadsOf,
   inSet,
   nextAction,
+  removable,
   shownAs,
   visibleRows,
   workOf,
@@ -72,6 +73,9 @@ const loadError = ref('')
 const notice = ref<Notice | null>(null)
 const applying = ref(false)
 const removing = ref<number[] | null>(null)
+/** its deletion was cut short: Rekordbox may have let go of its tracks, so the
+    only thing left to do with it is to finish */
+const unfinished = computed(() => Boolean(props.event.delete_phase))
 
 const say = (text: string) => (notice.value = { tone: 'success', text })
 const complain = (cause: unknown) => (notice.value = { tone: 'error', text: describeError(cause) })
@@ -87,6 +91,8 @@ async function load() {
     for (const { id: trackId } of before)
       if (!here.has(trackId)) {
         ticked.delete(trackId)
+        changes.value.delete(trackId)
+        picked.value?.delete(trackId)
         downloads.forget(downloadKey('event', trackId))
       }
     loadError.value = ''
@@ -125,7 +131,7 @@ async function act(request: () => Promise<unknown>) {
 /** Matching needs no button. It reads the collection with Rekordbox closed, so
     it runs when the event opens and again when Rekordbox quits. */
 async function rematch() {
-  if (status.rbOpen || status.recoveryPending || !(counts.value.find || counts.value.choose)) return
+  if (unfinished.value || status.rbOpen || status.recoveryPending || !(counts.value.find || counts.value.choose)) return
   // without its drive, every track would be taken for missing
   if (status.unavailablePaths.length) return
   try {
@@ -184,7 +190,10 @@ const view = place.views[id]
 const filter = ref<WorkFilter>(view?.filter ?? 'all')
 const query = ref(view?.query ?? '')
 const BY_LEADS: WorkFilter[] = ['failed', 'busy', 'get', 'find']
-const visible = computed(() => visibleRows(rows.value, filter.value, query.value))
+/** what the last reading of the playlist moved, until the next one */
+const changes = ref(new Map((view?.changes ?? []).map((one) => [one.track_id, one])))
+const changed = computed(() => rows.value.filter((row) => changes.value.has(row.id)))
+const visible = computed(() => visibleRows(rows.value, filter.value, query.value, changes.value))
 function showAll() {
   filter.value = 'all'
   query.value = ''
@@ -192,11 +201,28 @@ function showAll() {
 // the last track of a group was dealt with: back to the whole set
 watch([rows, loaded], () => {
   if (!loaded.value) return
-  if (filter.value !== 'all' && !numberOf(filter.value)) filter.value = 'all'
+  const { value } = filter
+  if (value !== 'all' && !(value === 'changes' ? changed.value.length : numberOf(value))) filter.value = 'all'
 })
 
 /** A line under the track when its state needs explaining. */
-function note({ track, work }: EventRow): string {
+function note(row: EventRow): string {
+  const change = filter.value === 'changes' ? changeNote(row.track, changes.value.get(row.id)) : ''
+  return [change, stateNote(row)].filter(Boolean).join('\n')
+}
+function changeNote(track: EventTrack, change?: PlaylistChange): string {
+  if (!change) return ''
+  const was = change.was && trackName(change.was)
+  // gone from the playlist, and from nowhere else
+  if (change.kind === 'removed' && track.status === 'removed_upstream')
+    return t(track.prior_status === 'applied' ? 'events.change.stillApplied' : 'events.change.removed')
+  if (change.kind === 'removed') return t('events.change.kept')
+  return [
+    change.kind === 'updated' && was ? '' : t(`events.change.${change.kind}`),
+    was && t('events.change.was', { name: was }),
+  ].filter(Boolean).join(' ')
+}
+function stateNote({ track, work }: EventRow): string {
   const state = stateOf(track)
   if (groupOf(track.status) === 'find') return work === 'busy' ? '' : acquisitionError(state?.error)
   if (track.duplicates_collection)
@@ -259,7 +285,12 @@ watch([filter, query], async () => {
 })
 onBeforeUnmount(() => {
   if (loaded.value && place.events[id])
-    place.views[id] = { filter: filter.value, query: query.value, scroll: list.place() }
+    place.views[id] = {
+      filter: filter.value,
+      query: query.value,
+      scroll: list.place(),
+      changes: [...changes.value.values()],
+    }
 })
 
 // --- the panel beside the list ----------------------------------------------
@@ -334,6 +365,33 @@ watch(active, (row, previous) => {
     closePanel()
 })
 
+// --- choosing tracks to take out -------------------------------------------
+/** ids ticked, kept whatever the filter and the search show; null = not
+    choosing */
+const picked = ref<Set<number> | null>(null)
+const pickedRows = computed(() => rows.value.filter((row) => picked.value?.has(row.id) && removable(row)))
+const pickable = computed(() => visible.value.filter((row) => removable(row) && !picked.value?.has(row.id)))
+function startPicking() {
+  panel.value = null
+  picked.value = new Set()
+  void focusRow()
+}
+/** The button goes away with the last track to tick: the keyboard is put back
+    in the list instead of being lost. */
+function pickShown() {
+  picked.value = new Set([...(picked.value ?? []), ...pickable.value.map((row) => row.id)])
+  void focusRow()
+}
+function stopPicking() {
+  picked.value = null
+  void focusRow()
+}
+function pick(row: EventRow) {
+  go(row)
+  if (!removable(row) || !picked.value) return
+  if (!picked.value.delete(row.id)) picked.value.add(row.id)
+}
+
 function chooseEvent(eventId: number) {
   panel.value = null
   emit('select', eventId)
@@ -353,11 +411,15 @@ function onListKey(event: KeyboardEvent) {
     if (panel.value !== 'queue') panel.value = null
     go(visible.value[to])
     void focusRow()
+  } else if (picked.value && [' ', 'Enter'].includes(event.key)) {
+    event.preventDefault()
+    pick(visible.value[reach.value])
   } else if (event.key === 'Enter' && !(event.target as Element).closest('button')) {
     event.preventDefault()
     open(visible.value[reach.value])
   } else if (event.key === 'Escape') {
     if (panel.value) closePanel()
+    else if (picked.value) stopPicking()
     else if (query.value || filter.value !== 'all') {
       showAll()
       void focusRow()
@@ -381,7 +443,7 @@ function onFind(event: KeyboardEvent) {
 
 // --- the next thing to do ---------------------------------------------------
 const next = computed(() =>
-  loaded.value && !loadError.value && !status.recoveryPending ? nextAction(rows.value) : null,
+  loaded.value && !loadError.value && !status.recoveryPending && !unfinished.value ? nextAction(rows.value) : null,
 )
 const nextLabel = computed(() => {
   if (!next.value) return ''
@@ -492,9 +554,28 @@ function remove({ track }: EventRow) {
   if (track.status === 'applied' || track.status === 'removed_upstream') removing.value = [track.id]
   else void act(() => api.delete(`${root}/tracks/${track.id}`))
 }
-function onRemoved(n: number) {
+function onRemoved(n: number, kept: number) {
   removing.value = null
-  void refresh(t('events.removed', n)).then(lookUnlisted)
+  picked.value = null
+  const text = [t('events.removed', n), kept && t('events.filesKept', kept)].filter(Boolean).join(' ')
+  void refresh(text).then(lookUnlisted)
+}
+/** The engine stopped answering, or the write was cut: the list says what is
+    known, and the diagnosis what is not. */
+function onInterrupted() {
+  removing.value = null
+  picked.value = null
+  status.diagnosing = status.recovery !== null
+  void refresh().then(lookUnlisted)
+}
+/** Checked again by the engine: a file something uses since is not taken. */
+async function trashUnlisted() {
+  const files = unlisted.value
+  await act(async () => {
+    const done = await api.post<{ removed_files: string[]; permanently: boolean }>(
+      `${root}/unlisted/trash`, { files })
+    say(t(done.permanently ? 'events.unlistedErased' : 'events.unlistedTrashed', done.removed_files.length))
+  })
 }
 function decide(row: EventRow, verb: 'keep' | 'restore') {
   closePanel()
@@ -502,14 +583,27 @@ function decide(row: EventRow, verb: 'keep' | 'restore') {
 }
 
 async function refreshPlaylist() {
+  let read = false
   await act(async () => {
-    const { added, updated, removed } = await api.post<Record<string, number>>(`${root}/refresh`)
+    const told = await api.post<PlaylistRefresh>(`${root}/refresh`)
+    read = true
+    changes.value = new Map(told.changes.map((one) => [one.track_id, one]))
+    const parts = (['added', 'updated', 'returned', 'removed'] as const).flatMap((kind) => {
+      const n = told.changes.filter((one) => one.kind === kind).length
+      return n ? [t(`events.refreshedParts.${kind}`, n)] : []
+    })
     say(
-      added || updated || removed
-        ? t('events.refreshed', { added, removed })
-        : t('events.refreshedNothing'),
+      [
+        parts.length ? t('events.refreshed', { changes: parts.join(', ') }) : t('events.refreshedNothing'),
+        told.set_aside && t('events.refreshedAside', told.set_aside),
+      ].filter(Boolean).join(' '),
     )
   })
+  // the rows are there now: straight to what moved, unless nothing was read
+  if (read && changed.value.length) {
+    query.value = ''
+    filter.value = 'changes'
+  }
 }
 async function pin() {
   notice.value = null
@@ -524,12 +618,12 @@ async function openFolder() {
   if (props.event.staging_dir) await revealInFolder(`${props.event.staging_dir}/audio`)
 }
 /** files of the folder that no track uses any more: kept, and never hidden */
-const unlisted = ref<string[]>([])
+const unlisted = ref<UnlistedFile[]>([])
 /** Reads only, unlike `pickUpFiles`: cheap enough to follow each action. */
 async function lookUnlisted() {
   if (!props.event.staging_dir) return
   try {
-    const { unlisted: files = [] } = await api.get<{ unlisted?: string[] }>(`${root}/unlisted`)
+    const { unlisted: files = [] } = await api.get<{ unlisted?: UnlistedFile[] }>(`${root}/unlisted`)
     unlisted.value = files
     if (!files.length && panel.value === 'files') closePanel()
   } catch {
@@ -537,7 +631,7 @@ async function lookUnlisted() {
   }
 }
 async function pickUpFiles() {
-  if (props.event.staging_dir && !status.recoveryPending) {
+  if (props.event.staging_dir && !status.recoveryPending && !unfinished.value) {
     try {
       const { claimed } = await api.post<{ claimed: EventTrack[] }>(`${root}/claim`)
       if (claimed.length) await refresh(t('events.filesAdded', claimed.length))
@@ -587,32 +681,42 @@ onBeforeUnmount(unlisten)
           <Icon name="download" />{{ t('queue.title') }}
         </button>
         <MenuButton :label="t('common.more')">
-          <button role="menuitem" :disabled="status.recoveryPending" @click="pin">
-            {{ t(event.pinned ? 'events.unpin' : 'events.pin') }}
-          </button>
-          <button role="menuitem" :disabled="status.recoveryPending" @click="emit('edit')">{{ t('events.edit') }}</button>
-          <hr />
-          <button v-if="followsPlaylist(event)" role="menuitem" :disabled="status.recoveryPending" @click="refreshPlaylist">
+          <template v-if="!unfinished">
+            <button role="menuitem" :disabled="status.recoveryPending" @click="pin">
+              {{ t(event.pinned ? 'events.unpin' : 'events.pin') }}
+            </button>
+            <button role="menuitem" :disabled="status.recoveryPending" @click="emit('edit')">{{ t('events.edit') }}</button>
+            <hr />
+          </template>
+          <button v-if="followsPlaylist(event) && !unfinished" role="menuitem" :disabled="status.recoveryPending" @click="refreshPlaylist">
             {{ t('events.refresh') }}
           </button>
-          <button v-if="event.staging_dir" role="menuitem" @click="openFolder">
+          <button v-if="event.staging_dir && !unfinished" role="menuitem" @click="openFolder">
             {{ t('events.addFiles') }}
           </button>
           <button
-            v-if="counts.ready && next?.kind !== 'ready' && !numberOf('busy') && !loadError && !status.recoveryPending"
+            v-if="!unfinished && counts.ready && next?.kind !== 'ready' && !numberOf('busy') && !loadError && !status.recoveryPending"
             role="menuitem"
             @click="applying = true"
           >
             {{ t('next.ready', counts.ready) }}
           </button>
-          <hr />
+          <hr v-if="!unfinished" />
+          <button
+            v-if="rows.some(removable) && !unfinished"
+            role="menuitem"
+            :disabled="status.recoveryPending"
+            @click="startPicking"
+          >
+            {{ t('events.pickToRemove') }}
+          </button>
           <button class="danger" role="menuitem" :disabled="status.recoveryPending" @click="emit('delete')">
             {{ t('events.delete') }}
           </button>
         </MenuButton>
       </header>
 
-      <div v-if="rows.length || unlisted.length" class="meter" role="group" :aria-label="t('work.label')">
+      <div v-if="!unfinished && (rows.length || unlisted.length)" class="meter" role="group" :aria-label="t('work.label')">
         <button
           v-if="size"
           class="filter figures dim"
@@ -636,6 +740,14 @@ onBeforeUnmount(unlisten)
             <Icon :name="LOOKS[work][0]" />{{ t(`work.count.${work}`, numberOf(work)) }}
           </button>
         </template>
+        <button
+          v-if="changed.length"
+          class="filter play"
+          :aria-pressed="filter === 'changes'"
+          @click="filter = filter === 'changes' ? 'all' : 'changes'"
+        >
+          <Icon name="refresh" />{{ t('work.count.changes', changed.length) }}
+        </button>
         <button v-if="filter !== 'all'" class="filter" @click="filter = 'all'">
           <Icon name="close" />{{ t('work.all') }}
         </button>
@@ -647,7 +759,7 @@ onBeforeUnmount(unlisten)
         >
           <Icon name="alert" />{{ t('events.unlisted', unlisted.length) }}
         </button>
-        <template v-if="filter === 'left'">
+        <template v-if="filter === 'left' && !picked">
           <span class="spacer" />
           <button class="btn-quiet" :disabled="status.recoveryPending" @click="removing = left.map((row) => row.id)">
             {{ t('events.removeAll', left.length) }}
@@ -656,7 +768,7 @@ onBeforeUnmount(unlisten)
         </template>
       </div>
 
-      <AddTracks :event-id="event.id" @added="onAdded">
+      <AddTracks v-if="!unfinished" :event-id="event.id" @added="onAdded">
         <span v-if="rows.length" class="icon-field search">
           <Icon name="search" />
           <input
@@ -673,7 +785,14 @@ onBeforeUnmount(unlisten)
         </span>
       </AddTracks>
 
-      <div v-if="loadError" class="empty">
+      <div v-if="unfinished" class="empty">
+        <h2>{{ t('events.unfinished') }}</h2>
+        <p>{{ t('events.unfinishedBody') }}</p>
+        <button class="btn-danger" :disabled="status.recoveryPending" @click="emit('delete')">
+          {{ t('events.finishDeletion') }}
+        </button>
+      </div>
+      <div v-else-if="loadError" class="empty">
         <p role="alert">{{ loadError }}</p>
         <button class="btn-secondary" @click="load">{{ t('common.retry') }}</button>
       </div>
@@ -688,6 +807,7 @@ onBeforeUnmount(unlisten)
           role="grid"
           :aria-label="t('events.tracksOf', { name: event.name })"
           :aria-rowcount="visible.length + 1"
+          :aria-multiselectable="picked ? true : undefined"
           @keydown="onListKey"
         >
           <div class="table-head" role="row" aria-rowindex="1">
@@ -706,14 +826,26 @@ onBeforeUnmount(unlisten)
               role="row"
               :tabindex="item.index === reach ? 0 : -1"
               :aria-rowindex="item.index + 2"
-              :aria-selected="row.id === activeId"
+              :aria-selected="picked ? picked.has(row.id) : row.id === activeId"
               :data-index="item.index"
               :data-id="row.id"
               :data-selected="row.id === activeId"
               :style="rowStyle(item)"
-              @click="open(row, false)"
+              @click="picked ? pick(row) : open(row, false)"
             >
-              <span role="gridcell" class="n dim">{{ row.n }}</span>
+              <span role="gridcell" class="n dim">
+                <!-- the row is what one presses, with the mouse or the keyboard -->
+                <input
+                  v-if="picked"
+                  type="checkbox"
+                  class="tick"
+                  tabindex="-1"
+                  aria-hidden="true"
+                  :checked="picked.has(row.id)"
+                  :disabled="!removable(row)"
+                />
+                <template v-else>{{ row.n }}</template>
+              </span>
               <span role="gridcell" class="track">
                 <TrackSleeve :title="row.track.title" :artist="row.track.artist" :cover="row.track.cover_url" />
                 <span class="names">
@@ -764,7 +896,29 @@ onBeforeUnmount(unlisten)
       </div>
 
       <NoticeBar class="outcome" :notice="notice" @close="notice = null" />
-      <footer v-if="size && !inPanel && !loadError && !status.recoveryPending" class="next">
+      <footer v-if="picked" class="next">
+        <span class="cut" role="status">
+          {{ t('events.picked', pickedRows.length) }}
+          <span v-if="hiddenOf(pickedRows)" class="cue">{{ t('events.pickedHidden', hiddenOf(pickedRows)) }}</span>
+        </span>
+        <button
+          v-if="pickable.length"
+          class="btn-quiet"
+          @click="pickShown"
+        >
+          {{ t('events.pickShown', pickable.length) }}
+        </button>
+        <span class="spacer" />
+        <button class="btn-secondary" @click="stopPicking">{{ t('common.cancel') }}</button>
+        <button
+          class="btn-primary"
+          :disabled="!pickedRows.length || status.recoveryPending"
+          @click="removing = pickedRows.map((row) => row.id)"
+        >
+          {{ t('events.reviewRemoval') }}
+        </button>
+      </footer>
+      <footer v-else-if="size && !unfinished && !inPanel && !loadError && !status.recoveryPending" class="next">
         <span class="dim cut" role="status">
           {{ filter !== 'all' || query ? t('events.visible', visible.length) : t('events.tracks', size) }}
         </span>
@@ -796,10 +950,13 @@ onBeforeUnmount(unlisten)
     <SidePanel v-else-if="panel === 'files'" :title="t('events.unlistedTitle')" @close="closePanel">
       <p class="dim">{{ t('events.unlistedBody') }}</p>
       <ul class="files">
-        <li v-for="path in unlisted" :key="path">{{ fileName(path) }}</li>
+        <li v-for="{ path } in unlisted" :key="path">{{ fileName(path) }}</li>
       </ul>
       <template #foot>
         <button class="btn-secondary" @click="openFolder">{{ t('events.openFolder') }}</button>
+        <button class="btn-danger" :disabled="status.recoveryPending" @click="trashUnlisted">
+          {{ t('events.trashUnlisted', unlisted.length) }}
+        </button>
       </template>
     </SidePanel>
     <QueuePanel
@@ -856,6 +1013,7 @@ onBeforeUnmount(unlisten)
       :track-ids="removing"
       @close="removing = null"
       @removed="onRemoved"
+      @interrupted="onInterrupted"
     />
   </section>
 </template>
@@ -1002,6 +1160,11 @@ h1 {
   grid-column: 2 / -1;
   padding-left: 40px; /* under the title, clear of the sleeve */
   white-space: pre-line;
+}
+.tick {
+  display: block;
+  margin: 0;
+  pointer-events: none;
 }
 .none {
   margin-top: 48px;

@@ -8,6 +8,8 @@ export const en = {
     loading: 'Loading…',
     retry: 'Try again',
     cancel: 'Cancel',
+    checked: 'Check complete. Read what follows before you confirm.',
+    checkedBlocked: 'Check complete. At least one thing has to be settled first.',
     close: 'Close',
     closePanel: 'Close the panel',
     save: 'Save',
@@ -151,6 +153,7 @@ export const en = {
       ready: '{n} to apply | {n} to apply',
       left: '{n} left the playlist | {n} left the playlist',
       ignored: '{n} set aside | {n} set aside',
+      changes: '{n} change | {n} changes',
     },
   },
   next: {
@@ -220,11 +223,41 @@ export const en = {
     unlisted: '{n} file outside the list | {n} files outside the list',
     unlistedTitle: 'Files outside the list',
     unlistedBody:
-      'No track of this event uses these files. Syncbox keeps them until you take them out of the folder, or delete the event.',
+      'Nothing uses these files: no track of this event or another one, and nothing in Rekordbox. Syncbox keeps them until you throw them away, or delete the event.',
+    trashUnlisted: 'Move {n} file to the trash | Move {n} files to the trash',
+    unlistedTrashed: '{n} file moved to the trash. | {n} files moved to the trash.',
+    unlistedErased: '{n} file deleted for good. | {n} files deleted for good.',
+    filesKept:
+      '{n} file stayed in the folder: see the files outside the list. | {n} files stayed in the folder: see the files outside the list.',
+    unfinished: 'Deletion to finish',
+    unfinishedBody: 'Deleting this event was cut short. Syncbox checks what is done first, and does not do it again.',
+    finishDeletion: 'Finish deleting…',
+    pickToRemove: 'Select tracks to remove…',
+    picked: '{n} track selected | {n} tracks selected',
+    pickedHidden: '{n} of them out of view | {n} of them out of view',
+    pickShown: 'Select {n} track shown | Select the {n} tracks shown',
+    reviewRemoval: 'Review the removal…',
     openFolder: 'Open the folder',
     filesAdded: '{n} file from the folder added. | {n} files from the folder added.',
     removed: '{n} track removed from the event. | {n} tracks removed from the event.',
-    refreshed: 'Playlist read again: {added} new, {removed} gone.',
+    refreshed: 'Playlist read again: {changes}.',
+    refreshedParts: {
+      added: '{n} new | {n} new',
+      updated: '{n} updated | {n} updated',
+      returned: '{n} back | {n} back',
+      removed: '{n} gone | {n} gone',
+    },
+    refreshedAside:
+      '{n} track you refused or removed stays out. | {n} tracks you refused or removed stay out.',
+    change: {
+      added: 'Added to the playlist.',
+      updated: 'Length or reference updated.',
+      returned: 'Back in the playlist.',
+      removed: 'Left the playlist. Your choice: keep it or remove it.',
+      stillApplied: 'Left the playlist, still in Rekordbox. Your choice: keep it or remove it.',
+      kept: 'Left the playlist, kept here.',
+      was: 'Before: {name}',
+    },
     refreshedNothing: 'The playlist has not changed.',
     pin: 'Pin to the top',
     unpin: 'Unpin',
@@ -468,16 +501,39 @@ export const en = {
   },
   deleteEvents: {
     titleOne: 'Delete “{name}”?',
+    titleResume: 'Finish deleting “{name}”?',
     title: 'Delete {n} event? | Delete {n} events?',
     planning: 'Checking what would be deleted, {n} of {total}…',
     playlist:
       'The event leaves Rekordbox with its playlist and its tag. | The events leave Rekordbox with their playlists and their tags.',
+    unsent:
+      'Never sent to Rekordbox: the event only leaves Syncbox. | Never sent to Rekordbox: {n} events only leave Syncbox.',
     tracksDeleted:
-      '{n} track downloaded for it and used nowhere else is deleted, with its file. | {n} tracks downloaded for them and used nowhere else are deleted, with their files.',
+      '{n} track added by Syncbox and used nowhere else is deleted, with its file. | {n} tracks added by Syncbox and used nowhere else are deleted, with their files.',
     tracksMoved:
-      '{n} track you also tagged otherwise is kept: its file moves to your collection. | {n} tracks you also tagged otherwise are kept: their files move to your collection.',
+      '{n} track used elsewhere too is kept: its file moves to your collection. | {n} tracks used elsewhere too are kept: their files move to your collection.',
+    keptFor: '(used by {names})',
     tracksKept: '{n} track you already had does not move. | {n} tracks you already had do not move.',
+    looseFiles:
+      '{n} other file of the folder goes to the trash too: never sent, set aside or outside the list. | {n} other files of the folder go to the trash too: never sent, set aside or outside the list.',
     backup: 'Syncbox backs up Rekordbox first.',
+    backupNoAudio:
+      'Syncbox backs up Rekordbox first, but not the audio: to get a file back, take it out of the trash.',
+    resumeCleanup:
+      'Rekordbox is already up to date for “{name}” and will not be changed. Only the folder of the event is left to empty.',
+    resumeRetry: 'A deletion was cut short before writing to Rekordbox. This is what it would do now.',
+    left:
+      '{n} file stays in this folder, which Syncbox will not show any more: | {n} files stay in this folder, which Syncbox will not show any more:',
+    leftBecause: {
+      added: '(added since)',
+      changed: '(changed since)',
+      used: '(Rekordbox still plays it from here)',
+      copy_missing: '(its copy in your collection is missing or has changed)',
+    },
+    finish: 'Finish the cleanup',
+    cut: 'Rekordbox is up to date, but the folder could not be emptied to the end. Only this cleanup is left: check what follows, then confirm.',
+    stale: 'Something changed since this was checked. Nothing was deleted: read what follows, then confirm again.',
+    lost: 'Syncbox has stopped answering. The deletion may have happened, in full or in part: the list will tell as soon as it is back.',
     files: 'Show the file that goes to the trash | Show the {n} files that go to the trash',
     blocked: '“{name}” cannot be deleted yet.',
     issue: {
@@ -486,6 +542,8 @@ export const en = {
         '{track} should be kept, but its file is gone. Find the file or remove the track in Rekordbox.',
       unsafe_retained_source:
         '{track} should be kept, but does not point at a normal file. Fix or remove it in Rekordbox.',
+      used_elsewhere:
+        '{track} is stored in this folder and is also used by: {names}. Send it or remove it there, then try again.',
     },
     changed:
       'Deleting the previous event changed what the next one would delete. Check the new figures, then confirm again.',
@@ -497,23 +555,38 @@ export const en = {
     title: 'Remove {n} track from “{name}”? | Remove {n} tracks from “{name}”?',
     fate: {
       delete_with_event:
-        'Downloaded for this event and used nowhere else: deleted from Rekordbox, with its file. | Downloaded for this event and used nowhere else: deleted from Rekordbox, with their files.',
+        'Added for this event and used nowhere else: deleted from Rekordbox, its file goes to the trash. | Added for this event and used nowhere else: deleted from Rekordbox, their files go to the trash.',
+      entry_only:
+        'Deleted from Rekordbox. No file goes to the trash: it is still used elsewhere, or already gone. | Deleted from Rekordbox. No file goes to the trash: they are still used elsewhere, or already gone.',
       never_applied:
         'Never written to Rekordbox: only the downloaded file goes to the trash. | Never written to Rekordbox: only the downloaded files go to the trash.',
       keep_in_place:
-        'Stays in your collection, without the tag of the event. | Stay in your collection, without the tag of the event.',
+        'You already had it: stays in your collection with its file and its cue points, without the tag of the event. | You already had them: stay in your collection with their files and their cue points, without the tag of the event.',
+      file_kept:
+        'Never written to Rekordbox. Its file stays: it is still used elsewhere. | Never written to Rekordbox. Their files stay: they are still used elsewhere.',
+      list_only:
+        'Never written to Rekordbox: leaves the list, no file moves. | Never written to Rekordbox: leave the list, no file moves.',
+      already_out:
+        'Has lost the tag of the event in Rekordbox already: leaves the list, nothing else changes. | Have lost the tag of the event in Rekordbox already: leave the list, nothing else changes.',
       shared:
         'Leaves the list, nothing else changes: another track of the event uses the same file. | Leave the list, nothing else changes: other tracks of the event use the same files.',
     },
+    usedBy: '(used by {names})',
+    changed: 'Something changed since this was checked. Nothing was removed: read what follows, then confirm again.',
+    lost: 'Syncbox stopped answering. The removal may have happened: the list will tell as soon as it is back.',
     issue: {
       retained_by_other_mytag:
         '{track} also has other tags in Rekordbox ({tags}). It cannot be removed as long as it has them.',
+      in_playlists: '{track} is also in Rekordbox playlists ({names}). It cannot be removed as long as it is there.',
+      used_elsewhere: '{track} is also used by: {names}. It cannot be removed from here for now.',
       missing_retained_source: '{track} should be kept, but its file is gone.',
       unsafe_retained_source: '{track} should be kept, but does not point at a normal file.',
       active_acquisition: '{track} is still downloading. Wait for it to finish.',
     },
     option: {
       remove_other_mytag: 'Remove its other tags in Rekordbox, then try again.',
+      remove_from_playlists: 'Take it out of these playlists in Rekordbox, then try again.',
+      remove_there: 'Remove it there first, then try again.',
       delete_event: 'Or delete the whole event: the file then moves to your collection.',
       relink_in_rekordbox: 'Find the file again in Rekordbox, then try again.',
       remove_from_rekordbox: 'Remove the track in Rekordbox, then try again.',
@@ -677,6 +750,7 @@ export const en = {
       event: 'Sending “{name}”, {n} track | Sending “{name}”, {n} tracks',
       library: 'Sending the library, {n} track | Sending the library, {n} tracks',
       duplicate: 'Merging {n} copy | Merging {n} copies',
+      removal: 'Removal from “{name}”, {n} track | Removal from “{name}”, {n} tracks',
       null: 'Unidentified operation',
     },
     andMore: '{shown} and {n} more',
@@ -688,7 +762,8 @@ export const en = {
     checking: 'Checking…',
     repaired: 'Rekordbox had received these changes. Syncbox brought its links up to date and sent nothing again.',
     uncommitted: 'Rekordbox received nothing and did not change. Start again when you like.',
-    accepted: 'You accepted what Rekordbox holds now. Linked: {kept}. Left as they were: {left}. Nothing was written to Rekordbox.',
+    accepted: 'You accepted what Rekordbox holds now. Confirmed: {kept}. Left as they were: {left}. Nothing was written to Rekordbox.',
+    filesLeft: 'If any file was to go to the trash, it stayed in the folder of the event, among its files outside the list.',
     stuck: 'You can go back to the backup made just before. What you changed in Rekordbox since then will be lost.',
     manual: {
       offer: 'Checking again will probably not be enough. Look at what Rekordbox holds yourself, then accept it.',
@@ -696,6 +771,7 @@ export const en = {
       open: 'Look at them one by one',
       trackIntro: 'This is what Rekordbox holds now. For each track, say whether it is the right one.',
       copyIntro: 'This is what Rekordbox holds now. For each copy, say whether it was replaced.',
+      removalIntro: 'This is what Rekordbox holds now. For each track, say whether it was removed.',
       keeper: 'Copy kept: {name}',
       found: 'Rekordbox: {name}',
       fileMissing: 'Its audio file cannot be found.',
@@ -703,6 +779,8 @@ export const en = {
       trackLeave: 'Leave it to send',
       copyRight: 'Replaced',
       copyLeave: 'Leave it as it is',
+      removalRight: 'Removed',
+      removalLeave: 'Leave it in the event',
       state: {
         track: {
           applied: 'In Rekordbox, with its tag',
@@ -710,6 +788,11 @@ export const en = {
           unlisted: 'In Rekordbox, but the playlist of the event is gone or has changed. The next send puts it back.',
           absent: 'Not in Rekordbox',
           changed: 'Changed in Syncbox since it was sent',
+        },
+        removal: {
+          applied: 'Not linked to this event in Rekordbox any more',
+          present: 'Still in Rekordbox with the tag of the event',
+          changed: 'Changed in Syncbox since the removal',
         },
         copy: {
           applied: 'Removed from Rekordbox',
@@ -741,6 +824,7 @@ export const en = {
     link_journal_unreadable: 'The record of this operation cannot be read, so its tracks cannot be listed. The backup made just before is still there.',
     storage_unavailable: 'Nothing was written. The music folder is not there any more: plug its disk back in, then try again.',
     database_unavailable: 'Nothing was written. The Rekordbox collection is not in its place any more: plug its disk back in, then try again.',
+    event_deletion_unfinished: 'Deleting this event was cut short. Finish it first.',
     event_name_taken: 'An event, or a Rekordbox tag, already has this name. Give it another one.',
     duplicate_incompatible_metadata: 'The track details conflict or are incomplete. Check the recordings in Rekordbox.',
     duplicate_multiple_cued_tracks: 'Several copies have cue points. Merging would leave some behind.',

@@ -13,7 +13,8 @@ export const WORKS = ['unknown', 'failed', 'busy', 'get', 'choose', 'find', 'rea
 /** get = Syncbox can download it, find = only the user can, unknown = its write
     to Rekordbox was cut short and is not checked yet */
 export type Work = (typeof WORKS)[number] | 'applied'
-export type WorkFilter = Work | 'all'
+/** changes = what the last reading of the Spotify playlist moved */
+export type WorkFilter = Work | 'all' | 'changes'
 
 /** The same icon and colour for the same work, on a row and in the figures. */
 export const LOOKS: Record<Work, [icon: IconName, tone: string]> = {
@@ -70,16 +71,25 @@ export const downloadsOf = (rows: EventRow[], stateOf: (track: EventTrack) => Ac
     return work === 'busy' || work === 'failed' || (work === 'find' && phase === 'failed')
   })
 
+/** What can be ticked to be taken out: not a track something is happening to,
+    nor one already set aside. */
+export const removable = ({ work }: EventRow) => work !== 'busy' && work !== 'unknown' && work !== 'ignored'
+
 export const inSet = ({ work }: EventRow) => work !== 'left' && work !== 'ignored'
 
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
 /** `query` is a number, a title or an artist, with or without its accents. */
-export function visibleRows(rows: EventRow[], filter: WorkFilter, query: string): EventRow[] {
+export function visibleRows(
+  rows: EventRow[],
+  filter: WorkFilter,
+  query: string,
+  changes?: Map<number, unknown>,
+): EventRow[] {
   const words = plain(query).trim()
   return rows.filter(
     (row) =>
-      (filter === 'all' ? inSet(row) : row.work === filter) &&
+      (filter === 'all' ? inSet(row) : filter === 'changes' ? changes?.has(row.id) : row.work === filter) &&
       (!words ||
         (row.n !== null && (words === String(row.n) || words === `#${row.n}`)) ||
         plain([row.track.title, row.track.artist, row.track.matched_version?.title,

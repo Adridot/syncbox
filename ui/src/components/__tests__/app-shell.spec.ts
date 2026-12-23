@@ -193,7 +193,7 @@ test('what nothing can prove is looked at track by track, then accepted', async 
   await flushPromises()
   expect(calls.filter((call) => call.path.endsWith('/accept')).at(-1)?.body)
     .toEqual({ token: 'second', choices: { 1: false, 2: true } })
-  expect(modal().text()).toContain('Linked: 1. Left as they were: 1. Nothing was written')
+  expect(modal().text()).toContain('Confirmed: 1. Left as they were: 1. Nothing was written')
   expect(wrapper.find('.no-folders[role="alert"]').exists()).toBe(false)
   wrapper.unmount()
 })

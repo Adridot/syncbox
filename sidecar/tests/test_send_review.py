@@ -34,7 +34,7 @@ def _three_ready(tmp_path, monkeypatch):
     deps = demo.deps_in(tmp_path, writable=True)
     collection = tmp_path / "collection.db"
     demo.use_collection(collection, patch=monkeypatch.setattr)
-    client = TestClient(api.build_app(deps))
+    client = TestClient(api.build_app(deps), base_url="http://127.0.0.1")
     event = client.get(ROOT).json()
     audio = Path(event["staging_dir"]) / "audio"
     mirage = next(t for t in event["tracks"] if t["title"] == "Mirage")

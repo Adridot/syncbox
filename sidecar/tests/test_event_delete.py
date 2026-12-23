@@ -31,6 +31,12 @@ def conn(tmp_path):
     connection.close()
 
 
+@pytest.fixture(autouse=True)
+def nothing_played(monkeypatch):
+    """No collection here: test_remove_review.py has a real one."""
+    monkeypatch.setattr(event_delete, "_still_played", lambda *args: {})
+
+
 def _plan(event, staging_file: Path | None = None) -> dict:
     artifacts = [str(staging_file)] if staging_file is not None else []
     cleanup_files = (
@@ -40,7 +46,7 @@ def _plan(event, staging_file: Path | None = None) -> dict:
     )
     return {
         "dry_run": True,
-        "plan_version": 1,
+        "plan_version": event_delete.DELETE_PLAN_VERSION,
         "event_id": event["id"],
         "event_name": event["name"],
         "fingerprint": [["1", "2"]],
@@ -51,6 +57,7 @@ def _plan(event, staging_file: Path | None = None) -> dict:
         "xml_artifacts": [],
         "staging_artifacts": artifacts,
         "expected_file_deletions": artifacts,
+        "unresolved": [],
         "validation": {
             "db_fingerprint": [["1", "2"]],
             "sources": [],
@@ -185,7 +192,7 @@ def test_plan_rejects_staging_or_collection_symlink_escape(tmp_path):
     }
     with pytest.raises(event_delete.EventMigrationError, match="symbolic link"):
         event_delete.build_plan(
-            lambda *args: [], event, storage, tmp_path / "master.db", [["1", "2"]]
+            lambda *args: [], event, storage, tmp_path / "master.db", [["1", "2"]], ({}, {})
         )
 
     staging_link.unlink()
@@ -196,7 +203,7 @@ def test_plan_rejects_staging_or_collection_symlink_escape(tmp_path):
     )
     with pytest.raises(event_delete.EventMigrationError, match="symbolic-link"):
         event_delete.build_plan(
-            lambda *args: [], event, storage, tmp_path / "master.db", [["1", "2"]]
+            lambda *args: [], event, storage, tmp_path / "master.db", [["1", "2"]], ({}, {})
         )
 
 
@@ -539,6 +546,8 @@ def test_postcommit_cleanup_keeps_source_when_destination_is_lost(
     plan["tracks"] = [
         {
             "content_id": "10",
+            "title": "Track",
+            "artist": None,
             "source_path": str(source),
             "action": "migrate_to_collection",
             "destination_path": str(destination),
@@ -570,178 +579,92 @@ def test_postcommit_cleanup_keeps_source_when_destination_is_lost(
     assert conn.execute("SELECT 1 FROM events WHERE id = ?", (event["id"],)).fetchone()
 
 
-def test_precommit_crash_state_is_recovered_before_exact_retry(
-    conn, tmp_path, monkeypatch
-):
-    event = create_event(conn, tmp_path / "storage", "Crash recovery")
-    source = Path(event["staging_dir"]) / "track.mp3"
-    source.write_bytes(b"audio")
-    destination = tmp_path / "storage" / "rekordbox" / "Collection" / source.name
-    destination.parent.mkdir(parents=True)
-    shutil.copy2(source, destination)
-    plan = _plan(event, source)
-    plan["tracks"] = [
-        {
-            "content_id": "10",
-            "source_path": str(source),
-            "action": "migrate_to_collection",
-            "destination_path": str(destination),
-            "destination_reused": False,
-        }
-    ]
-    plan["validation"]["sources"] = [
-        {"content_id": "10", **event_delete._file_state(source, with_hash=True)}
-    ]
+def _cut_before_the_commit(conn, event, plan, phase, backup=None):
     conn.execute(
-        "UPDATE events SET delete_plan = ?, delete_committed = 0 WHERE id = ?",
-        (json.dumps(plan), event["id"]),
+        "UPDATE events SET delete_plan = ?, delete_phase = ?, delete_backup = ? WHERE id = ?",
+        (json.dumps(plan), phase, backup and str(backup), event["id"]),
     )
-    monkeypatch.setattr(event_delete, "_db_plan_committed", lambda *args: False)
-    monkeypatch.setattr(event_delete, "read_plan", lambda *args: plan)
-    monkeypatch.setattr(event_delete, "assert_mutation_ready", lambda *args: None)
-    monkeypatch.setattr(event_delete, "fingerprint", lambda *args: (("1", "2"),))
-
-    def remove(path, *, consent_to_permanent_delete=False):
-        Path(path).unlink()
-        return "trashed"
-
-    monkeypatch.setattr(event_delete, "delete_file", remove)
-    assert event_delete.delete_event(
-        conn,
-        tmp_path / "master.db",
-        tmp_path / "backups",
-        FakeCache(),
-        tmp_path / "storage",
-        event,
-        dry_run=True,
-    ) == plan
-    result = event_delete.delete_event(
-        conn,
-        tmp_path / "master.db",
-        tmp_path / "backups",
-        FakeCache(),
-        tmp_path / "storage",
-        event,
-        dry_run=False,
-        plan=plan,
-    )
-    assert result["cleanup_only"] is False
-    assert destination.read_bytes() == b"audio"
-    assert not source.exists()
-    assert conn.execute("SELECT 1 FROM events WHERE id = ?", (event["id"],)).fetchone() is None
 
 
-def test_precommit_support_recovery_requires_a_mutating_phase_receipt(
-    conn, tmp_path, monkeypatch
-):
-    db_path = tmp_path / "live" / "master.db"
-    db_path.parent.mkdir()
-    db_path.write_bytes(b"db")
-    event = create_event(conn, tmp_path / "storage", "Support receipt")
-    support = db_path.parent / "share" / "PIONEER" / "ANLZ0000.DAT"
-    support.parent.mkdir(parents=True)
-    support.write_bytes(b"original")
-    plan = _plan(event)
-    plan["validation"]["support_files"] = [
-        {"role": "anlz", "content_id": "10", **event_delete._file_state(support, with_hash=True)}
-    ]
-    backup_dir = tmp_path / "backups" / "rekordbox-db-20260711-120000"
-    backed = backup_dir / "extra" / support.relative_to(db_path.parent)
-    backed.parent.mkdir(parents=True)
-    shutil.copy2(support, backed)
-    support.write_bytes(b"ambiguous")
-    monkeypatch.setattr(event_delete, "assert_mutation_ready", lambda *args: None)
-    interrupted = {
-        **event,
-        "delete_backup": str(backup_dir),
-        "delete_phase": "backup_ready",
-    }
-
-    with pytest.raises(event_delete.EventMigrationError, match="ambiguous"):
-        event_delete._recover_precommit(interrupted, plan, db_path)
-    assert support.read_bytes() == b"ambiguous"
-
-    interrupted["delete_phase"] = "mutating"
-    event_delete._recover_precommit(interrupted, plan, db_path)
-    assert support.read_bytes() == b"original"
-
-
-def test_stale_resume_does_not_restore_support_files(conn, tmp_path, monkeypatch):
-    db_path = tmp_path / "live" / "master.db"
-    db_path.parent.mkdir()
-    db_path.write_bytes(b"db")
-    event = create_event(conn, tmp_path / "storage", "Stale support")
-    support = db_path.parent / "share" / "PIONEER" / "ANLZ0000.DAT"
-    support.parent.mkdir(parents=True)
-    support.write_bytes(b"original")
-    plan = _plan(event)
-    plan["validation"]["support_files"] = [
-        {"role": "anlz", "content_id": "10", **event_delete._file_state(support, with_hash=True)}
-    ]
-    backup_dir = tmp_path / "backups" / "rekordbox-db-20260711-120000"
-    backed = backup_dir / "extra" / support.relative_to(db_path.parent)
-    backed.parent.mkdir(parents=True)
-    shutil.copy2(support, backed)
-    support.write_bytes(b"interrupted-write")
-    conn.execute(
-        "UPDATE events SET delete_plan = ?, delete_backup = ?, "
-        "delete_phase = 'mutating' WHERE id = ?",
-        (json.dumps(plan), str(backup_dir), event["id"]),
-    )
-    monkeypatch.setattr(event_delete, "_db_plan_committed", lambda *args: False)
-    monkeypatch.setattr(event_delete, "assert_mutation_ready", lambda *args: None)
-    monkeypatch.setattr(event_delete, "fingerprint", lambda *args: (("changed", "db"),))
-
-    with pytest.raises(StaleSnapshotError, match="changed"):
-        event_delete.delete_event(
-            conn,
-            db_path,
-            tmp_path / "backups",
-            FakeCache(),
-            tmp_path / "storage",
-            event,
-            dry_run=False,
-            plan=plan,
-        )
-    assert support.read_bytes() == b"interrupted-write"
-
-
-def test_resume_revalidates_cleanup_files_before_rekordbox_mutation(
-    conn, tmp_path, monkeypatch
-):
-    event = create_event(conn, tmp_path / "storage", "Resume source")
+def test_a_cut_before_the_write_is_planned_again_never_replayed(conn, tmp_path, monkeypatch):
+    event = create_event(conn, tmp_path / "storage", "Planned again")
     staged = Path(event["staging_dir"]) / "track.mp3"
     staged.write_bytes(b"original")
-    plan = _plan(event, staged)
-    plan["tag_id"] = "42"
-    conn.execute(
-        "UPDATE events SET delete_plan = ?, delete_phase = 'planned' WHERE id = ?",
-        (json.dumps(plan), event["id"]),
-    )
+    plan = {**_plan(event, staged), "tag_id": "42"}
+    _cut_before_the_commit(conn, event, plan, "planned")
     staged.write_bytes(b"replacement")
     monkeypatch.setattr(event_delete, "_db_plan_committed", lambda *args: False)
     monkeypatch.setattr(event_delete, "assert_mutation_ready", lambda *args: None)
-    monkeypatch.setattr(event_delete, "fingerprint", lambda *args: (("1", "2"),))
     monkeypatch.setattr(
-        event_delete,
-        "mutate",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("stale cleanup file must abort before mutate")
-        ),
+        event_delete, "read_plan", lambda *args: {**_plan(event, staged), "tag_id": "42"}
     )
 
-    with pytest.raises(StaleSnapshotError, match="file state changed"):
-        event_delete.delete_event(
-            conn,
-            tmp_path / "master.db",
-            tmp_path / "backups",
-            FakeCache(),
-            tmp_path / "storage",
-            event,
-            dry_run=False,
-            plan=plan,
-        )
+    def never(*args, **kwargs):
+        raise AssertionError("an old plan must stop before mutate")
+
+    monkeypatch.setattr(event_delete, "mutate", never)
+    call = lambda **more: event_delete.delete_event(  # noqa: E731
+        conn, tmp_path / "master.db", tmp_path / "backups", FakeCache(), tmp_path / "storage",
+        event, **more)
+    with pytest.raises(StaleSnapshotError, match="stale"):
+        call(dry_run=False, plan=plan)
     assert staged.read_bytes() == b"replacement"
+    # looked at again, it is the event as it stands now, and it can be kept
+    again = call(dry_run=True)
+    assert again["resume"] == "retry"
+    assert again["validation"]["cleanup_files"][0]["size"] == str(len(b"replacement"))
+    row = conn.execute("SELECT delete_plan, delete_phase FROM events").fetchone()
+    assert tuple(row) == (None, None)
+
+
+def test_opening_the_window_never_forgets_a_write_that_may_have_begun(
+    conn, tmp_path, monkeypatch
+):
+    event = create_event(conn, tmp_path / "storage", "In doubt")
+    plan = _plan(event)
+    backup = tmp_path / "backup"
+    _cut_before_the_commit(conn, event, plan, "mutating", backup)
+    monkeypatch.setattr(event_delete, "_db_plan_committed", lambda *args: False)
+    monkeypatch.setattr(event_delete, "read_plan", lambda *args: _plan(event))
+    preview = event_delete.delete_event(
+        conn, tmp_path / "master.db", tmp_path / "backups", FakeCache(), tmp_path / "storage",
+        event)
+    assert preview["resume"] == "retry"
+    row = conn.execute("SELECT delete_plan, delete_phase, delete_backup FROM events").fetchone()
+    assert tuple(row) == (json.dumps(plan), "mutating", str(backup))
+
+
+@pytest.mark.parametrize(
+    ("phase", "moved", "restored"),
+    [("mutating", False, True), ("backup_ready", False, False), ("mutating", True, False)],
+)
+def test_analysis_files_are_restored_only_when_the_difference_is_ours(
+    conn, tmp_path, monkeypatch, phase, moved, restored
+):
+    """Written before the commit, they outlive a cut inside the write. Once
+    Rekordbox has moved on, or if the write never began, they are not ours."""
+    db_path = tmp_path / "live" / "master.db"
+    db_path.parent.mkdir()
+    db_path.write_bytes(b"db")
+    event = create_event(conn, tmp_path / "storage", "Support")
+    support = db_path.parent / "share" / "PIONEER" / "ANLZ0000.DAT"
+    support.parent.mkdir(parents=True)
+    support.write_bytes(b"original")
+    plan = _plan(event)
+    plan["validation"]["support_files"] = [
+        {"role": "anlz", "content_id": "10", **event_delete._file_state(support, with_hash=True)}
+    ]
+    backup = tmp_path / "backups" / "rekordbox-db-20260711-120000"
+    backed = backup / "extra" / support.relative_to(db_path.parent)
+    backed.parent.mkdir(parents=True)
+    shutil.copy2(support, backed)
+    support.write_bytes(b"half-written")
+    monkeypatch.setattr(event_delete, "assert_mutation_ready", lambda *args: None)
+    now = "moved" if moved else "1"
+    monkeypatch.setattr(event_delete, "fingerprint", lambda *args: ((now, "2"),))
+    event_delete._undo_partial_write(
+        conn, {**event, "delete_backup": str(backup), "delete_phase": phase}, plan, db_path)
+    assert support.read_bytes() == (b"original" if restored else b"half-written")
 
 
 def test_precommit_revalidates_cleanup_files_after_migration_copy(tmp_path):

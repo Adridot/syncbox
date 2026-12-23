@@ -26,6 +26,10 @@ from syncbox.safety.statuses import RB_DATA_STATUS_SOFT_DELETED
 log = logging.getLogger(__name__)
 
 
+# sending an event, and taking tracks out of one
+_EVENT_KINDS = ("event", "removal")
+
+
 class LinkRecoveryRequired(RuntimeError):
     """The collection and application databases require reconciliation."""
 
@@ -51,13 +55,13 @@ def describe(conn):
         if plan["kind"] == "duplicate":
             return {**known, "tracks": len(_targets(plan))}
         ids = [row for row, _ in plan["links"]]
-        table = "event_tracks" if plan["kind"] == "event" else "library_tracks"
+        table = "library_tracks" if plan["kind"] == "library" else "event_tracks"
         titles = [title for (title,) in conn.execute(
             f"SELECT title FROM {table} WHERE id IN ({','.join('?' for _ in ids[:5])}) ORDER BY id",
             ids[:5],
         )]
         known |= {"tracks": len(ids), "track_ids": ids, "titles": titles}
-        if plan["kind"] == "event":
+        if plan["kind"] in _EVENT_KINDS:
             (name,) = conn.execute("SELECT name FROM events WHERE id=?", (plan["event"],)).fetchone()
             known |= {"event_id": plan["event"], "name": name}
     except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
@@ -84,6 +88,9 @@ def _digest(value):
 def _targets(plan):
     if plan["kind"] == "duplicate":
         return [plan["keeper"], *plan["losers"]]
+    if plan["kind"] == "removal":
+        # not the links: a track can leave without its entry being touched
+        return sorted(content for content, _ in plan["entries"])
     return sorted({content for _, content in plan["links"]})
 
 
@@ -143,7 +150,7 @@ def _local_state(conn, plan):
     ids = [row for row, _ in plan["links"]]
     if plan["kind"] == "library":
         return _rows(conn.execute, library + "WHERE t.id IN ({ids}) ORDER BY t.id", ids)
-    if plan["kind"] != "event":
+    if plan["kind"] not in _EVENT_KINDS:
         raise ValueError("unknown link operation")
     return [
         _rows(
@@ -247,6 +254,13 @@ def _verify_effects(before, after, plan):
         ):
             raise ValueError("Incomplete duplicate merge")
         return
+    if plan["kind"] == "removal":
+        gone = {row[0] for row in after["djmdContent"] if int(row[2] or 0)}
+        if gone != {content for content, deleted in plan["entries"] if deleted} or any(
+            (content, plan["tag"]) in tags for content, _ in plan["entries"]
+        ):
+            raise ValueError("Incomplete removal")
+        return
     expected = plan.get("memberships", [])
     if plan["kind"] == "event":
         expected = [(content, plan["tag"]) for _, content in plan["links"]]
@@ -264,6 +278,8 @@ def _verify_effects(before, after, plan):
 
 def _files(state, plan, storage_root):
     """Keep the original file identities so a replacement cannot validate a link."""
+    if plan["kind"] == "removal":
+        return []  # nothing is linked: taking a track out needs no audio to be there
     removed = set(plan.get("losers", []))
     if len(state["djmdContent"]) != len(_targets(plan)):
         raise ValueError("missing recording")
@@ -347,6 +363,16 @@ def _publish(conn, plan):
         )
         if event_row.rowcount != 1:
             raise sqlite3.IntegrityError("Missing event")
+    elif plan["kind"] == "removal":
+        # The staged path stays: a file that was not trashed is never adopted back.
+        updated = conn.executemany(
+            "UPDATE event_tracks SET status='removed', content_id=NULL, prior_status=NULL, updated_at=? "
+            "WHERE id=? AND event_id=?",
+            [(plan["now"], row, plan["event"]) for row, _ in plan["links"]],
+        )
+        if updated.rowcount != len(plan["links"]):
+            raise sqlite3.IntegrityError("Incomplete removal")
+        conn.execute("UPDATE events SET status=? WHERE id=?", (plan["status"], plan["event"]))
     else:
         raise ValueError("unknown link operation")
 
@@ -577,6 +603,7 @@ def review(conn, db_path, storage_root):
     else:
         table, done = {
             "event": ("event_tracks", "applied"), "library": ("library_tracks", "imported"),
+            "removal": ("event_tracks", "removed"),
         }[plan["kind"]]
         local = {
             row[0]: row
@@ -590,8 +617,21 @@ def review(conn, db_path, storage_root):
         live = {row[0] for row in _active(state["tags"])}
         tags = {(row[-2], row[-1]) for row in _active(state["djmdSongMyTag"]) if row[-1] in live}
         listed = plan["kind"] != "event" or _event_playlist(state, plan)
+        touched = {content for content, _ in plan.get("entries", [])}
         for row, content in plan["links"]:
             _, title, artist, duration, status, linked = local.get(row, [None] * 6)
+            if plan["kind"] == "removal":
+                # Rekordbox still has it for this event, or let it go
+                kept = content in touched and active(content) and (content, plan["tag"]) in tags
+                rows.append({
+                    "id": str(row), "title": title, "artist": artist, "duration_ms": duration,
+                    "state": (
+                        "changed" if status is None or linked not in (None, "", content)
+                        else "present" if kept else "applied"
+                    ),
+                    "found": shown(content) if content in touched and active(content) else None,
+                })
+                continue
             expected = (
                 {(content, plan["tag"])} if plan["kind"] == "event"
                 else {tuple(pair) for pair in plan["memberships"] if pair[0] == content}
@@ -637,16 +677,21 @@ def accept(conn, db_path, storage_root, token, choices):
             plan["losers"] = [loser for loser in plan["losers"] if loser in kept]
         else:
             plan["links"] = [link for link in plan["links"] if str(link[0]) in kept]
-        if kept and plan["kind"] == "event":
-            from syncbox.events_service import recompute_event_status  # it imports this module
+        if kept and plan["kind"] in _EVENT_KINDS:
+            from syncbox.events_service import (  # it imports this module
+                APPLIED_EVENT_STATUSES,
+                recompute_event_status,
+            )
 
             linked = {row for row, _ in plan["links"]}
-            plan["status"] = recompute_event_status(
-                "applied" if row in linked else status
-                for row, status in conn.execute(
-                    "SELECT id, status FROM event_tracks WHERE event_id=?", (plan["event"],)
+            settled = "applied" if plan["kind"] == "event" else "removed"
+            if plan["kind"] == "event" or plan["status"] in APPLIED_EVENT_STATUSES:
+                plan["status"] = recompute_event_status(
+                    settled if row in linked else status
+                    for row, status in conn.execute(
+                        "SELECT id, status FROM event_tracks WHERE event_id=?", (plan["event"],)
+                    )
                 )
-            )
         if kept:
             _publish(conn, plan)
         _clear(conn)

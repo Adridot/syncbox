@@ -96,8 +96,8 @@ versions meanwhile: a version you ticked is still ticked when you come back.
 The panel of a track tells its source, its file, its audio analysis and its tag
 in Rekordbox apart. **Unknown** or **Not checked** means Syncbox could not
 verify it. If a file in the event folder is not used by any track, the event
-says so: open that notice to see the names and the folder, and take out what you
-do not want. Otherwise the files stay there until you delete the event.
+says so: open that notice to see the names and the folder, or to move them to
+the trash. Otherwise the files stay there until you delete the event.
 
 Open a missing
 track to buy it on Beatport or Bandcamp, use a file you have or download it
@@ -111,14 +111,39 @@ another file; **Pick another version…** undoes it. Other requests shown in the
 Review the listed tracks, versions and My Tag before you apply. A search or
 filter can hide tracks included in the batch. The window also names what stays
 out, and why. If anything changes before you confirm, nothing is written:
-Syncbox shows the difference and asks you to review the new plan. Applying creates or updates the tag and
-smart playlist. Applying again only writes what changed. If a track leaves
-the Spotify playlist, you can keep or remove it.
+Syncbox shows the difference and asks you to review the new plan. Applying
+creates or updates the tag and smart playlist. Applying again only writes what
+changed.
 
-Deleting one or several events always shows what goes first. A downloaded track
-that also carries other tags is kept: its file moves to
+**Read the Spotify playlist again** lists what was added, renamed, returned or
+left since the last reading. Nothing is written to Rekordbox. A track that left
+stays until you keep or remove it. What you added yourself does not move, and
+what you refused or removed does not come back. The list of changes stays until
+the next reading or until you quit.
+
+**Select tracks to remove…** lets you tick tracks, then says what happens to
+each one. A track you already had only loses the tag of the event. One added for
+this event and used nowhere else leaves Rekordbox, and its file goes to the
+trash. A track never applied leaves the list, and the file downloaded for it goes
+to the trash. If a track added for this event also has other tags, sits in one of
+your Rekordbox playlists, or serves another event or a followed playlist, the
+removal waits: the window says what to do.
+
+Deleting one or several events always shows what goes first, with the other
+files of the folder. A track added by Syncbox that carries other tags, sits in
+one of your playlists, or serves another event, is kept: its file moves to
 `<storage root>/rekordbox/Collection/`, with its cue points and its playlists.
-Files you already had do not move.
+Files you already had do not move. If another event is about to send a file
+stored in this folder, the deletion waits: send it or remove it there first.
+
+If a deletion is cut, the event says **Deletion to finish**. When Rekordbox was
+already updated, only its folder is left to empty. A file added or changed since,
+or used elsewhere by now, stays there: the window names it before you confirm,
+since Syncbox will not show that folder any more. When Rekordbox had received
+nothing, the window shows what the deletion would do now.
+
+If a removal is cut, Syncbox checks how it ended when it starts again. It never
+writes twice, and a file left behind shows among the files outside the list.
 
 ### History
 

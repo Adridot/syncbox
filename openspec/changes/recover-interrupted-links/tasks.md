@@ -16,6 +16,7 @@
 - [x] 3.2 Recognize a drive that was plugged back in.
 - [x] 3.3 Open one diagnosis from the banner and from the settings.
 - [x] 3.4 Settle by hand, track by track, what nothing can prove.
+- [x] 3.6 Journal the removal of tracks from an event, and settle it the same way.
 - [ ] 3.5 Rehearse on a real Rekordbox collection and a real external drive.
 
 ## Validation

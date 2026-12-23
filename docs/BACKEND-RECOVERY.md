@@ -9,7 +9,8 @@ separate copy for investigation. Database recovery cannot reconstruct audio.
 | A backup or preflight check failed | Syncbox stops before the collection write. A completed backup may exist even when the write failed. | Check free space, access and the mounted volume. Refresh the preview. |
 | A drive disappeared or a selected file changed | Without the drive, an event apply is refused and no row changes. If a reviewed file is gone, its row returns to missing and the whole event plan is refused. A change detected during the write aborts the transaction. | Reconnect the drive. Verify the edition before selecting a replacement. |
 | Sync finished partially | Each successful playlist has its own committed data and history. Failed or skipped playlists have no new successful run. | Review the per-source result. Wait for any provider cooldown before retrying. |
-| The app stopped during a merge, library import or event apply | The two databases commit separately. Syncbox checks the saved operation before publishing its local links. | Reconnect the original drive, close Rekordbox and its agent, then choose **Check now** in the diagnosis, from the banner or from Settings > General. Check the result before repeating the action. |
+| The app stopped during a merge, library import, event apply or removal of tracks from an event | The two databases commit separately. Syncbox checks the saved operation before publishing its local links. | Reconnect the original drive, close Rekordbox and its agent, then choose **Check now** in the diagnosis, from the banner or from Settings > General. Check the result before repeating the action. |
+| The app stopped while deleting an event | The event keeps the reviewed plan. If Rekordbox was updated, only the folder is left to empty: files added, changed or used elsewhere since stay there and are named. If not, the deletion is planned again, never replayed. | Open the event and choose **Finish deleting…**. Syncbox checks the collection first and never writes twice. |
 | A restore stopped partway through | A recovery journal and the staged files describe the pending replacement. Startup first tries to complete it or return to its saved snapshot. | Keep these files intact. Close Rekordbox and restart one instance of Syncbox. If recovery is refused, preserve the entire directory for diagnosis. |
 | Migration failed | Syncbox retains a consistent pre-upgrade copy under the old schema version. Repeated upgrades preserve prior copies with distinct suffixes. | Preserve the current database, any sidecars and all versioned copies together. Rehearse recovery on an isolated copy before replacing data. |
 
@@ -55,8 +56,14 @@ database, local rows, recording and membership identities, playlist positions,
 cues and update counters. A repaired link also requires the same readable
 audio file. A drive that was unplugged and plugged back in is recognized, even
 if the system gives it another device number. A replaced drive, another edit
-in Rekordbox or a changed local choice can prevent repair. Recovery never replays the operation, changes a
-playlist XML file, moves audio or automatically restores a backup.
+in Rekordbox or a changed local choice can prevent repair. Recovery never replays
+the operation, changes a playlist XML file, moves audio or automatically restores
+a backup. After a removal, the files that were to be trashed stay in the folder
+of the event, among its files outside the list.
+
+Removing tracks that were never applied writes nothing to Rekordbox, so it has no
+journal. Their files go to the trash first. After a cut, the tracks are still in
+the list: remove them again.
 
 ### Settling it by hand
 
@@ -75,6 +82,8 @@ settled. The user answers for every track, then accepts with
 - Any other track keeps its state and can be sent again. A file already
   imported is not imported twice.
 - For a merge, the question is whether each copy was replaced.
+- For a removal, the question is whether each track left the event. One that is
+  not confirmed stays in the event as it was: remove it again if needed.
 
 Accepting requires Rekordbox closed. It is refused if anything changed since
 the list was read. If a proof is possible after all, it is used instead of the

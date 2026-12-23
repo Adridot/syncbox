@@ -32,8 +32,12 @@
 - [x] 5.3 Render the unresolved list with its resolution options and disable the CTA while any remains; verify with a component test
 - [x] 5.4 Add the FR and EN strings for the modal, the per-track outcomes and the unresolved kinds, and verify both locales have every key
 
+- [x] 5.5 Keep what a playlist of the user, another event or a followed playlist counts on, in the removal, the deletion and the files outside the list
+- [x] 5.6 Plan an unwritten deletion again, and finish a written one on what is used now, naming what stays
+- [x] 5.7 Refuse every other change on an event whose deletion is unfinished, and any deletion without its drive
+
 ## 6. Verification
 
 - [x] 6.1 Run the sidecar test suite and the UI test + typecheck, and verify all pass — sidecar 738 passed / 11 skipped (same single pre-existing README failure deselected; `test_event_delete.py` untouched and 27/27 green, the regression net for the classifier extraction); UI 125 passed / 31 files, `vue-tsc --noEmit` clean
 - [ ] 6.2 On a copy of a real event, remove a batch containing one track the user already owned and one the event brought in, then verify in Rekordbox that the first kept its entry and lost only the event tag, the second is gone, its file is in the trash, and the event's smart playlist still lists the remaining tracks
-- [ ] 6.3 Verify that a full event deletion still behaves identically after the classification extraction, by running the deletion suite and one manual deletion of a fixture event that includes a retained track requiring migration
+- [x] 6.3 Verify that a full event deletion still behaves identically after the classification extraction, by running the deletion suite and one manual deletion of a fixture event that includes a retained track requiring migration — 2026-12-23: suite green; on the demo, 51 entries deleted, 2 retained tracks moved to the Collection folder, one owned track untouched

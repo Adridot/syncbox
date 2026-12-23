@@ -81,6 +81,8 @@ export interface EventSummary {
   /** the day of the gig, 'YYYY-MM-DD'; null as long as nobody gave it */
   held_on: string | null
   pinned: number
+  /** set once its deletion started: it can only be finished */
+  delete_phase?: string | null
   /** how many tracks in each status */
   counts: Record<string, number>
 }
@@ -165,6 +167,10 @@ export interface EventDeleteTrackPlan {
   source_path: string | null
   ownership: FileOwnership
   retaining_mytags: string[]
+  /** other events and playlists that count on it, sent there or not */
+  used_by?: string[]
+  /** the playlists of the user it is in, in Rekordbox */
+  playlists?: string[]
   action: EventDeleteTrackAction
   destination_path: string | null
   anlz_update_required: boolean
@@ -176,6 +182,8 @@ export interface EventDeletePreview {
   event_id: number
   event_name: string
   fingerprint: Fingerprint
+  /** false when the event was never sent: nothing to write there, nor back up */
+  needs_rekordbox: boolean
   tag_id: string | null
   tracks: EventDeleteTrackPlan[]
   playlists: Array<{ playlist_id: string; name: string }>
@@ -183,7 +191,25 @@ export interface EventDeletePreview {
   staging_artifacts: string[]
   expected_file_deletions: string[]
   unresolved?: EventDeleteIssue[]
+  /** an interrupted deletion: Rekordbox has it and the folder is left, or
+      nothing was written yet */
+  resume?: 'cleanup' | 'retry'
+  /** cleanup: what goes to the trash now, and what stays in the folder */
+  left?: { trash: string[]; keep: EventFileKept[] }
   validation: unknown
+}
+
+export interface EventFileKept {
+  path: string
+  reason: 'added' | 'changed' | 'used' | 'copy_missing'
+  used_by: string[]
+}
+
+/** A file of the event folder that nothing uses, and what tells it from another
+    put at the same place since. */
+export interface UnlistedFile {
+  path: string
+  mark: string
 }
 
 export interface EventDeleteIssue {
@@ -193,6 +219,7 @@ export interface EventDeleteIssue {
   artist: string | null
   job_id?: number
   status?: string
+  used_by?: string[]
   resolution_options: string[]
 }
 
@@ -206,6 +233,8 @@ export interface EventTrackRemovalPlan {
       no closed-Rekordbox guard for that batch. */
   needs_rekordbox: boolean
   tracks: EventRemovalTrackPlan[]
+  /** the Rekordbox entries that lose the tag of the event */
+  entries: Array<{ content_id: string; soft_delete: boolean }>
   expected_file_deletions: string[]
   unresolved?: EventRemovalIssue[]
   validation?: unknown
@@ -226,12 +255,11 @@ export interface EventRemovalTrackPlan {
   action: EventRemovalAction
   source_path: string | null
   file_deleted: boolean
-  /** One of this row's two groups refused the removal — its Rekordbox entry or
-      its staged file is still held by a track staying in the event (the
-      same-ISRC shared-file case). The row leaves the event and NOTHING else
-      happens: no untag, no delete, no file. Rendered as its own group, since
-      the `keep_in_place` wording would promise an untag that will not occur. */
+  /** Its Rekordbox entry or its staged file is still used by a track staying in
+      the event, by another event or by the library: that one stays. */
   shared_with_kept_track?: boolean
+  /** the other events and playlists that keep its file */
+  used_by?: string[]
 }
 
 export interface EventRemovalIssue {
@@ -240,8 +268,25 @@ export interface EventRemovalIssue {
   title: string | null
   artist: string | null
   content_id: string | null
-  retaining_mytags: string[]
+  retaining_mytags?: string[]
+  playlists?: string[]
+  used_by?: string[]
   resolution_options: string[]
+}
+
+/** What reading the playlist again changed, row by row. */
+export interface PlaylistChange {
+  track_id: number
+  kind: 'added' | 'updated' | 'returned' | 'removed'
+  was: { title: string | null; artist: string | null } | null
+}
+export interface PlaylistRefresh {
+  added: number
+  updated: number
+  removed: number
+  changes: PlaylistChange[]
+  /** in the playlist, but refused or taken out by the user: they stay out */
+  set_aside: number
 }
 
 export interface MatchCandidate {

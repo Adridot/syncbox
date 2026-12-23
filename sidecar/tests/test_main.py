@@ -30,7 +30,7 @@ class FakeOAuthListener:
 def test_compose_builds_a_live_wired_app(tmp_path):
     listener = FakeOAuthListener()
     app = compose(tmp_path, oauth_listener=listener)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     # transport routes alive
     assert client.get("/health").json() == {
@@ -63,7 +63,7 @@ def test_composed_exports_and_logs_exclude_encrypted_oauth_tokens(tmp_path):
     sentinel = "SYNCBOX-PHASE6-COMPOSED-OAUTH-SENTINEL"
     deezer_sentinel = "SYNCBOX-PHASE6-COMPOSED-DEEZER-SENTINEL"
     app = compose(tmp_path, oauth_listener=FakeOAuthListener())
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     app.state.secrets.set(ACCESS_TOKEN, sentinel)
     app.state.secrets.set(REFRESH_TOKEN, f"{sentinel}-refresh")
     app.state.secrets.set(acquisition.DEEZER_ARL_SECRET, deezer_sentinel)

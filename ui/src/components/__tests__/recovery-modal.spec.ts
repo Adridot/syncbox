@@ -97,3 +97,18 @@ test('the keyboard stays in the dialog when its content is replaced, or its butt
   wrapper.unmount()
   outside.remove()
 })
+
+test('files are said to be left in the folder only when a removal really took place', async () => {
+  const wrapper = await open({ kind: 'removal' })
+  const says = async (over: object) => {
+    useStatusStore().$patch({ recoveryPending: false, recovery: recovery({ kind: 'removal', reason: null, ...over }) })
+    await nextTick()
+    return wrapper.text().includes('it stayed in the folder of the event')
+  }
+  expect(await says({ state: 'repaired' })).toBe(true)
+  expect(await says({ state: 'uncommitted' })).toBe(false)
+  expect(await says({ state: 'accepted', kept: 0, left: 2 })).toBe(false)
+  expect(await says({ state: 'accepted', kept: 1, left: 1 })).toBe(true)
+  expect(await says({ kind: 'event', state: 'repaired' })).toBe(false)
+  wrapper.unmount()
+})
