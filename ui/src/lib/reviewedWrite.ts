@@ -36,6 +36,8 @@ export function useReviewedWrite<Plan extends { review: object }>(options: {
   const status = useStatusStore()
   const plan = ref(options.freeze()) as Ref<Plan>
   const busy = ref(false)
+  /** on its way: whatever moves here meanwhile, nobody can say it was not written */
+  const sending = ref(false)
   const error = ref('')
   /** the write was accepted: what the list becomes is no change of plan */
   const over = ref(false)
@@ -46,7 +48,8 @@ export function useReviewedWrite<Plan extends { review: object }>(options: {
     () =>
       !over.value &&
       (refused.value !== null ||
-        JSON.stringify(options.freeze().review) !== JSON.stringify(plan.value.review)),
+        (!sending.value &&
+          JSON.stringify(options.freeze().review) !== JSON.stringify(plan.value.review))),
   )
 
   async function review() {
@@ -88,7 +91,7 @@ export function useReviewedWrite<Plan extends { review: object }>(options: {
 
   async function apply() {
     if (busy.value || over.value || status.rbOpen || status.recoveryPending || changed.value) return
-    busy.value = true
+    busy.value = sending.value = true
     error.value = ''
     known = status.recovery?.at
     try {
@@ -110,7 +113,7 @@ export function useReviewedWrite<Plan extends { review: object }>(options: {
         await options.reload()
       } else error.value = describeError(cause)
     } finally {
-      busy.value = false
+      busy.value = sending.value = false
     }
   }
 

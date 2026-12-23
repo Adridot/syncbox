@@ -60,8 +60,11 @@ def test_wrong_type_rejected_and_rolled_back(settings):
     assert settings.get("language") == ""
 
 
-def test_validate_directory(tmp_path):
+def test_validate_directory(tmp_path, monkeypatch):
     assert validate_directory("") == (False, "empty")
     assert validate_directory("relative/path") == (False, "not absolute")
     assert validate_directory(str(tmp_path / "missing")) == (False, "not found")
     assert validate_directory(str(tmp_path)) == (True, "ok")
+    # the empty folder macOS can leave in /Volumes is not the drive
+    monkeypatch.setattr("syncbox.settings.unmounted_volume", lambda path: "TOUR")
+    assert validate_directory(str(tmp_path)) == (False, "not found")

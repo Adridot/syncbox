@@ -78,7 +78,7 @@ useRefreshOnReturn(load)
       <div v-else-if="summary" class="empty">
         <h2>{{ t('collection.fineTitle') }}</h2>
         <p>{{ t('collection.fineBody') }}</p>
-        <p v-if="summary.unplugged" class="cue">{{ t('collection.unplugged', summary.unplugged) }}</p>
+        <p v-if="summary.unreachable" class="cue">{{ t('collection.unreachable', summary.unreachable) }}</p>
       </div>
     </div>
   </div>

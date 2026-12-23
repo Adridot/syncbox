@@ -2059,9 +2059,12 @@ def missing_list(deps, request, body):
     return {"scope": scope, "entries": entries}
 
 
-def _local_audio(body) -> Path:
+def _local_audio(body, *, instead_of: str | None = None) -> Path:
+    """An audio file Syncbox can import, or one of the kind Rekordbox already
+    has for this entry: a moved .aac is still the file of its entry."""
     path = _body_path(body, must_exist=True).resolve()
-    if path.suffix.lower() not in FILE_TYPE_BY_EXT or not audio_metadata(path):
+    known = {*FILE_TYPE_BY_EXT, Path(instead_of or "").suffix.lower()} - {""}
+    if path.suffix.lower() not in known or not audio_metadata(path):
         raise ValueError("invalid_local_audio_file")
     return path
 
@@ -2096,15 +2099,22 @@ def _missing_row(deps, content_id: str) -> dict:
     return row
 
 
+def _lost_row(deps, content_id: str) -> dict:
+    """The entry, once sure that its file is lost and not only out of reach."""
+    row = _missing_row(deps, content_id)
+    out = missing_service.unreachable(row, deps.storage_root)
+    if out:
+        raise ConflictError(out["reason"])
+    return row
+
+
 def missing_remove(deps, request, body):
     """G3: 'remove' a missing collection entry = SOFT-DELETE through mutate
-    (423-guarded, backup, reversible). Never touches audio files, and never
-    takes an unplugged drive for lost files."""
+    (423-guarded, backup, reversible). Never touches audio files."""
     _require_paths(deps)
     content_id = str(request.path_params["content_id"])
     cache = deps.cache()
-    if missing_service.unplugged_drive(_missing_row(deps, content_id), deps.storage_root):
-        raise ConflictError("drive_unplugged")
+    _lost_row(deps, content_id)
     with mutate(
         deps.db_path,
         deps.backups_root,
@@ -2121,16 +2131,17 @@ def missing_remove(deps, request, body):
 
 def missing_relink(deps, request, body):
     _require_paths(deps)
-    if body.get("anlz_consent"):  # without it, the refusal below asks for it
-        _missing_row(deps, str(request.path_params["content_id"]))
-        _local_audio(body)
+    # before the consent: nobody agrees to what is then refused. A file out of
+    # reach can be replaced, for a drive that is gone for good.
+    row = _missing_row(deps, str(request.path_params["content_id"]))
+    path = _local_audio(body, instead_of=row["file_path"])
     stored = missing_service.relink_collection_file(
         deps.db_path,
         deps.backups_root,
         deps.cache(),
         deps.storage_root,
         request.path_params["content_id"],
-        _require(body, "path"),
+        path,
         anlz_consent=bool(body.get("anlz_consent")),
         retention=deps.retention,
         app_db_path=deps.app_db_path,
@@ -2151,9 +2162,9 @@ def _decorate_acquisition(deps, entries: list[dict]) -> None:
     component = acquisition.component_status(deps.data_dir)
     ready = enabled and has_arl and bool(component.get("installed"))
     for entry in entries:
-        if entry.get("drive"):  # the file may well be there: nothing to replace
+        if entry.get("unreachable"):  # the file may well be there: nothing to replace
             entry["acquisition"] = {
-                "provider": "deezer", "available": False, "reason": "drive_unplugged"}
+                "provider": "deezer", "available": False, "reason": entry["unreachable"]["reason"]}
             continue
         reason = None
         provider = entry.get("source_provider") if source_identity.exact_source(entry) else "deezer"
@@ -2298,19 +2309,9 @@ def _acquisition_entry(
             )
         return entry
     if scope == "collection":
-        _require_rekordbox(deps)
-        row = next(
-            (
-                r
-                for r in deps.cache().get(deps.storage_root)
-                if str(r["content_id"]) == str(ref)
-            ),
-            None,
-        )
-        if row is None or not row["file_missing"]:
-            raise KeyError(f"missing collection content {ref} not found")
-        if missing_service.unplugged_drive(row, deps.storage_root):
-            raise ConflictError("drive_unplugged")
+        # it can end in Rekordbox (relink), and it writes in the music folder
+        _require_paths(deps)
+        row = _lost_row(deps, str(ref))
         return {
             "scope": scope,
             "ref": str(row["content_id"]),
@@ -2855,6 +2856,7 @@ def duplicates_list(deps, request, body):
     and the D6 reason for it."""
     rows, groups = _duplicate_groups(deps)
     by_id = {row["content_id"]: row for row in rows}
+    selected = source_identity.selected_tracks(deps.conn)
     out = []
     for group in groups:
         members = [
@@ -2862,7 +2864,12 @@ def duplicates_list(deps, request, body):
             for row in (by_id[content_id] for content_id in group.content_ids)
         ]
         for member in members:
-            member["drive"] = missing_service.unplugged_drive(member, deps.storage_root)
+            member["unreachable"] = missing_service.unreachable(member, deps.storage_root)
+            # keeping this copy is what /resolve would refuse: said beforehand
+            member["replaces_selection"] = not source_identity.preserves_selections(
+                deps.conn, [c for c in group.content_ids if c != member["content_id"]],
+                member, deps.storage_root, selected=selected,
+            )
         keeper, reason = dedup.choose_keeper(members)
         blocked_reason = None
         if group.warning:
@@ -2903,14 +2910,14 @@ def collection_summary(deps, request, body):
     rows, groups = _duplicate_groups(deps)
     fixes = smartfixes_run.dry_run(deps.cache(), deps.storage_root)
     lost = [r for r in rows if r["file_missing"]]
-    unplugged = sum(
-        1 for r in lost if missing_service.unplugged_drive(r, deps.storage_root)
+    unreachable = sum(
+        1 for r in lost if missing_service.unreachable(r, deps.storage_root)
     )
     return {
         "tracks": len(rows),
         "duplicates": len(groups),
-        "missing": len(lost) - unplugged,
-        "unplugged": unplugged,  # on a drive that is not there: not a loss
+        "missing": len(lost) - unreachable,
+        "unreachable": unreachable,  # its drive or folder does not answer: not a loss
         "untagged": sum(1 for r in rows if not r["tags"]),
         "metadata": len(fixes["tracks"]),
     }
@@ -3002,8 +3009,17 @@ def untagged_list(deps, request, body):
     tracks = untagged.categorize(
         [r for r in rows if not r["tags"]], [r for r in rows if r["tags"]]
     )
-    # it goes back to /tag: what was read is what gets the tags
-    return {"tracks": tracks, "fingerprint": deps.cache().current_fingerprint}
+    return {
+        "tracks": [
+            {
+                **{key: track[key] for key in ("content_id", "title", "artist", "category")},
+                "unreachable": missing_service.unreachable(track, deps.storage_root),
+            }
+            for track in tracks
+        ],
+        # it goes back to /tag: what was read is what gets the tags
+        "fingerprint": deps.cache().current_fingerprint,
+    }
 
 
 def untagged_tag(deps, request, body):
@@ -3049,8 +3065,9 @@ def untagged_tag(deps, request, body):
 def untagged_delete(deps, request, body):
     """Soft-delete untagged Rekordbox rows without deleting any audio file.
 
-    Stale not-found or now-tagged rows are skipped and reported. Ownership
-    does not affect this reversible database-only operation.
+    Stale not-found or now-tagged rows are skipped and reported. A file out of
+    reach refuses the whole request, as in the missing files. Ownership does
+    not affect this reversible database-only operation.
     """
     _require_paths(deps)
     content_ids = dict.fromkeys(str(c) for c in _require_list(body, "content_ids"))
@@ -3065,6 +3082,8 @@ def untagged_delete(deps, request, body):
             skipped.append({"content_id": content_id, "reason": "streaming"})
         elif row["tags"]:
             skipped.append({"content_id": content_id, "reason": "tagged"})
+        elif out := missing_service.unreachable(row, deps.storage_root):
+            raise ConflictError(out["reason"])
         else:
             deletable.append(content_id)
     if deletable:
@@ -3449,7 +3468,7 @@ def performances_export_playlist(deps, request, body):
     now is refused. Standard write path: mutate guard, so Rekordbox must be
     closed."""
     # taken FIRST, re-asserted by mutate: the plan is the one that is written
-    _require_rekordbox(deps)
+    _require_paths(deps)
     expected = fingerprint(deps.db_path)
     plan, links = _performance_export(deps, request)
     if body.get("plan") != plan:

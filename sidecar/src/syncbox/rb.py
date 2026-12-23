@@ -53,7 +53,7 @@ _COUNT_SQL = {
     "playlist_count": "SELECT ContentID, COUNT(*) FROM djmdSongPlaylist WHERE rb_local_deleted = 0 GROUP BY ContentID",
 }
 
-# where each track is, for what a merge or a removal moves
+# where each track is, for what a merge moves
 _PLACE_SQL = """
 SELECT s.ContentID, p.ID, p.Name, s.TrackNo
 FROM djmdSongPlaylist s JOIN djmdPlaylist p ON p.ID = s.PlaylistID
@@ -62,7 +62,7 @@ ORDER BY p.Name, p.ID, s.TrackNo
 """
 
 _TAG_SQL = """
-SELECT s.ContentID, t.Name
+SELECT s.ContentID, t.Name, t.ID
 FROM djmdSongMyTag s JOIN djmdMyTag t ON t.ID = s.MyTagID
 WHERE s.rb_local_deleted = 0 AND t.rb_local_deleted = 0
 """
@@ -82,9 +82,10 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
     conn = open_readonly(db_path)
     try:
         counts = {name: dict(conn.execute(sql)) for name, sql in _COUNT_SQL.items()}
-        tags = {}
-        for content_id, name in conn.execute(_TAG_SQL):
+        tags, tag_ids = {}, {}
+        for content_id, name, tag_id in conn.execute(_TAG_SQL):
             tags.setdefault(content_id, []).append(name)
+            tag_ids.setdefault(content_id, []).append(str(tag_id))
         places = {}
         for content_id, playlist_id, name, position in conn.execute(_PLACE_SQL):
             places.setdefault(content_id, {}).setdefault(
@@ -141,6 +142,8 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
                     "cue_count": counts["cue_count"].get(content_id, 0),
                     "playlist_count": counts["playlist_count"].get(content_id, 0),
                     "tags": tags.get(content_id, []),
+                    # in the same order: two tags can have the same name
+                    "tag_ids": tag_ids.get(content_id, []),
                     "playlists": list(places.get(content_id, {}).values()),
                 }
             )

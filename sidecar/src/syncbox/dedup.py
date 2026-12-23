@@ -4,10 +4,11 @@
 Uses the D19 normalization pipeline from matching.py - never a local fork.
 """
 
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from itertools import combinations
 
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
 from syncbox.matching import _isrc, conflicting_versions, normalize, similarity
 
@@ -113,32 +114,25 @@ def find_duplicate_groups(tracks: list[dict], dismissed: set[str] = frozenset())
 
     # --- fuzzy (signature similarity + duration window) -----------------------
     pool = [t for t in tracks if str(t["content_id"]) not in in_isrc_group]
-    signatures = [_signature(t) for t in pool]
-    known = sorted(
-        (i for i in range(len(pool)) if pool[i].get("duration_ms")),
-        key=lambda i: pool[i]["duration_ms"],
-    )
-    unknown = [i for i in range(len(pool)) if not pool[i].get("duration_ms")]
+    # by duration, the unknown ones (0) first. The words are sorted once here:
+    # ratio() is then token_sort_ratio(), and extract() runs it out of Python.
+    order = sorted(range(len(pool)), key=lambda i: pool[i].get("duration_ms") or 0)
+    lengths = [pool[i].get("duration_ms") or 0 for i in order]
+    signatures = [" ".join(sorted(_signature(pool[i]).split())) for i in order]
     uf = _UnionFind(len(pool))
-
-    def try_pair(i, j, threshold):
-        if signatures[i] and (
-            fuzz.token_sort_ratio(signatures[i], signatures[j]) / 100 >= threshold
-        ):
-            uf.union(i, j)
 
     # Known-duration candidates only need comparison inside the 2000 ms
     # window. Unknown-duration candidates use the stricter 0.93 threshold.
-    for wi, i in enumerate(known):
-        for offset in range(wi + 1, len(known)):
-            j = known[offset]
-            if pool[j]["duration_ms"] - pool[i]["duration_ms"] > DURATION_TOLERANCE_MS:
-                break
-            try_pair(i, j, FUZZY_THRESHOLD)
-    for i in unknown:
-        for j in range(len(pool)):
-            if i != j:
-                try_pair(i, j, max(FUZZY_THRESHOLD, FUZZY_THRESHOLD_NO_DURATION))
+    for at, signature in enumerate(signatures):
+        if not signature:
+            continue
+        known = lengths[at] > 0
+        end = bisect_right(lengths, lengths[at] + DURATION_TOLERANCE_MS) if known else len(pool)
+        for _, _, offset in process.extract(
+            signature, signatures[at + 1 : end], scorer=fuzz.ratio, limit=None,
+            score_cutoff=100 * (FUZZY_THRESHOLD if known else FUZZY_THRESHOLD_NO_DURATION),
+        ):
+            uf.union(order[at], order[at + 1 + offset])
 
     clusters: dict[int, list[dict]] = {}
     for i in range(len(pool)):

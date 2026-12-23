@@ -447,8 +447,8 @@ function doNext() {
 }
 async function download(batch: LibraryRow[]) {
   notice.value = null
-  const { ok, failed } = await downloads.run(batch.map((row) => downloadItem(leadFor(row.track))))
-  if (failed) notice.value = { tone: 'error', text: t('find.failed', { ok, failed }) }
+  const { ok, failed, refused } = await downloads.run(batch.map((row) => downloadItem(leadFor(row.track))))
+  if (failed) notice.value = { tone: 'error', text: refused ?? t('find.failed', { ok, failed }) }
   else if (ok) say(t('find.downloaded', ok))
 }
 function onWritten() {

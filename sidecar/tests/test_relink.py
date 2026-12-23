@@ -52,6 +52,7 @@ def test_walk_is_bounded_f11(tmp_path):
 
 def test_non_audio_and_missing_roots_are_skipped(tmp_path):
     (tmp_path / "notes.txt").write_text("not audio")
+    touch_audio(tmp_path, "deadmau5 - Strobe.ogg")  # neither an apply nor a relink takes it
     candidates = find_candidates(TRACK, [tmp_path, tmp_path / "does-not-exist"])
     assert candidates == []
 

@@ -124,7 +124,8 @@ junk from wherever they came from.
   Groups with conflicting evidence stay available for review.
 - **Missing files** — finds tracks whose audio file is gone. Replace it with a
   file you own, or remove the track with a reversible soft delete. Files on an
-  unplugged drive are not counted as missing, and cannot be removed.
+  unplugged drive, or that cannot be read, are not counted as missing, and
+  cannot be removed.
 - **No tag** — shows the tracks no tag-based playlist will ever bring up, and
   lets you tag them all in one go, after a last look.
 - **Titles to clean up** — conservative fixes: web addresses, invisible spaces,

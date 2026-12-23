@@ -34,6 +34,7 @@ from syncbox.safety.paths import (
     resolve_stored_path,
     stored_form,
     tcc_exists,
+    unmounted_volume,
 )
 
 MISSING_STATUSES = frozenset(
@@ -75,26 +76,31 @@ def relink_roots(storage_root, user_roots=()) -> list[Path]:
     return roots
 
 
-def unplugged_drive(row: dict, storage_root) -> str | None:
-    """The name of the drive a missing file is on, when the drive itself is not
-    there: nothing can be said of the file, and nothing may be removed for it.
-    None: the drive answers, so the file is really gone."""
+def unreachable(row: dict, storage_root) -> dict | None:
+    """Why nothing can be said of a missing file, so that nothing may be removed
+    or downloaded for it: {reason, name}, the reason being also the code of the
+    refusal. None: its place answers, so the file is really gone."""
     stored = row.get("file_path")
     if not row.get("file_missing") or not stored:
         return None
-    path = resolve_stored_path(stored, storage_root)
-    # macOS can leave the empty folder of a drive behind
-    if path.parts[:2] == ("/", "Volumes") and len(path.parts) > 2:
-        if not os.path.ismount(Path(*path.parts[:3])):
-            return path.parts[2]
+    path = Path(row.get("resolved_path") or resolve_stored_path(stored, storage_root))
+    drive = unmounted_volume(path)
+    if drive:
+        return {"reason": "drive_unplugged", "name": drive}
     root = Path(storage_root)
     if not root.is_dir() and path.is_relative_to(root.resolve(strict=False)):
-        return root.name
+        return {"reason": "storage_unavailable", "name": str(root)}
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
+    except OSError:  # a failing disk, a folder macOS keeps closed: it may be there
+        return {"reason": "file_unreadable", "name": path.name}
     return None
 
 
 def _decorate(entry: dict, roots) -> dict:
-    entry["purchase_links"] = [] if entry.get("drive") else links_for_track(
+    entry["purchase_links"] = [] if entry.get("unreachable") else links_for_track(
         entry["status"], entry["artist"], entry["title"]
     )
     entry["relink_candidates"] = (
@@ -106,7 +112,7 @@ def _decorate(entry: dict, roots) -> dict:
             },
             roots,
         )
-        if roots and not entry.get("drive")
+        if roots and not entry.get("unreachable")
         else []
     )
     return entry
@@ -136,7 +142,7 @@ def list_missing(
                 "isrc": row["isrc"],
                 "status": "missing",
                 "file_path": row["file_path"],
-                "drive": unplugged_drive(row, storage_root),
+                "unreachable": unreachable(row, storage_root),
             }
             for row in cache.get(storage_root)
             if row["file_missing"]

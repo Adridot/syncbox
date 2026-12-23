@@ -419,8 +419,8 @@ async function download(batch: EventRow[]) {
   notice.value = null
   // where one follows it, unless something else is being looked at
   if (!panel.value || panel.value === 'queue') openQueue()
-  const { ok, failed } = await downloads.run(batch.map((row) => downloadItem(leadFor(row.track))))
-  if (failed) notice.value = { tone: 'error', text: t('find.failed', { ok, failed }) }
+  const { ok, failed, refused } = await downloads.run(batch.map((row) => downloadItem(leadFor(row.track))))
+  if (failed) notice.value = { tone: 'error', text: refused ?? t('find.failed', { ok, failed }) }
   else if (ok) say(t('find.downloaded', ok))
 }
 

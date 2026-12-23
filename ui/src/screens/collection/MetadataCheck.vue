@@ -26,7 +26,7 @@ const rows = computed(() => {
       id,
       now: trackName(track),
       after: trackName({ ...track, ...fixed[id] }),
-      remixer: fixed[id].remixer,
+      fixes: fixed[id],
     }))
     .sort((a, b) => a.now.localeCompare(b.now))
 })
@@ -43,14 +43,12 @@ function toggleAll() {
 const reviewing = ref(false)
 const freeze = () => {
   const payload = (check.data?.payload ?? []).filter((change) => !left.has(change.content_id))
-  const written = (id: string) =>
-    payload
-      .filter((change) => change.content_id === id)
-      .map(({ field, after }) => t(`collection.metadata.field.${field}`, { name: after }))
+  const written = (fixes: object) =>
+    Object.entries(fixes).map(([field, name]) => t(`collection.metadata.field.${field}`, { name }))
   return {
     lines: (rows.value ?? [])
       .filter(({ id }) => !left.has(id))
-      .map(({ id, now }) => ({ id, name: now, effect: written(id).join(' · ') })),
+      .map(({ id, now, fixes }) => ({ id, name: now, effect: written(fixes).join(' · ') })),
     review: { payload, fingerprint: check.data?.fingerprint },
   }
 }
@@ -76,6 +74,7 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => rows.val
         <input
           type="checkbox"
           :checked="kept > 0"
+          :disabled="check.busy"
           :indeterminate="kept > 0 && kept < (rows?.length ?? 0)"
           :aria-label="t('common.selectAll', rows?.length ?? 0)"
           @change="toggleAll"
@@ -93,14 +92,14 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => rows.val
           :data-index="item.index"
           :style="rowStyle(item)"
         >
-          <input type="checkbox" :checked="!left.has(row.id)" @change="toggle(row.id)" />
+          <input type="checkbox" :checked="!left.has(row.id)" :disabled="check.busy" @change="toggle(row.id)" />
           <span class="cut soft" :title="row.now">{{ row.now }}</span>
           <span class="cut" :title="row.after">
             {{ row.after === row.now ? '' : row.after }}
             <span v-if="row.after !== row.now && looksSame(row.now, row.after)" class="cue">
               {{ t('collection.metadata.looksSame') }}
             </span>
-            {{ row.remixer ? t('collection.metadata.field.remixer', { name: row.remixer }) : '' }}
+            {{ row.fixes.remixer ? t('collection.metadata.field.remixer', { name: row.fixes.remixer }) : '' }}
           </span>
         </label>
       </div>

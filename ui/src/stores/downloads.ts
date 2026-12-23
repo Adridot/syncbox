@@ -4,7 +4,7 @@
 
 import { defineStore } from 'pinia'
 
-import { api, requestConsent } from '../api/client'
+import { ApiError, api, requestConsent } from '../api/client'
 import type { MissingEntry } from '../api/types'
 import {
   type AcquisitionJob,
@@ -125,14 +125,15 @@ export const useDownloadsStore = defineStore('downloads', {
     },
     /** ONE transactional POST: the whole batch is durable in the engine
         before its worker claims anything, so quitting the app mid-way never
-        truncates the queue. */
-    async run(items: DownloadItem[]): Promise<{ ok: number; failed: number }> {
+        truncates the queue. `refused`: why the engine took none of them. */
+    async run(items: DownloadItem[]): Promise<{ ok: number; failed: number; refused?: string }> {
       // replacing the file of a collection entry: one consent for the batch
       if (items.some((item) => item.relink)) {
         if (!(await requestConsent('anlz'))) return { ok: 0, failed: 0 }
         items = items.map((item) => (item.relink ? { ...item, anlz_consent: true } : item))
       }
       const keys = items.map(itemKey)
+      const before = { ...this.states }
       for (const key of keys) this.states[key] = { phase: 'queued' }
       try {
         const { jobs } = await api.post<{ jobs: AcquisitionJob[] }>(
@@ -144,6 +145,13 @@ export const useDownloadsStore = defineStore('downloads', {
           throw new Error('Acquisition response has missing or unknown owners')
         return await this.follow(jobs)
       } catch (cause) {
+        // one of them is enough to refuse a batch: it says nothing of each track
+        if (cause instanceof ApiError && items.length > 1) {
+          for (const key of keys)
+            if (before[key]) this.states[key] = before[key]
+            else delete this.states[key]
+          return { ok: 0, failed: items.length, refused: describeError(cause) }
+        }
         for (const key of keys)
           if (this.states[key]?.phase !== 'downloaded')
             this.states[key] = { phase: 'failed', error: describeError(cause) }

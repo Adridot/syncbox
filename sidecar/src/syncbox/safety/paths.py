@@ -22,6 +22,7 @@ __all__ = [
     "resolve_stored_path",
     "stored_form",
     "tcc_exists",
+    "unmounted_volume",
 ]
 
 # The Syncbox data directory under the storage root. Only its events and inbox
@@ -128,6 +129,15 @@ def classify_ownership(raw, storage_root) -> str:
     ):
         return "app_managed"
     return "external"
+
+
+def unmounted_volume(path) -> str | None:
+    """The name of the drive a resolved path is on, when it is not plugged in.
+    macOS can leave the empty folder of a drive behind: it is no drive."""
+    parts = Path(path).parts
+    if parts[:2] == ("/", "Volumes") and len(parts) > 2 and not os.path.ismount(Path(*parts[:3])):
+        return parts[2]
+    return None
 
 
 def tcc_exists(path) -> bool:

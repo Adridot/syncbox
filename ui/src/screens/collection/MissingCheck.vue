@@ -1,15 +1,16 @@
 <script setup lang="ts">
 // Rekordbox entries whose audio file is gone: find it, get it again, or take
 // the entry out.
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { api } from '../../api/client'
-import type { MissingEntry } from '../../api/types'
+import type { MissingEntry, Unreachable } from '../../api/types'
 import DownloadAll from '../../components/DownloadAll.vue'
 import FindActions from '../../components/FindActions.vue'
+import type { Notice } from '../../components/NoticeBar.vue'
 import { acquisitionError } from '../../lib/acquisition'
-import { useCheck } from '../../lib/check'
+import { useCheck, whereIs } from '../../lib/check'
 import { fileName, trackName } from '../../lib/tracks'
 import { useVirtualRows } from '../../lib/virtualRows'
 import { downloadKey, useDownloadsStore } from '../../stores/downloads'
@@ -20,26 +21,54 @@ const emit = defineEmits<{ changed: [] }>()
 const { t, locale } = useI18n()
 const downloads = useDownloadsStore()
 const check = useCheck<{ entries: MissingEntry[] }>('/api/missing/collection', () => emit('changed'))
-/** what is on an unplugged drive is not lost: it comes last */
+/** what is out of reach is not lost: it comes last */
 const entries = computed(() =>
-  check.data && [...check.data.entries].sort((a, b) => Number(!!a.drive) - Number(!!b.drive)),
+  check.data && [...check.data.entries].sort((a, b) => Number(!!a.unreachable) - Number(!!b.unreachable)),
 )
-const drives = computed(() => [...new Set(entries.value?.flatMap((entry) => entry.drive ?? []))])
+const away = computed(() => entries.value?.flatMap((entry) => entry.unreachable ?? []) ?? [])
+/** what to do about them, one sentence for each cause */
+const causes = computed(() => {
+  const named = (reason: Unreachable['reason']) =>
+    [...new Set(away.value.filter((one) => one.reason === reason).map(({ name }) => name))]
+  const drives = named('drive_unplugged')
+  const [folder] = named('storage_unavailable')
+  const unread = away.value.filter(({ reason }) => reason === 'file_unreadable').length
+  return [
+    drives.length && t('collection.missing.unplugged', { drives: new Intl.ListFormat(locale.value).format(drives) }, drives.length),
+    folder && t('collection.missing.noFolder', { folder }),
+    unread && t('collection.missing.unreadable', unread),
+  ].filter(Boolean)
+})
 const removing = ref<MissingEntry | null>(null)
 
-const checking = ref(false)
+let shown = true
+let reading = false
+let again = false
+/** One reading at a time, and one more if something ended meanwhile: each looks
+    for files that could replace the missing ones. */
 async function reload() {
-  checking.value = true
-  await check.load()
-  checking.value = false
+  if (reading) return void (again = true)
+  reading = true
+  do {
+    again = false
+    await check.load()
+  } while (again && shown)
+  reading = false
   emit('changed')
+}
+onActivated(() => (shown = true))
+onDeactivated(() => (shown = false))
+function onOutcome(notice: Notice | null) {
+  check.notice = notice
+  if (notice?.tone === 'error') void reload() // a drive that went away refuses the batch
 }
 function relinked(entry: MissingEntry) {
   check.notice = { tone: 'success', text: t('collection.missing.relinked', { track: trackName(entry) }) }
   void reload()
 }
-// a downloaded file is put in place by the engine
-watch(() => downloads.finished, reload)
+// a downloaded file is put in place by the engine. Away from here, coming back
+// reads the list again anyway.
+watch(() => downloads.finished, () => shown && void reload())
 
 const error = (entry: MissingEntry) =>
   acquisitionError(downloads.states[downloadKey('collection', entry.id)]?.error)
@@ -56,13 +85,16 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => entries.
 <template>
   <CheckFrame name="missing" :check="check" :count="entries?.length ?? null">
     <template #actions>
-      <DownloadAll :entries="entries ?? []" @outcome="check.notice = $event" />
+      <DownloadAll :entries="entries ?? []" @outcome="onOutcome" />
     </template>
-    <div v-if="drives.length" class="hint" role="status">
-      <span class="cue">
-        {{ t('collection.missing.unplugged', { drives: new Intl.ListFormat(locale).format(drives) }, drives.length) }}
-      </span>
-      <button class="btn-secondary" :disabled="checking" @click="reload">{{ t('recovery.check') }}</button>
+    <div v-if="causes.length" class="hint" role="status">
+      <span class="cue">{{ causes.join(' ') }}</span>
+      <button
+        class="btn-secondary"
+        @click="check.again(() => (away.length ? t('collection.stillAway', away.length) : ''))"
+      >
+        {{ t('recovery.check') }}
+      </button>
     </div>
     <div class="table-body">
       <div ref="body" class="v-rows" :style="{ height: `${totalSize}px` }">
@@ -79,14 +111,14 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => entries.
           <span class="cut dim" :title="row.file_path ?? ''">{{ fileName(row.file_path) }}</span>
           <span class="row-actions">
             <FindActions :entry="row" @changed="relinked(row)">
-              <hr v-if="!row.drive" />
-              <button v-if="!row.drive" class="danger" role="menuitem" @click="removing = row">
+              <hr v-if="!row.unreachable" />
+              <button v-if="!row.unreachable" class="danger" role="menuitem" @click="removing = row">
                 {{ t('collection.remove') }}
               </button>
             </FindActions>
           </span>
-          <span v-if="error(row) || row.drive" class="row-note">
-            {{ row.drive ? t('collection.onDrive', { drive: row.drive }) : error(row) }}
+          <span v-if="error(row) || row.unreachable" class="row-note">
+            {{ whereIs(row) || error(row) }}
           </span>
         </div>
       </div>

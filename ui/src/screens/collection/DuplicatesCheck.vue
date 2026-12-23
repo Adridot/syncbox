@@ -6,7 +6,7 @@ import { useI18n } from 'vue-i18n'
 
 import { api } from '../../api/client'
 import type { DuplicateGroup, DuplicateList, DuplicateMember } from '../../api/types'
-import { useCheck } from '../../lib/check'
+import { useCheck, whereIs } from '../../lib/check'
 import { fileName, formatDuration, trackName } from '../../lib/tracks'
 import CheckFrame from './CheckFrame.vue'
 import ReviewPanel from './ReviewPanel.vue'
@@ -40,14 +40,23 @@ function show(event: Event) {
 const picked = reactive<Record<string, string>>({})
 const keptIn = (one: DuplicateGroup) => picked[one.key] ?? one.keeper.content_id
 
-const blocked = computed(() => {
-  if (!group.value) return null
-  const keeper = group.value.members.find((copy) => copy.content_id === keptIn(group.value!))
-  return refusal(group.value) ??
+/** why the engine would refuse to keep the chosen copy */
+function blockedBy(one: DuplicateGroup) {
+  const keeper = one.members.find((copy) => copy.content_id === keptIn(one))
+  const reason = refusal(one) ??
     (!keeper || keeper.file_missing ? 'unavailable'
-      : group.value.members.some((copy) => copy !== keeper && copy.cue_count > 0) ? 'cues'
+      : one.members.some((copy) => copy !== keeper && copy.cue_count > 0) ? 'cues'
+      : keeper.replaces_selection ? 'selected_recording'
       : null)
-})
+  return reason ? t(`errors.duplicate_${reason}`) : ''
+}
+const blocked = computed(() => group.value && blockedBy(group.value))
+/** the one that comes next in the menu, among those in the same state */
+function following(one: DuplicateGroup) {
+  const list = choices.value.find(({ groups }) => groups.includes(one))?.groups ?? []
+  return list[list.indexOf(one) + 1]?.key ?? ''
+}
+const away = computed(() => group.value?.members.filter((copy) => copy.file_missing).length ?? 0)
 
 const letter = (index: number) => String.fromCharCode(65 + index)
 const folder = (path: string | null) => path?.split('/').slice(0, -1).join('/')
@@ -71,8 +80,10 @@ const facts = computed(() => {
 
 /** what the merge does: the group is the one that was open when asked */
 const planned = ref('')
+let next = ''
 function open() {
   planned.value = group.value!.key
+  next = following(group.value!)
   reviewing.value = true
 }
 const freeze = () => {
@@ -89,15 +100,18 @@ const freeze = () => {
       places.set(id, place)
     }
   return {
+    blocked: one && blockedBy(one),
     lines: members.map((copy) => ({
       id: copy.content_id,
       name: fileName(copy.file_path),
-      effect: JSON.stringify([copy === keeper, copy.cue_count, copy.tags, copy.playlists, copy.file_path]),
+      effect: JSON.stringify([copy === keeper, copy.cue_count, copy.tags, copy.tag_ids, copy.playlists, copy.file_path]),
     })),
     keeper,
     others,
     letters: { kept: letter(index), replaced: others.map((copy) => letter(members.indexOf(copy))) },
-    added: [...new Set(others.flatMap((copy) => copy.tags))].filter((tag) => !keeper.tags.includes(tag)),
+    // by number, as the engine does: two tags can have the same name
+    added: [...new Map(others.flatMap((copy) => copy.tag_ids.map((id, n) => [id, copy.tags[n]] as const)))]
+      .filter(([id]) => !keeper.tag_ids.includes(id)),
     places: [...places.values()]
       .filter(({ moved }) => moved.length)
       .map(({ name, moved, kept }) => ({ name, moved: moved.sort((a, b) => a - b), kept })),
@@ -113,10 +127,17 @@ type Plan = ReturnType<typeof freeze>
 const listed = (items: Array<string | number>) =>
   new Intl.ListFormat(locale.value).format(items.map(String))
 
+const nameOf = (copy: DuplicateMember) => trackName(copy) || t('track.untitled')
+function merged(plan: Plan) {
+  asked.value = next
+  return t('collection.duplicates.merged', { track: nameOf(plan.keeper) }, plan.others.length)
+}
 const dismiss = (one: DuplicateGroup) =>
   check.run(async () => {
+    const then = following(one)
     await api.post('/api/duplicates/dismiss', { group_key: one.key })
-    return t('collection.duplicates.dismissed')
+    asked.value = then
+    return t('collection.duplicates.dismissed', { track: nameOf(one.members[0]) })
   })
 </script>
 
@@ -132,17 +153,24 @@ const dismiss = (one: DuplicateGroup) =>
             :label="t(`collection.duplicates.${choice.state}`, choice.groups.length)"
           >
             <option v-for="one in choice.groups" :key="one.key" :value="one.key">
-              {{ trackName(one.members[0]) || t('track.untitled') }}
+              {{ nameOf(one.members[0]) }}
             </option>
           </optgroup>
         </select>
       </label>
       <header class="detail-head">
         <div>
-          <h2>{{ trackName(group.members[0]) || t('track.untitled') }}</h2>
-          <p v-if="blocked" class="cue" role="status">{{ t(`errors.duplicate_${blocked}`) }}</p>
+          <h2>{{ nameOf(group.members[0]) }}</h2>
+          <p v-if="blocked" class="cue" role="status">{{ blocked }}</p>
           <p v-else class="soft">{{ t(`collection.duplicates.reason.${group.keeper.reason}`) }}</p>
         </div>
+        <button
+          v-if="away"
+          class="btn-secondary"
+          @click="check.again(() => (away ? t('collection.stillAway', away) : ''))"
+        >
+          {{ t('recovery.check') }}
+        </button>
         <button class="btn-secondary" :disabled="check.busy || reviewing" @click="dismiss(group)">
           {{ t('collection.duplicates.dismiss') }}
         </button>
@@ -183,9 +211,7 @@ const dismiss = (one: DuplicateGroup) =>
               <td v-for="copy in group.members" :key="copy.content_id">
                 {{ fileName(copy.file_path) }}
                 <span class="path">{{ folder(copy.file_path) }}</span>
-                <span v-if="copy.file_missing" class="stop">
-                  {{ copy.drive ? t('collection.onDrive', { drive: copy.drive }) : t('collection.duplicates.noFile') }}
-                </span>
+                <span v-if="copy.file_missing" class="stop">{{ whereIs(copy) }}</span>
               </td>
             </tr>
             <tr v-for="[name, values] in facts" :key="name">
@@ -205,11 +231,11 @@ const dismiss = (one: DuplicateGroup) =>
         :freeze="freeze"
         :send="(review) => api.post('/api/duplicates/resolve', review)"
         :confirm="(plan: Plan) => t('collection.duplicates.keep', plan.others.length)"
-        :done="(plan: Plan) => t('collection.duplicates.merged', plan.others.length)"
+        :done="merged"
         :note="t('collection.duplicates.filesStay')"
         @close="reviewing = false"
       >
-        <h2>{{ trackName(plan.keeper) || t('track.untitled') }}</h2>
+        <h2>{{ nameOf(plan.keeper) }}</h2>
         <p>
           {{ t('collection.duplicates.moves', { from: listed(plan.letters.replaced), to: plan.letters.kept }, plan.others.length) }}
         </p>
@@ -224,7 +250,7 @@ const dismiss = (one: DuplicateGroup) =>
           <dd>
             <span v-if="!plan.keeper.tags.length && !plan.added.length">{{ t('collection.duplicates.nothing') }}</span>
             {{ plan.keeper.tags.join(', ') }}
-            <span v-for="tag in plan.added" :key="tag" class="line play">+ {{ tag }}</span>
+            <span v-for="[id, tag] in plan.added" :key="id" class="line play">+ {{ tag }}</span>
           </dd>
           <template v-for="(place, index) in plan.places" :key="index">
             <dt>{{ place.name }}</dt>
@@ -245,6 +271,10 @@ const dismiss = (one: DuplicateGroup) =>
           <p>{{ t('collection.duplicates.filesHere') }}</p>
           <p v-for="copy in [plan.keeper, ...plan.others]" :key="copy.content_id" class="path">
             {{ copy.file_path }}
+            <span v-if="copy.file_missing" class="line stop">{{ whereIs(copy) }}</span>
+          </p>
+          <p v-if="plan.others.some((copy) => copy.file_missing)" class="cue">
+            {{ t('collection.duplicates.notCompared') }}
           </p>
         </div>
       </ReviewPanel>

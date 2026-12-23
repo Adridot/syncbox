@@ -10,6 +10,8 @@
 - [x] 2.2 Review merges, tags and title fixes before the write.
 - [x] 2.3 Name the unplugged drives, and check again.
 
+- [x] 2.4 Fix what the review of 2026-12-23 found, with a test for each.
+
 ## 3. Verification
 
 - [x] 3.1 Rehearse on the demo: a merge with repeated positions, a conflict of cue points, a plan that changed, an unplugged drive, a cut on either side of the write.

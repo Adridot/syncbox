@@ -18,6 +18,8 @@ from mutagen import File as MutagenFile
 from syncbox.matching import similarity
 
 AUDIO_EXTS = {".mp3", ".flac", ".wav", ".aiff", ".aif", ".m4a", ".ogg"}
+# found in a folder, but neither an apply nor a relink would take it
+NEVER_OFFERED = {".ogg"}
 ISRC_SCORE = 100
 MIN_SCORE = 70
 CANDIDATE_CAP = 8
@@ -86,6 +88,8 @@ def find_candidates(
     desc then path for determinism."""
     scored = []
     for path in iter_audio_files(roots, max_files=max_files):
+        if path.suffix.lower() in NEVER_OFFERED:
+            continue
         score = score_candidate(track, path)
         if score:
             scored.append({"path": str(path), "score": score, "format": path.suffix[1:]})

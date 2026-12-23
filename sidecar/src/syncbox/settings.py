@@ -13,6 +13,8 @@ Rules that are load-bearing here:
 import json
 from pathlib import Path
 
+from syncbox.safety.paths import unmounted_volume
+
 DEFAULTS = {
     "spotify_client_id": "",
     "rekordbox_db_path": "",
@@ -83,6 +85,6 @@ def validate_directory(raw: str) -> tuple[bool, str]:
     p = Path(raw).expanduser()
     if not p.is_absolute():
         return False, "not absolute"
-    if not p.is_dir():
+    if not p.is_dir() or unmounted_volume(p.resolve()):
         return False, "not found"
     return True, "ok"

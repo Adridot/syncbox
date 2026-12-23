@@ -80,6 +80,7 @@ async function refocus() {
   if (document.activeElement === document.body) list?.focus({ preventScroll: true })
 }
 function close() {
+  props.check.busy = false // the watch above cannot do it once the panel is gone
   emit('close')
   void refocus()
 }
@@ -96,6 +97,7 @@ function close() {
       @again="review"
     />
     <p v-else-if="!plan.lines.length" class="cue" role="status">{{ t('collection.review.nothing') }}</p>
+    <p v-else-if="plan.blocked" class="cue" role="alert">{{ plan.blocked }}</p>
     <template v-else>
       <slot :plan="plan">
         <PlannedTracks v-slot="{ row }" :rows="plan.lines">
@@ -109,7 +111,7 @@ function close() {
     </template>
     <p v-if="error" class="field-error" role="alert">{{ error }}</p>
 
-    <template v-if="!changed && plan.lines.length" #foot>
+    <template v-if="!changed && plan.lines.length && !plan.blocked" #foot>
       <button
         class="btn-primary"
         :disabled="!armed || busy || status.rbOpen || status.recoveryPending"

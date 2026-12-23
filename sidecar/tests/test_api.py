@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
+from demo import server as demo
 from starlette.testclient import TestClient
 
 from syncbox import api, appdb, provider_http, repos, spotify
@@ -290,7 +291,7 @@ def test_collection_summary_counts_work_and_leaves_streaming_references_out(tmp_
         ],
     )
     assert env.client.get("/api/collection/summary").json() == {
-        "tracks": 4, "duplicates": 1, "missing": 1, "unplugged": 0, "untagged": 1, "metadata": 1,
+        "tracks": 4, "duplicates": 1, "missing": 1, "unreachable": 0, "untagged": 1, "metadata": 1,
     }
     # exported performance playlists are made of these references: listing
     # them as junk offered to delete tracks out of those playlists
@@ -1329,9 +1330,10 @@ def test_missing_library_scope_lists_links_and_cycles_status(tmp_path):
 
 
 def test_missing_collection_relink_requires_anlz_consent(tmp_path):
-    env = make_env(tmp_path)
+    env = make_env(tmp_path, rows=[rb_row("123", file_missing=True)])
+    demo.silent_file(tmp_path / "found.wav")
     response = env.client.post(
-        "/api/missing/collection/123/relink", json={"path": "/x.mp3"}
+        "/api/missing/collection/123/relink", json={"path": str(tmp_path / "found.wav")}
     )
     assert response.status_code == 428
     assert response.json()["consent"] == "anlz"
@@ -1346,9 +1348,9 @@ def test_missing_collection_relink_requires_anlz_consent(tmp_path):
 def test_missing_relink_unknown_content_is_404_without_backup(tmp_path, monkeypatch):
     """A stale content_id (row deleted in Rekordbox since the snapshot) must
     map to a clean 404 - never a raw 500 - and waste no backup slot."""
-    env = make_env(tmp_path)
-    target = tmp_path / "found.mp3"
-    target.write_bytes(b"\x00")
+    env = make_env(tmp_path, rows=[rb_row("GONE", file_missing=True)])
+    target = tmp_path / "found.wav"
+    demo.silent_file(target)
 
     class FakeRO:
         def execute(self, sql, params):
@@ -2350,7 +2352,7 @@ def test_streaming_rows_never_missing_removable_or_acquirable(tmp_path):
     """A Spotify streaming row (file_missing=False from the snapshot) is
     invisible to the collection Missing scope: absent from the list (so
     the UI count self-corrects), remove refuses it, acquisition lookup
-    treats it as not found among missing entries."""
+    refuses it as well: it is not a missing entry."""
     rows = [
         rb_row("1", file_missing=True),
         rb_row(
@@ -2365,7 +2367,7 @@ def test_streaming_rows_never_missing_removable_or_acquirable(tmp_path):
     entries = env.client.get("/api/missing/collection").json()["entries"]
     assert [e["content_id"] for e in entries] == ["1"]
     assert env.client.post("/api/missing/collection/S/remove").status_code == 409
-    with pytest.raises(KeyError, match="not found"):
+    with pytest.raises(api.ConflictError):
         api._acquisition_entry(env.deps, "collection", "S")
 
 

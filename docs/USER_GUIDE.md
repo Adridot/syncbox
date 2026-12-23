@@ -203,12 +203,15 @@ the new recording.
 The collection checks cover duplicates, missing files, tracks without a tag
 and titles to clean up. Merges, tags and title fixes are reviewed in a side
 panel before anything is written. If the collection changes before you confirm,
-nothing is written and Syncbox shows what changed.
+nothing is written and Syncbox shows what changed. Any change in Rekordbox
+counts, even to another track: if nothing is listed, your plan is the same, so
+review it again and confirm.
 
 Duplicates come one group at a time, starting with the first that can be merged,
 with their copies side by side. Syncbox suggests an available copy, prioritizing
 cue points, then bitrate and plays. **Review the merge** lists the cue points,
-the tags and the playlist positions of the copy you keep.
+the tags and the playlist positions of the copy you keep, and says when the file
+of a replaced copy is out of reach.
 
 A merge moves tags and playlist references to the chosen entry, preserving
 every position and repetition. It deactivates the other database entries and
@@ -217,9 +220,15 @@ The merge does not reclaim disk space. If several copies have cue points,
 the chosen file is unavailable, or the metadata conflicts, the merge stops.
 The play count of the replaced copies is not carried over.
 
-A file on a drive that is not plugged in is not lost: Syncbox names the drive
-and does not let you remove its tracks. Plug it in, then choose **Check now**.
-While your music folder itself is not there, nothing is written.
+A file on a drive that is not plugged in is not lost: Syncbox names the drive,
+and does not let you remove its tracks or download them again. A file that cannot
+be read is treated the same way. Plug the drive in, then choose **Check now** in
+Missing files or Duplicates. If it was renamed or is gone for good, choose **Use a
+file I have…** in the **…** menu of each track in Missing files.
+
+A merge still works when only a replaced copy is on such a drive. While your
+music folder itself is not there, nothing is written: plug its disk back in, or
+choose its new place in the settings.
 
 ### Settings
 

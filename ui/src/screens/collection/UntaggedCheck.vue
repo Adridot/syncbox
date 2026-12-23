@@ -8,7 +8,7 @@ import { ApiError, api } from '../../api/client'
 import type { MyTag, UntaggedList, UntaggedTrack } from '../../api/types'
 import MenuButton from '../../components/MenuButton.vue'
 import TagPicker from '../../components/TagPicker.vue'
-import { useCheck } from '../../lib/check'
+import { useCheck, whereIs } from '../../lib/check'
 import { useRefreshOnReturn } from '../../lib/refresh'
 import { trackName } from '../../lib/tracks'
 import { useVirtualRows } from '../../lib/virtualRows'
@@ -88,15 +88,18 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => tracks.v
             :model-value="picked[row.id] ?? []"
             :catalog="catalog"
             :label="t('tags.add')"
+            :disabled="check.busy"
             @update:model-value="picked[row.id] = $event"
           />
           <span class="row-actions">
-            <MenuButton :label="t('common.more')">
+            <!-- out of reach is not lost: the engine refuses to remove it -->
+            <MenuButton v-if="!row.unreachable" :label="t('common.more')">
               <button class="danger" role="menuitem" @click="removing = row">
                 {{ t('collection.remove') }}
               </button>
             </MenuButton>
           </span>
+          <span v-if="row.unreachable" class="row-note">{{ whereIs(row) }}</span>
           <span v-if="row.category !== 'review'" class="row-note">
             {{ t(`collection.untagged.category.${row.category}`) }}
           </span>

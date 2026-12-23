@@ -23,22 +23,30 @@ def file_identity(path):
     return None
 
 
-def preserves_selections(conn, losers, keeper, storage_root):
-    """Keep local file choices and provider-specific recording constraints intact."""
+def selected_tracks(conn) -> list[dict]:
+    """The tracks bound to one recording, by the user or by their link."""
+    return [
+        dict(row)
+        for query in (
+            "SELECT * FROM library_tracks WHERE selected_local_path IS NOT NULL",
+            ("SELECT * FROM event_tracks WHERE selected_local_path IS NOT NULL "
+             "OR source_provider IN ('deezer','youtube','soundcloud')"),
+        )
+        for row in conn.execute(query)
+    ]
+
+
+def preserves_selections(conn, losers, keeper, storage_root, *, selected=None):
+    """Keep local file choices and provider-specific recording constraints intact.
+    ``selected``: selected_tracks(conn), when many groups are checked in a row."""
     removed = set(losers)
-    for query in (
-        "SELECT * FROM library_tracks WHERE selected_local_path IS NOT NULL",
-        ("SELECT * FROM event_tracks WHERE selected_local_path IS NOT NULL "
-         "OR source_provider IN ('deezer','youtube','soundcloud')"),
-    ):
-        for row in conn.execute(query):
-            track = dict(row)
-            if track["content_id"] not in removed and track.get("chosen_content_id") not in removed:
-                continue
-            if track.get("chosen_content_id") in removed:
-                track["chosen_content_id"] = keeper["content_id"]
-            if not valid_link(conn, track, keeper, storage_root):
-                return False
+    for track in selected_tracks(conn) if selected is None else selected:
+        if track["content_id"] not in removed and track.get("chosen_content_id") not in removed:
+            continue
+        if track.get("chosen_content_id") in removed:
+            track = {**track, "chosen_content_id": keeper["content_id"]}
+        if not valid_link(conn, track, keeper, storage_root):
+            return False
     return True
 
 

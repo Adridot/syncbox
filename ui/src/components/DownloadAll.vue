@@ -22,8 +22,8 @@ const waiting = computed(() =>
 )
 async function run() {
   emit('outcome', null)
-  const { ok, failed } = await downloads.run(waiting.value.map((entry) => downloadItem(entry)))
-  if (failed) emit('outcome', { tone: 'error', text: t('find.failed', { ok, failed }) })
+  const { ok, failed, refused } = await downloads.run(waiting.value.map((entry) => downloadItem(entry)))
+  if (failed) emit('outcome', { tone: 'error', text: refused ?? t('find.failed', { ok, failed }) })
   else if (ok) emit('outcome', { tone: 'success', text: t('find.downloaded', ok) })
 }
 </script>

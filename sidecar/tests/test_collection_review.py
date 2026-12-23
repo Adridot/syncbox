@@ -10,7 +10,7 @@ from pyrekordbox.db6.registry import RekordboxAgentRegistry
 from starlette.testclient import TestClient
 
 from syncbox import api, missing_service
-from syncbox.safety import process_guard
+from syncbox.safety import paths, process_guard
 
 WRITES = [
     ("post", "/api/duplicates/resolve", {
@@ -20,6 +20,9 @@ WRITES = [
     ("post", "/api/untagged/tag", {"tags": {"verre-b": ["House"]}, "fingerprint": []}),
     ("post", "/api/untagged/delete", {"content_ids": ["verre-b"]}),
     ("post", "/api/smartfixes/execute", {"payload": [], "fingerprint": []}),
+    ("post", "/api/acquisition/jobs", {
+        "scope": "collection", "content_id": "ailleurs", "relink": True, "anlz_consent": True}),
+    ("post", "/api/performances/1/export-playlist", {"plan": {}}),
 ]
 
 
@@ -39,6 +42,11 @@ def env(tmp_path, monkeypatch):
 def _rows(collection, sql):
     with closing(sqlite3.connect(collection)) as db:
         return db.execute(sql).fetchall()
+
+
+def _change(collection, sql, *values):
+    with closing(sqlite3.connect(collection)) as db, db:
+        assert db.execute(sql, values).rowcount
 
 
 def _everything(collection):
@@ -92,10 +100,12 @@ def test_cue_points_on_two_copies_block_the_merge(env):
 def test_a_file_on_an_unplugged_drive_is_not_a_lost_file(env):
     deps, collection, client = env
     summary = client.get("/api/collection/summary").json()
-    assert (summary["missing"], summary["unplugged"]) == (1, 1)
+    assert (summary["missing"], summary["unreachable"]) == (1, 1)
     entries = {e["id"]: e for e in client.get("/api/missing/collection").json()["entries"]}
-    assert {i: e["drive"] for i, e in entries.items()} == {"perdu": None, "loin": "DEMO-TOUR"}
+    assert {i: e["unreachable"] for i, e in entries.items()} == {
+        "perdu": None, "loin": {"reason": "drive_unplugged", "name": "DEMO-TOUR"}}
     assert entries["loin"]["acquisition"]["reason"] == "drive_unplugged"
+    assert (entries["loin"]["purchase_links"], entries["loin"]["relink_candidates"]) == ([], [])
     before = _everything(collection)
     refused = client.post("/api/missing/collection/loin/remove", json={})
     assert (refused.status_code, refused.json()["message"]) == (409, "drive_unplugged")
@@ -105,20 +115,56 @@ def test_a_file_on_an_unplugged_drive_is_not_a_lost_file(env):
     assert client.post("/api/missing/collection/perdu/remove", json={}).status_code == 200
 
 
+def test_an_entry_without_a_tag_is_not_removed_either_while_its_drive_is_unplugged(env):
+    deps, collection, client = env
+    _change(collection, "DELETE FROM djmdSongMyTag WHERE ContentID = 'loin'")
+    listed = {t["content_id"]: t for t in client.get("/api/untagged").json()["tracks"]}
+    assert listed["loin"]["unreachable"] == {"reason": "drive_unplugged", "name": "DEMO-TOUR"}
+    assert listed["verre-b"] == {
+        "content_id": "verre-b", "title": "Verre fumé", "artist": "Sélène",
+        "category": "dup_of_tagged", "unreachable": None}
+    before = _everything(collection)
+    refused = client.post("/api/untagged/delete", json={"content_ids": ["verre-b", "loin"]})
+    assert (refused.status_code, refused.json()["message"]) == (409, "drive_unplugged")
+    assert _everything(collection) == before and not list(deps.backups_root.glob("*"))
+
+
+def test_a_file_that_cannot_be_read_is_not_a_lost_file(env, tmp_path):
+    """A failing disk, or a folder macOS keeps closed: exists() says no as well."""
+    deps, collection, client = env
+    closed = tmp_path / "closed"
+    demo.silent_file(closed / "a.wav")
+    _change(collection, "UPDATE djmdContent SET FolderPath = ? WHERE ID = 'perdu'", str(closed / "a.wav"))
+    closed.chmod(0)
+    try:
+        entries = {e["id"]: e for e in client.get("/api/missing/collection").json()["entries"]}
+        assert entries["perdu"]["unreachable"] == {"reason": "file_unreadable", "name": "a.wav"}
+        refused = client.post("/api/missing/collection/perdu/remove", json={})
+        assert (refused.status_code, refused.json()["message"]) == (409, "file_unreadable")
+    finally:
+        closed.chmod(0o700)
+
+
 def test_an_empty_mount_folder_is_an_unplugged_drive(tmp_path, monkeypatch):
     row = {"file_missing": True, "file_path": "/Volumes/TOUR/a.wav"}
-    monkeypatch.setattr(missing_service.os.path, "ismount", lambda path: False)
-    assert missing_service.unplugged_drive(row, tmp_path) == "TOUR"
-    monkeypatch.setattr(missing_service.os.path, "ismount", lambda path: True)
-    assert missing_service.unplugged_drive(row, tmp_path) is None
-    assert missing_service.unplugged_drive({**row, "file_path": "/music/a.wav"}, tmp_path) is None
+    monkeypatch.setattr(paths.os.path, "ismount", lambda path: False)
+    assert missing_service.unreachable(row, tmp_path) == {"reason": "drive_unplugged", "name": "TOUR"}
+    monkeypatch.setattr(paths.os.path, "ismount", lambda path: True)
+    assert missing_service.unreachable(row, tmp_path) is None
+    assert missing_service.unreachable({**row, "file_path": "/music/a.wav"}, tmp_path) is None
+
+
+def test_a_music_folder_that_moved_is_not_called_a_drive(tmp_path):
     away = tmp_path / "away"
-    assert missing_service.unplugged_drive({**row, "file_path": str(away / "a.wav")}, away) == "away"
+    row = {"file_missing": True, "file_path": str(away / "a.wav")}
+    assert missing_service.unreachable(row, away) == {"reason": "storage_unavailable", "name": str(away)}
 
 
 @pytest.mark.parametrize("method, path, body", WRITES)
 def test_without_the_storage_nothing_is_written(env, tmp_path, method, path, body):
     deps, collection, client = env
+    # lost outside the music folder: nothing else would stop its download
+    _change(collection, "UPDATE djmdContent SET ID = 'ailleurs', FolderPath = '/gone/a.wav' WHERE ID = 'names-1'")
     before = _everything(collection)
     (tmp_path / "music").rename(tmp_path / "away")
     refused = getattr(client, method)(path, json=body)
@@ -137,6 +183,54 @@ def test_a_file_that_came_back_is_neither_removed_nor_replaced(env, tmp_path):
         refused = client.post(f"/api/missing/collection/perdu/{path}", json=body)
         assert (refused.status_code, refused.json()["message"]) == (409, "file_is_back")
     assert _everything(collection) == before and not list(deps.backups_root.glob("*"))
+
+
+def test_only_audio_takes_the_place_of_a_lost_file(env, tmp_path):
+    deps, collection, client = env
+    _change(collection, "UPDATE djmdContent SET FolderPath = '/gone/a.aac' WHERE ID = 'perdu'")
+    before = _everything(collection)
+    (tmp_path / "notes.txt").write_text("not audio")
+    demo.silent_file(tmp_path / "found.ogg")
+    demo.silent_file(tmp_path / "found.aac")
+
+    def relink(name, **consent):
+        return client.post("/api/missing/collection/perdu/relink", json={"path": str(tmp_path / name), **consent})
+
+    for name in ("notes.txt", "found.ogg"):  # said before the consent is asked for
+        assert (relink(name).status_code, relink(name).json()["message"]) == (400, "invalid_local_audio_file")
+    assert relink("found.aac").status_code == 428
+    assert _everything(collection) == before and not list(deps.backups_root.glob("*"))
+    # not a type Syncbox imports, but the one this entry already has
+    assert relink("found.aac", anlz_consent=True).status_code == 200
+    assert _rows(collection, "SELECT FolderPath FROM djmdContent WHERE ID = 'perdu'") == [
+        (str((tmp_path / "found.aac").resolve()),)]
+
+
+def test_the_review_of_a_merge_knows_what_the_engine_knows(env, tmp_path):
+    """Deleted places do not move, two tags can have the same name, a copy can be
+    out of reach, or chosen by the user for a followed track."""
+    deps, collection, client = env
+    _change(collection, "UPDATE djmdSongPlaylist SET rb_local_deleted = 1 WHERE ID = 'club-8'")
+    _change(collection, "UPDATE djmdMyTag SET Name = 'House' WHERE Name = 'Favoris'")
+    chosen = tmp_path / "music" / "collection" / "cargo-b.wav"
+    deps.conn.execute(
+        "UPDATE library_tracks SET content_id = 'cargo-b', selected_local_path = ?, selected_local_sha256 = ?"
+        " WHERE id = (SELECT MIN(id) FROM library_tracks)", (str(chosen), api._file_sha256(chosen)))
+    group, fingerprint = _group(client, "cargo-a")
+    kept, other = sorted(group["members"], key=lambda m: m["content_id"])
+    assert other["playlists"] == [{"id": "club", "name": "Club", "positions": [3]}]
+    assert kept["tags"] == other["tags"] == ["House"] and kept["tag_ids"] != other["tag_ids"]
+    assert (kept["replaces_selection"], other["replaces_selection"]) == (True, False)
+    refused = client.post("/api/duplicates/resolve", json={
+        "keeper_content_id": "cargo-a", "loser_content_ids": ["cargo-b"], "fingerprint": fingerprint})
+    assert (refused.status_code, refused.json()["message"]) == (409, "duplicate_selected_recording")
+
+    _change(collection, "UPDATE djmdContent SET FolderPath = '/Volumes/DEMO-TOUR/b.wav' WHERE ID = 'cargo-b'")
+    _change(collection, "UPDATE djmdPlaylist SET rb_local_deleted = 1 WHERE ID = 'club'")
+    group, _ = _group(client, "cargo-a")
+    kept, other = sorted(group["members"], key=lambda m: m["content_id"])
+    assert other["unreachable"] == {"reason": "drive_unplugged", "name": "DEMO-TOUR"}
+    assert other["playlists"] == [] and kept["unreachable"] is None
 
 
 def test_only_the_tags_reviewed_are_written_and_only_once(env):

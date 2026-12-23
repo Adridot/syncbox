@@ -197,6 +197,21 @@ test('a batch is one request, and each result goes to its own track', async () =
   })
 })
 
+test('a batch that is refused says so once, and marks none of its tracks', async () => {
+  stubEngine({ [BATCH]: () => Response.json({ error: 'conflict', message: 'drive_unplugged' }, { status: 409 }) })
+  const downloads = useDownloadsStore()
+  const failed = { phase: 'failed' as const, error: 'boom' }
+  downloads.states['event:1'] = failed
+  const items = [{ scope: 'event' as const, row_id: 1 }, { scope: 'event' as const, row_id: 2 }]
+  expect(await downloads.run(items)).toEqual({
+    ok: 0, failed: 2, refused: expect.stringContaining('drive of this file is not plugged in'),
+  })
+  expect(downloads.states).toEqual({ 'event:1': failed })
+  // alone, the reason is about this very track
+  expect(await downloads.run(items.slice(1))).toEqual({ ok: 0, failed: 1 })
+  expect(downloads.states['event:2'].error).toContain('not plugged in')
+})
+
 test('an answer that forgets a track is a failure, not a success counted twice', async () => {
   stubEngine({ [BATCH]: { jobs: [job(1, 'downloaded'), job(1, 'downloaded')] } })
   const downloads = useDownloadsStore()

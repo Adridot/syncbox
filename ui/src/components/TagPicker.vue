@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import type { MyTag } from '../api/types'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ catalog: MyTag[]; label: string; suggestion?: string }>()
+const props = defineProps<{ catalog: MyTag[]; label: string; suggestion?: string; disabled?: boolean }>()
 const tags = defineModel<string[]>({ required: true })
 const { t } = useI18n()
 
@@ -32,6 +32,7 @@ function onSelect(event: Event) {
       {{ tag }}
       <button
         type="button"
+        :disabled="disabled"
         :aria-label="t('tags.remove', { tag })"
         @click="tags = tags.filter((other) => other !== tag)"
       >
@@ -42,11 +43,12 @@ function onSelect(event: Event) {
       v-if="suggestion && !tags.includes(suggestion)"
       type="button"
       class="btn-secondary"
+      :disabled="disabled"
       @click="add(suggestion)"
     >
       <Icon name="plus" />{{ suggestion }}
     </button>
-    <select :aria-label="label" @change="onSelect">
+    <select :aria-label="label" :disabled="disabled" @change="onSelect">
       <option value="">{{ label }}</option>
       <optgroup v-for="[category, names] in byCategory" :key="category" :label="category">
         <option v-for="name in names" :key="name">{{ name }}</option>

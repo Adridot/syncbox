@@ -318,13 +318,21 @@ export interface TrackFacts {
 /** mutate() freshness fingerprint — echoed back VERBATIM (JSON arrays). */
 export type Fingerprint = unknown
 
+/** Why nothing can be said of a file that is not found: it is not lost, and
+    can be neither removed nor downloaded. The reason is also an `errors.*`. */
+export interface Unreachable {
+  reason: 'drive_unplugged' | 'storage_unavailable' | 'file_unreadable'
+  /** of the drive, the folder or the file */
+  name: string
+}
+
 /** How many tracks each check of the collection found. */
 export interface CollectionSummary {
   tracks: number
   duplicates: number
   missing: number
-  /** on a drive that is not plugged in: not missing */
-  unplugged: number
+  /** out of reach, see Unreachable: not missing */
+  unreachable: number
   untagged: number
   metadata: number
 }
@@ -340,10 +348,14 @@ export interface DuplicateMember {
   play_count: number | null
   cue_count: number
   tags: string[]
+  /** in the same order: two tags can have the same name */
+  tag_ids: string[]
   /** where it is, in order: the same playlist can hold it twice */
   playlists?: Array<{ id: string; name: string; positions: number[] }>
-  /** the unplugged drive its file is on */
-  drive?: string | null
+  unreachable?: Unreachable | null
+  /** the user chose another copy for a followed track or an event: this one
+      cannot take its place */
+  replaces_selection?: boolean
 }
 
 export interface DuplicateGroup {
@@ -381,8 +393,7 @@ export interface MissingEntry {
   status?: string
   file_path?: string | null
   resolved_path?: string | null
-  /** the drive the file is on, when it is not plugged in: nothing is lost */
-  drive?: string | null
+  unreachable?: Unreachable | null
   purchase_links: Array<{ store: string; url: string }>
   relink_candidates: Array<{
     path: string
@@ -412,6 +423,7 @@ export interface UntaggedTrack {
   title: string | null
   artist: string | null
   category: 'junk' | 'dup_of_tagged' | 'alt_version' | 'review'
+  unreachable?: Unreachable | null
 }
 
 export interface UntaggedList {
