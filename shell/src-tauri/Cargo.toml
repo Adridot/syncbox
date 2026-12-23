@@ -22,3 +22,9 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSResponder"] }
 objc2-foundation = { version = "0.3", features = ["NSData"] }
+
+# Stripped, the build scripts and macros are refused by the loader of macOS 27
+# ("mis-aligned LINKEDIT string pool"), and nothing compiles (E0463). None of
+# them ships; the app itself is still stripped.
+[profile.release.build-override]
+strip = false
