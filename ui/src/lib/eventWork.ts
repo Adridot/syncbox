@@ -1,6 +1,7 @@
 /* What each track of a list waits for, and from there the one thing to do next.
-   The library adds its own reading of its tracks (libraryWork.ts). The rows, the figures, the filters and the button all read it here, so
-   that they never disagree. */
+   The rows, the figures, the filters and the button all read it here, so that
+   they never disagree. The library adds its own reading of its tracks
+   (libraryWork.ts). */
 
 import type { EventTrack, MissingEntry } from '../api/types'
 import type { IconName } from '../components/Icon.vue'

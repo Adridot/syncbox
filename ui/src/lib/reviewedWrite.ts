@@ -28,8 +28,8 @@ export function useReviewedWrite<Plan extends { review: object }>(options: {
   /** sends the plan, and says how it went */
   send: (plan: Plan) => Promise<void>
   /** the answer was lost and the list read again: says what was written, or
-      returns false when nothing was */
-  found: (plan: Plan) => boolean
+      returns false when nothing was, null when the list cannot tell */
+  found: (plan: Plan) => boolean | null
   close: () => void
 }) {
   const { t } = useI18n()
@@ -73,8 +73,12 @@ export function useReviewedWrite<Plan extends { review: object }>(options: {
   async function settle(): Promise<boolean> {
     if (status.failures || !(await options.reload())) return false
     if (status.recoveryPending || (status.recovery && status.recovery.at !== known)) diagnose()
-    else if (options.found(plan.value)) over.value = true
-    else refused.value = 'unsent'
+    else {
+      const written = options.found(plan.value)
+      if (written === null) return false
+      if (written) over.value = true
+      else refused.value = 'unsent'
+    }
     return true
   }
   watch(

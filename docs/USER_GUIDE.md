@@ -174,9 +174,11 @@ list on the left shows the playlists with something to do, and **Show all** the
 others. **Set aside** hides a track you do not want. Stopping to follow a
 playlist changes nothing in Rekordbox.
 
-The tracks that need most care come first. When most tracks of a playlist share
-another tag than the one it is set to, Syncbox holds them back and asks: use the
-tag they share, or keep the one you chose. It asks once.
+The tracks that need most care come first. When at least three tracks wait for a
+tag that is not the name of their playlist, and most of them already share
+another one, Syncbox holds them back and asks: use the tag they share, or keep
+the one you chose. It asks once on this Mac, and holds them until you answer.
+This is a rule on names and counts: it can miss a mistake, so read the review.
 
 **Review additions** shows each track and its tag before anything is written. To
 send only some of them, tick them: ticks stay when you filter or search, until
@@ -185,11 +187,14 @@ nothing is written and Syncbox shows what changed. Afterwards, the same panel
 says which tracks were applied. One whose file is gone is left out, and is to be
 found again.
 
+If the engine stops while writing, Syncbox says what was written once it can read
+your collection again, and nothing before that.
+
 If Spotify refuses a playlist, a message names it and its button reads that one
 only. The others keep what they received.
 
 When tags cannot be verified, check the collection and reconnect the drive
-before applying changes. A disconnected drive can make a track appear missing.
+before applying changes. Downloaded files whose tag may be wrong wait as well. A disconnected drive can make a track appear missing.
 If you chose a file and its contents have changed, select it again to confirm
 the new recording.
 

@@ -36,7 +36,7 @@ test('3000 tracks, a page of rows; "all" still means all of them', async () => {
   expect(rows.length).toBeLessThan(100)
 
   await wrapper.get('.table-head input').trigger('change')
-  await press(wrapper, `Review ${N} additions to Big`)
+  await press(wrapper, `Review ${N} additions of the tag “House”`)
   await vi.waitFor(() => expect(wrapper.get('.side-panel footer button').attributes('disabled')).toBeUndefined())
   await wrapper.get('.side-panel footer button').trigger('click')
   await flushPromises()

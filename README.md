@@ -74,11 +74,12 @@ Follow a Spotify playlist and Syncbox matches every track against the music you
 already own — first by the recording's unique industry identifier (which both
 services carry), then by title and artist when that identifier is missing. Each
 playlist says what is left to do: tracks to find, versions to pick, tags to
-write. One button then writes them into Rekordbox as **MyTags**, Rekordbox's own
-tagging system. When several recordings could be the right one, Syncbox asks;
+write. Syncbox shows each track with its tag, holds back a tag that looks wrong,
+and writes once you confirm. The tags are **MyTags**, Rekordbox's own tagging
+system. When several recordings could be the right one, Syncbox asks;
 nothing is applied silently.
 
-![Library screen: the followed Spotify playlists on the left, each with what is left to apply, and on the right the tracks with the tag each one is about to get](docs/assets/library.png)
+![Library screen: the followed Spotify playlists on the left, each with what is left to do, and on the right the tracks with their tag: those whose tag looks wrong are held back, the others are ready to review](docs/assets/library.png)
 
 ### Events — one gig, one set
 

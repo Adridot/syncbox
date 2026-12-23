@@ -12,6 +12,7 @@ import {
 } from '../../__tests__/engine'
 import type { LibraryTrack, Source } from '../../api/types'
 import { useDownloadsStore } from '../../stores/downloads'
+import { usePlaceStore } from '../../stores/place'
 import { useStatusStore } from '../../stores/status'
 import LibraryScreen from '../LibraryScreen.vue'
 
@@ -145,7 +146,8 @@ test('the reference case: one playlist fails, and it alone is read again', async
   expect(item(wrapper, 'Soul Club')!.text()).toContain('Not read')
   // wherever one is, and the work goes on meanwhile
   await turnTo(wrapper, 'Disco Club')
-  expect(button(wrapper, 'Review 11 additions to Disco Club')).toBeDefined()
+  await press(wrapper, 'Review 11 additions')
+  expect(wrapper.get('.side-panel .out').text()).toContain('Not read · Soul Club') // it may hold more
   await press(wrapper, 'Read Soul Club again')
   expect(banner().text()).toContain('Check your internet connection')
   await press(wrapper, 'Read Soul Club again')
@@ -160,19 +162,19 @@ test('the reference case: the clear additions and the doubtful tags never mix', 
   expect(wrapper.get('.meter').text()).toMatch(/41 tags to check.*11 to apply/)
   expect(titles(wrapper)[0]).toBe('Slow 1') // what needs most care comes first
   // even with every playlist on screen, only the clear ones can be sent
-  expect(accents(wrapper)).toEqual(['Review 11 additions to Disco Club'])
+  expect(accents(wrapper)).toEqual(['Review 11 additions of the tag “Disco Club”'])
 
   await turnTo(wrapper, 'R&B Club')
   expect(button(wrapper, 'Review 11')).toBeUndefined()
   expect(accents(wrapper)).toEqual([])
-  expect(wrapper.get('.doubt').text()).toContain('41 tracks are waiting for the tag “Problème”, but most already have “R&B”.')
+  expect(wrapper.get('.doubt').text()).toContain('41 tracks are waiting for the tag “Problème”, which looks wrong for this playlist. 41 of them already have “R&B”.')
   // ticked by hand, they still do not go
   await wrapper.get('.table-head input').trigger('change')
   expect(wrapper.get('footer.next').text()).toContain('43 tracks selected')
   expect(button(wrapper, 'Review')).toBeUndefined()
 
   await turnTo(wrapper, 'Disco Club')
-  await press(wrapper, 'Review 11 additions to Disco Club')
+  await press(wrapper, 'Review 11 additions of the tag “Disco Club”')
   const panel = wrapper.get('.side-panel').text()
   expect(panel).toContain('11 tracks get the tag “Disco Club”.')
   expect(panel).toMatch(/41 tags to check\s*· R&B Club/)
@@ -207,7 +209,7 @@ test('the reference case: ticks made under a filter are what is sent, and each t
   await tick(wrapper, 'Disco 2')
   expect(wrapper.get('footer.next').text()).toMatch(/4 tracks selected\s*3 out of view|4 tracks selected.*3 /)
 
-  await press(wrapper, 'Review 4 additions to Disco Club')
+  await press(wrapper, 'Review 4 additions of the tag “Disco Club”')
   expect(wrapper.get('.side-panel').text()).toContain('3 out of view')
   expect(wrapper.get('.side-panel').text()).toMatch(/7 additions not included\s*· Disco Club/)
   await confirm(wrapper)
@@ -224,7 +226,7 @@ test('the reference case: ticks made under a filter are what is sent, and each t
   ])
   await press(wrapper, 'Close')
   expect(item(wrapper, 'Disco Club')!.text()).toContain('1 to find, 7 to apply')
-  expect(button(wrapper, 'Review 7 additions to Disco Club')).toBeDefined() // the ticks went with the write
+  expect(button(wrapper, 'Review 7 additions of the tag “Disco Club”')).toBeDefined() // the ticks went with the write
 })
 
 test('no row moves when tags are written or a file arrives, only when one asks', async () => {
@@ -263,7 +265,7 @@ test('a wrong tag is settled in one click, or kept for good', async () => {
   const kept = await open({}, reference())
   await turnTo(kept.wrapper, 'R&B Club')
   await press(kept.wrapper, 'Keep “Problème”')
-  expect(button(kept.wrapper, 'Review 41 additions to R&B Club')).toBeDefined()
+  expect(button(kept.wrapper, 'Review 41 additions of the tag “Problème”')).toBeDefined()
   kept.wrapper.unmount()
   // and it is not asked again at the next launch
   const later = await open({}, reference())
@@ -280,6 +282,20 @@ test('the review says which tag goes where, and waits for Rekordbox to quit', as
   status.rbOpen = false
   await flushPromises()
   const panel = wrapper.get('.side-panel')
+  // the double click guard is over: only Rekordbox, or an unsettled write, holds it now
+  const write = () => wrapper.get('.side-panel footer .btn-primary')
+  await vi.waitFor(() => expect(write().attributes('disabled')).toBeUndefined())
+  for (const why of ['rbOpen', 'recoveryPending'] as const) {
+    status[why] = true
+    await flushPromises()
+    expect(write().attributes('disabled')).toBeDefined()
+    write().element.removeAttribute('disabled') // the click that was already on its way
+    await write().trigger('click')
+    await flushPromises()
+    status[why] = false
+    await flushPromises()
+  }
+  expect(sent(calls)).toEqual([])
   expect(panel.text()).toContain('1 downloaded track joins your collection.')
   expect(panel.findAll('.tags li').map((line) => line.text())).toEqual([
     '1 track gets the tag “House”.', '1 track gets the tag “Pop”.', '1 track gets the tag “Party”.',
@@ -387,6 +403,81 @@ test('a write cut short is diagnosed, and its tracks are told apart until then',
   expect(wrapper.find('.side-panel').exists()).toBe(false)
   expect(wrapper.findAll('.v-rows .row .status').map((one) => one.text())).toContain('To check')
   expect(button(wrapper, 'Review')).toBeUndefined()
+  // once it is settled, the screen is as usable as before
+  pending = false
+  await useStatusStore().refresh()
+  await flushPromises()
+  await wrapper.findAll('.v-rows .row')[1].trigger('click')
+  expect(wrapper.find('.side-panel').exists()).toBe(true)
+  expect(button(wrapper, 'Follow a playlist')!.attributes('disabled')).toBeUndefined()
+  await turnTo(wrapper, 'House')
+  expect(wrapper.get('h1').text()).toBe('House')
+})
+
+test('after a lost answer, tags that cannot be read are never called unwritten', async () => {
+  for (const [marked, tag_status, says] of [
+    [true, 'unavailable', '2 tracks are up to date'], // the engine marked them: they were written
+    [false, 'missing_link', 'The outcome is unknown'],
+  ] as const) {
+    let down = false
+    const { wrapper, state } = await open({
+      'GET /api/status': () => {
+        if (down) throw new TypeError('connection refused')
+        return {}
+      },
+      'POST /api/library/apply': () => {
+        for (const track of state.tracks)
+          if ([2, 6].includes(track.id))
+            Object.assign(track, { status: marked ? 'imported' : 'matched', tag_status, missing_tags: [] })
+        down = true
+        throw new TypeError('connection reset')
+      },
+    })
+    await press(wrapper, 'Review 2 additions')
+    await confirm(wrapper)
+    down = false
+    await useStatusStore().refresh()
+    await flushPromises()
+    expect(wrapper.get('.side-panel').text()).toContain(says)
+    expect(wrapper.get('.side-panel').text()).not.toContain('Nothing was written')
+    if (!marked) {
+      await wrapper.get('.side-panel .refused button').trigger('click') // still nothing to tell from
+      await flushPromises()
+      expect(wrapper.get('.side-panel').text()).toContain('could not be read again')
+      // the collection is back: now it can tell
+      write(state.tracks, [2, 6])
+      await wrapper.get('.side-panel .refused button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.side-panel').text()).toContain('2 tracks are up to date')
+    }
+    wrapper.unmount()
+  }
+})
+
+test('after a lost answer, a track that did not go is told apart', async () => {
+  let down = false
+  const { wrapper, state } = await open({
+    'GET /api/status': () => {
+      if (down) throw new TypeError('connection refused')
+      return {}
+    },
+    'POST /api/library/apply': () => {
+      write(state.tracks, [2])
+      Object.assign(state.tracks[5], { status: 'missing' })
+      down = true
+      throw new TypeError('connection reset')
+    },
+  })
+  await press(wrapper, 'Review 2 additions')
+  await confirm(wrapper)
+  down = false
+  await useStatusStore().refresh()
+  await flushPromises()
+  const panel = wrapper.get('.side-panel')
+  expect(panel.text()).toContain('1 track is up to date')
+  expect(panel.findAll('li').map((line) => line.text())).toEqual([
+    expect.stringMatching(/New file.*Not applied/), expect.stringMatching(/Untagged.*Applied/),
+  ])
 })
 
 test('nothing can be left while tags are on their way', async () => {
@@ -400,9 +491,13 @@ test('nothing can be left while tags are on their way', async () => {
   expect(item(wrapper, 'House')!.attributes('disabled')).toBeDefined()
   await wrapper.get('.v-rows .row').trigger('click')
   await wrapper.get('.side-panel').trigger('keydown', { key: 'Escape' })
+  await wrapper.get('.v-rows .row').trigger('keydown', { key: 'Escape' })
   expect(wrapper.get('.side-panel').text()).toContain('Tags to add')
+  expect(button(wrapper, 'Follow a playlist')!.attributes('disabled')).toBeDefined()
+  expect(wrapper.get('[aria-label="Read all the playlists again"]').attributes('disabled')).toBeDefined()
   release()
   await flushPromises()
+  expect(wrapper.get('.side-panel').text()).toContain('2 tracks are up to date')
   expect(item(wrapper, 'House')!.attributes('disabled')).toBeUndefined()
 })
 
@@ -559,8 +654,13 @@ test('the keyboard: Tab reaches the row, arrows move, Space ticks, Return opens,
   await key(' ')
   expect(at()).toBe('2')
   expect(wrapper.get('footer.next').text()).toContain('1 track selected')
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true }))
+  await flushPromises()
+  expect(wrapper.find('.side-panel').exists()).toBe(false)
+  wrapper.get('.table-body').element.scrollTop = 7
   await key('Enter')
   expect(document.activeElement?.className).toContain('side-panel')
+  expect(wrapper.get('.table-body').element.scrollTop).toBe(7) // the row was in sight: it stays where it is
   await key('Escape')
   expect(at()).toBe('2')
   await key('Escape')
@@ -643,4 +743,219 @@ test('what Syncbox can download is offered beside the review, never instead', as
   expect(accents(wrapper)).toEqual(['Review 2 additions'])
   await press(wrapper, 'Download 1 track via Deezer')
   expect(calls.some((call) => call.method === 'POST' && call.path.startsWith('/api/acquisition'))).toBe(true)
+})
+
+test('while tags are on their way, neither the playlist nor its tags can change', async () => {
+  let release = () => {}
+  const world = reference()
+  // a clear addition beside the doubtful ones: a tag chosen by hand
+  world.tracks.push(libraryTrack({ id: 150, source_id: 2, title: 'By hand', tags: ['R&B'], missing_tags: ['R&B'] }))
+  const { wrapper } = await open({
+    'POST /api/sources/sync': { results: [{ source_id: 2, outcome: 'failed', error: 'not_found' }] },
+    'POST /api/library/apply': () =>
+      new Promise((resolve) => (release = () => resolve({ imported: 1, reclassified_missing: [] }))),
+  }, world)
+  await readAll(wrapper)
+  await turnTo(wrapper, 'R&B Club')
+  await press(wrapper, 'Review 1 addition')
+  await confirm(wrapper)
+  for (const text of ['Use “R&B”', 'Keep “Problème”', 'Read R&B Club again'])
+    expect(button(wrapper, text)!.attributes('disabled')).toBeDefined()
+  expect(wrapper.find('.hint [inert]').exists()).toBe(true)
+  await wrapper.get('.detail-head [aria-haspopup]').trigger('click')
+  const items = wrapper.findAll('[role="menuitem"]')
+  expect(items).toHaveLength(2) // read again, stop following
+  for (const one of items) expect(one.attributes('disabled')).toBeDefined()
+  release()
+  await flushPromises()
+  expect(button(wrapper, 'Keep “Problème”')!.attributes('disabled')).toBeUndefined()
+})
+
+test('a question asked about a tag stays until it is answered', async () => {
+  const rnb = (n: number) => Array.from({ length: n }, (_, i) => libraryTrack({
+    id: i + 1, title: `Slow ${i + 1}`, tags: ['Problème'], missing_tags: ['Problème'], current_tags: ['R&B'] }))
+  const sources = [source(1, 'R&B Club', { tags: ['Problème'] })]
+  const { wrapper, state } = await open({
+    'POST /api/library/tracks/1/ignore': () => Object.assign(state.tracks[0], { status: 'ignored' }),
+  }, { sources, tracks: rnb(3) })
+  await turnTo(wrapper, 'R&B Club')
+  await tick(wrapper, 'Slow 1')
+  await press(wrapper, 'Set 1 aside')
+  // two are too few to raise it, not to drop it
+  expect(wrapper.get('.doubt').text()).toContain('2 tracks are waiting')
+  expect(button(wrapper, 'Review')).toBeUndefined()
+  wrapper.unmount()
+  const later = await open({}, { sources, tracks: rnb(2) }) // nor does quitting
+  expect(item(later.wrapper, 'R&B Club')!.text()).toContain('2 tags to check')
+  later.wrapper.unmount()
+  // not followed any more, or Spotify disconnected: nothing is kept of it
+  usePlaceStore().forgetSpotify()
+  await flushPromises()
+  expect(localStorage.getItem('syncbox.place')).not.toContain('Problème')
+})
+
+test('while the collection cannot be read, a downloaded file is not taken for a clear addition', async () => {
+  const world = reference()
+  world.tracks.push(libraryTrack({ id: 150, source_id: 2, title: 'File', status: 'ready', content_id: null, tags: ['Problème'] }))
+  const linked = world.tracks.filter((track) => track.status === 'matched')
+  for (const track of linked) Object.assign(track, { tag_status: 'missing_link', missing_tags: [], current_tags: [] })
+  const { wrapper, state } = await open({}, world)
+  await turnTo(wrapper, 'R&B Club')
+  expect(button(wrapper, 'Review')).toBeUndefined()
+  expect(wrapper.get('.meter').text()).toContain('44 unverified')
+  expect(wrapper.findAll('.v-rows .row .status').map((one) => one.text())).not.toContain('Downloaded')
+  // the drive is back: the list is read again by itself, and the question asked
+  useStatusStore().unavailablePaths = ['storage_root']
+  await flushPromises()
+  state.tracks = reference().tracks.concat(state.tracks.at(-1)!)
+  useStatusStore().unavailablePaths = []
+  await flushPromises()
+  expect(wrapper.get('.doubt').text()).toContain('42 tracks are waiting')
+})
+
+test('a failure that concerns them all stops the retry, and the list is read once', async () => {
+  const sources = [source(1, 'House'), source(2, 'Pop'), source(3, 'Party'), source(4, 'Read')]
+  const failed = [1, 2, 3].map((id) => ({ source_id: id, outcome: 'failed', error: 'not_found' }))
+  let answer = () => refuse(502, 'provider_unreachable')
+  const { wrapper, calls } = await open({
+    'POST /api/sources/sync': { results: failed },
+    'POST /api/sources/1/sync': () => answer(),
+    'POST /api/sources/2/sync': () => answer(),
+    'POST /api/sources/3/sync': () => answer(),
+  }, { sources })
+  const since = (from: number, path: RegExp) => calls.slice(from).filter((call) => path.test(call.path)).length
+  await readAll(wrapper)
+  for (const [refusal, tries, why = ''] of [
+    [answer, 1, 'internet connection'],
+    [() => refuse(502, 'spotify_api_error', { status_code: 429, error_code: 'QUOTA_EXCEEDED' }), 1, 'quota is exhausted'],
+    [() => refuse(502, 'spotify_api_error', { status_code: 401 }), 1],
+    [() => refuse(502, 'spotify_api_error', { status_code: 404 }), 3],
+    [() => Response.json({}), 3],
+  ] as const) {
+    answer = refusal
+    const from = calls.length
+    await press(wrapper, 'Read 3 playlists again')
+    expect(since(from, /sources\/\d\/sync/)).toBe(tries)
+    expect(since(from, /library\/tracks/)).toBe(1)
+    if (why) expect(wrapper.get('.unread').text()).toContain(why)
+  }
+  expect(wrapper.find('.unread').exists()).toBe(false)
+
+  const all = await open({ 'POST /api/sources/sync': { results: failed.slice(0, 2) } })
+  await readAll(all.wrapper)
+  await press(all.wrapper, 'Read 2 playlists again') // all of them: one request
+  expect(all.calls.filter((call) => call.path.endsWith('/sync')).map((call) => call.path))
+    .toEqual(['/api/sources/sync', '/api/sources/sync'])
+})
+
+test('one playlist read alone says nothing of the others, and why it failed', async () => {
+  const { wrapper } = await open({
+    'POST /api/sources/1/sync': () => refuse(502, 'spotify_api_error', { status_code: 429, error_code: 'QUOTA_EXCEEDED' }),
+  }, { sources: [source(1, 'House'), source(2, 'Never', { last_synced_at: null })] })
+  await readAll(wrapper) // it went well: its figures are not those of what follows
+  await turnTo(wrapper, 'House')
+  await wrapper.get('.detail-head [aria-haspopup]').trigger('click')
+  await wrapper.findAll('[role="menuitem"]')[0].trigger('click')
+  await flushPromises()
+  const banner = wrapper.get('.unread').text()
+  expect(banner).toContain('could not read this playlist: House.')
+  expect(banner).toContain('quota is exhausted')
+  expect(banner).not.toMatch(/Read \d of/)
+})
+
+test('a button that settles something hands the keyboard back to the list, and says so', async () => {
+  const { wrapper } = await open({}, reference())
+  document.body.appendChild(wrapper.element)
+  await turnTo(wrapper, 'R&B Club')
+  const use = async (text: string) => {
+    button(wrapper, text)!.element.focus()
+    await press(wrapper, text)
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('data-id')).toBeTruthy()
+  }
+  await tick(wrapper, 'Slow 1')
+  await use('Cancel')
+  await use('Keep “Problème”')
+  expect(wrapper.get('.notice').text()).toContain('41 tracks can be reviewed')
+  // a click without the keyboard moves nothing
+  await tick(wrapper, 'Slow 1')
+  ;(document.activeElement as HTMLElement).blur()
+  await press(wrapper, 'Cancel')
+  expect(document.activeElement).toBe(document.body)
+  wrapper.unmount()
+})
+
+test('what is out of view is counted again with a new plan', async () => {
+  const { wrapper, state } = await open()
+  await tick(wrapper, 'Untagged')
+  await tick(wrapper, 'New file')
+  await wrapper.get('input[type="search"]').setValue('New file')
+  await flushPromises()
+  await press(wrapper, 'Review 2 additions')
+  expect(wrapper.get('.side-panel').text()).toContain('1 out of view')
+  write(state.tracks, [2]) // the hidden one gets its tag elsewhere
+  useDownloadsStore().finished++
+  await flushPromises()
+  await press(wrapper, 'Review the new plan')
+  expect(wrapper.get('.side-panel').text()).toContain('Apply to 1 track')
+  expect(wrapper.get('.side-panel').text()).not.toContain('out of view')
+})
+
+test('the list comes back as it was when its filter empties', async () => {
+  const { wrapper, state } = await open()
+  expect(titles(wrapper)).toEqual(['Lost', 'Untagged', 'New file', 'Done'])
+  await wrapper.findAll('.meter .filter').find((one) => one.text() === '1 to find')!.trigger('click')
+  await flushPromises()
+  Object.assign(state.tracks[2], { status: 'imported', tag_status: 'checked' })
+  useDownloadsStore().finished++
+  await flushPromises()
+  expect(titles(wrapper)).toEqual(['Lost', 'Untagged', 'New file', 'Done'])
+})
+
+test('nothing can be done to a track while an interrupted write is not settled', async () => {
+  const { wrapper } = await open()
+  await wrapper.findAll('.v-rows .row').find((row) => row.get('.name').text() === 'Untagged')!.trigger('click')
+  const actions = () => wrapper.findAll('.side-panel .do button, .side-panel .link, .side-panel footer button')
+  expect(actions().every((one) => one.attributes('disabled') === undefined)).toBe(true)
+  useStatusStore().recoveryPending = true
+  await flushPromises()
+  expect(actions().length).toBeGreaterThan(2)
+  expect(actions().every((one) => one.attributes('disabled') !== undefined)).toBe(true)
+})
+
+test('a filter sorts the list again; another playlist starts without it', async () => {
+  const { wrapper, state } = await open({}, {
+    sources: [source(1, 'House'), source(2, 'Pop')],
+    tracks: [...TRACKS.map((track) => ({ ...track, source_id: 1 })), libraryTrack({ id: 50, source_id: 2, title: 'Elsewhere', missing_tags: ['Pop'] })],
+  })
+  await turnTo(wrapper, 'House')
+  const before = titles(wrapper)
+  write(state.tracks, [2]) // first of the two that were ready, now up to date
+  Object.assign(state.tracks[2], { status: 'ready' })
+  useDownloadsStore().finished++
+  await flushPromises()
+  expect(titles(wrapper)).toEqual(before)
+  const filter = (text: string) => wrapper.findAll('.meter .filter').find((one) => one.text().includes(text))!
+  await filter('to apply').trigger('click')
+  await flushPromises()
+  await wrapper.findAll('.v-rows .row')[0].trigger('keydown', { key: 'Escape' })
+  await flushPromises()
+  expect(titles(wrapper)).not.toEqual(before)
+  expect(titles(wrapper).indexOf('Untagged')).toBeGreaterThan(titles(wrapper).indexOf('New file'))
+
+  await wrapper.get('input[type="search"]').setValue('New file')
+  await flushPromises()
+  await turnTo(wrapper, 'Pop')
+  expect(titles(wrapper)).toEqual(['Elsewhere'])
+})
+
+test('the shared tag takes the place of the wrong one only', async () => {
+  const { wrapper, calls } = await open({}, {
+    sources: [source(1, 'R&B Club', { tags: ['R&B Club', 'Problème'] })],
+    tracks: Array.from({ length: 4 }, (_, i) => libraryTrack({
+      id: i + 1, tags: ['R&B Club', 'Problème'], missing_tags: ['Problème'], current_tags: ['R&B Club', 'Slow'] })),
+  })
+  await turnTo(wrapper, 'R&B Club')
+  await press(wrapper, 'Use “Slow”')
+  expect(calls.find((call) => call.method === 'PATCH')!.body).toEqual({ tags: ['R&B Club', 'Slow'] })
 })

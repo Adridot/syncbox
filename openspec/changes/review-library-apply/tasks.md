@@ -11,6 +11,8 @@
 - [x] 2.3 Send the ticked tracks, whatever the filter shows, and tell what became of each.
 - [x] 2.4 Name the playlists that could not be read, and read them alone.
 
+- [x] 2.5 Keep a question until it is answered, and claim nothing of tags that cannot be read.
+
 ## 3. Verification
 
 - [x] 3.1 Rehearse the reference case on the demo: 17 playlists, one that fails, 11 additions, 41 doubtful tags, a file lost before the write.

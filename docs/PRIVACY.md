@@ -45,6 +45,12 @@ correct it later. It stays there until you add it, remove it or delete the event
 Disconnecting Spotify removes its links. Exports do not contain them. Pasted text
 without any link is not written down.
 
+When the tag of a followed playlist looks wrong, the interface's own storage also
+remembers the question and your answer: the local number of the playlist, the date
+you followed it and the names of the two tags, without any Spotify identifier.
+Exports do not contain them. They go when you stop following the playlist or
+disconnect Spotify.
+
 ## Artwork
 
 For event tracks that come from Spotify or Deezer, Syncbox stores the address of the cover given with the track, not the image. The interface loads it directly from the image servers of Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address, as for any image. No other address is accepted, neither when it is stored nor when it is displayed. Disconnecting Spotify removes the Spotify addresses.

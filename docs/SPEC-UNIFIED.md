@@ -457,6 +457,17 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     a new agreement. Without its drive or database, neither a send, a search
     nor a pick-up of files takes a track for missing, and the collection is
     read again when the drive is back.
+  - The library review sends `review.tracks`: the ID, state, content ID, staging
+    path, tags and missing tags of each track (`POST /api/library/apply`). A
+    malformed or empty review is `invalid_request`; any difference returns
+    `stale_snapshot` before a backup. Unlike an event, a track whose file or
+    link is gone leaves the write: the others are written, and it is returned in
+    `reclassified_missing`. Without the drive or database, nothing changes. A
+    collection that cannot be read is its own error, never a stale plan.
+  - A library tag that looks wrong is held back by the interface alone: the
+    engine writes any reviewed plan. The question stays until it is answered.
+    While most of a playlist cannot be read, the downloaded files whose tag nothing
+    vouches for wait too. The answers are local to the Mac.
   - An interrupted write is named in a banner, its tracks are marked as to be
     checked, and the same diagnosis opens from the banner and the settings. An
     engine that stops answering during a send never counts as a success or a

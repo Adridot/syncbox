@@ -73,7 +73,7 @@ def test_only_the_reviewed_tracks_get_only_their_missing_tag(env):
     assert len(list(deps.backups_root.glob("*"))) == 1
 
 
-@pytest.mark.parametrize("change", ["tags", "rekordbox", "ignored", "gone"])
+@pytest.mark.parametrize("change", ["tags", "rekordbox", "ignored", "gone", "relinked"])
 def test_a_plan_that_changed_writes_nothing(env, change):
     deps, collection, client = env
     disco = _waiting(client, DISCO)
@@ -87,6 +87,10 @@ def test_a_plan_that_changed_writes_nothing(env, change):
                 " SELECT 'by-hand', 'by-hand', ID, :content, 0 FROM djmdMyTag WHERE Name = 'Disco Club'", demo_tag)
     elif change == "ignored":
         client.post(f"/api/library/tracks/{disco[0]['id']}/ignore")
+    elif change == "relinked":  # to a recording that waits for the very same tag
+        with deps.conn:
+            deps.conn.execute("UPDATE library_tracks SET content_id = ? WHERE id = ?",
+                              (disco[1]["content_id"], disco[0]["id"]))
     else:
         repos.remove_source(deps.conn, DISCO)
     before = _links(collection)
@@ -128,3 +132,80 @@ def test_a_plan_never_holds_the_same_track_twice(env):
     _, _, client = env
     track = _waiting(client, DISCO)[0]
     assert _send(client, [track, track]).status_code == 400
+
+
+def test_another_file_is_another_plan(env, tmp_path):
+    deps, collection, client = env
+    track = _waiting(client, DISCO)[0]
+    files = [tmp_path / "music" / name for name in ("heard.wav", "other.wav")]
+    for file in files:
+        file.write_bytes(b"RIFF")
+    with deps.conn:
+        deps.conn.execute("UPDATE library_tracks SET status = 'ready', content_id = NULL, staging_file_path = ?"
+                          " WHERE id = ?", (str(files[0]), track["id"]))
+    planned = [t for t in _waiting(client, DISCO) if t["id"] == track["id"]]
+    assert planned[0]["staging_file_path"] == str(files[0])
+    with deps.conn:
+        deps.conn.execute("UPDATE library_tracks SET staging_file_path = ? WHERE id = ?", (str(files[1]), track["id"]))
+    before = _links(collection)
+    refused = _send(client, planned)
+    assert (refused.status_code, refused.json()["error"]) == (409, "stale_snapshot")
+    assert _links(collection) == before
+
+
+def test_a_collection_that_cannot_be_read_is_no_change_of_plan(env, monkeypatch):
+    deps, collection, client = env
+    disco, before = _waiting(client, DISCO), _links(collection)
+
+    def locked(*_):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(deps.cache(), "get", locked)
+    assert client.get("/api/library/tracks").status_code == 200  # the list still shows
+    client = TestClient(client.app, base_url="http://127.0.0.1", raise_server_exceptions=False)
+    refused = _send(client, disco)
+    assert refused.status_code == 500 and "stale_snapshot" not in refused.text
+    assert _links(collection) == before
+
+
+def test_a_tag_without_a_name_or_twice_the_same_is_read_once(env, monkeypatch):
+    deps, _, client = env
+    track = _waiting(client, DISCO)[0]
+    read = deps.cache().get
+    monkeypatch.setattr(deps.cache(), "get", lambda root: [
+        {**row, "tags": [None, "House", "", "House"]} if row["content_id"] == track["content_id"] else row
+        for row in read(root)])
+    now = next(t for t in client.get("/api/library/tracks").json()["tracks"] if t["id"] == track["id"])
+    assert (now["current_tags"], now["missing_tags"]) == (["House"], ["Disco Club"])
+
+
+def test_the_log_tells_what_was_written_and_which_playlist_failed(env, tmp_path, caplog):
+    _, _, client = env
+    caplog.set_level("INFO")
+    client.post("/api/sources/sync")
+    assert f"playlist {SOUL} not read: 503" in caplog.text
+    disco = _waiting(client, DISCO)
+    (tmp_path / "music" / "collection" / f"{disco[4]['content_id']}.wav").unlink()
+    _send(client, disco)
+    assert "library apply: 11 planned, 10 written, 1 not found any more" in caplog.text
+    assert "Soul Club" not in caplog.text and "Disco Club" not in caplog.text
+
+
+def test_a_quota_refusal_says_so_for_one_playlist_too(env):
+    deps, _, client = env
+
+    def refuse(*_args, **_kwargs):
+        raise api.SpotifyApiError(429, "provider_rate_limited", error_code="QUOTA_EXCEEDED")
+
+    for name in [n for n in dir(deps.spotify_client) if not n.startswith("_")]:
+        if callable(getattr(deps.spotify_client, name)):
+            setattr(deps.spotify_client, name, refuse)
+    refused = client.post(f"/api/sources/{SOUL}/sync")
+    assert (refused.status_code, refused.json()["error_code"]) == (502, "QUOTA_EXCEEDED")
+
+
+def test_the_order_of_the_plan_is_kept(env):
+    deps, _, client = env
+    waiting = _waiting(client, DISCO)
+    plan = [{key: t[key] for key in KEYS} for t in waiting[5:] + waiting[:5]]
+    assert api._reviewed_library_ids(deps, {"review": {"tracks": plan}}) == [t["id"] for t in plan]

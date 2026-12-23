@@ -431,13 +431,6 @@ input[type='radio'] {
 }
 
 /* --- filters: they also carry the legend of the status colours ------------ */
-.filters {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 0 14px 6px;
-}
 .filter {
   display: inline-flex;
   align-items: center;
@@ -456,9 +449,6 @@ input[type='radio'] {
 .filter[aria-pressed='true'] {
   background: var(--bg-high);
   color: var(--text);
-}
-.filter .n {
-  color: var(--text-dim);
 }
 
 /* --- track tables --------------------------------------------------------- */
@@ -622,13 +612,6 @@ input[type='radio'] {
 .facts dd {
   padding-left: 14px;
   text-align: right;
-}
-
-/* a cue button blinks while the player gets ready */
-@keyframes cue {
-  50% {
-    opacity: 0.35;
-  }
 }
 
 /* --- messages ------------------------------------------------------------- */

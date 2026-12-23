@@ -15,6 +15,14 @@ The system SHALL hold back a tag that is not the name of its playlist when at le
 - **WHEN** the user keeps the tag that is set
 - **THEN** its tracks can be reviewed, and the question is not asked again
 
+#### Scenario: Some of the tracks are dealt with
+- **WHEN** the user sets aside one of three doubtful tracks
+- **THEN** the two others stay held back until the question is answered
+
+#### Scenario: The collection cannot be read
+- **WHEN** most linked tracks of a playlist cannot be read, three at least, and one of its files was downloaded
+- **THEN** the file is shown as not verified, and cannot be reviewed
+
 ### Requirement: The reviewed tracks are what is written
 The system SHALL show the tracks and their tags before the write, count those the filter hides, and send those tracks only. The engine SHALL refuse a plan whose tracks, links, files or tags changed.
 
@@ -30,6 +38,10 @@ The system SHALL show the tracks and their tags before the write, count those th
 - **WHEN** the engine stops during the write
 - **THEN** the outcome is said to be unknown, then read from the collection, and nothing is sent again by itself
 
+#### Scenario: The answer is lost and the collection cannot be read
+- **WHEN** the engine is back but the tags cannot be read
+- **THEN** the outcome stays unknown, and the user can check again
+
 ### Requirement: Each track is told
 After a write the system SHALL say of each reviewed track whether it was applied, and what was left out.
 
@@ -43,6 +55,10 @@ The system SHALL name the playlists the last reading could not reach, keep what 
 #### Scenario: One of 17 fails
 - **WHEN** Spotify refuses Soul Club and gives the 16 others
 - **THEN** the screen says 16 of 17, and its button reads Soul Club only
+
+#### Scenario: What failed concerns every playlist
+- **WHEN** several playlists are read again and the network, the session or the quota fails
+- **THEN** the reading stops at the first one
 
 ### Requirement: No row moves by itself
 The order of the rows SHALL change only when the user opens a playlist or a filter, settles a tag, or asks for a reading.

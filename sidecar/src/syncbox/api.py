@@ -573,6 +573,7 @@ def _error_response(exc) -> JSONResponse | None:
                 "error": "spotify_api_error",
                 "status_code": exc.status_code,
                 "message": str(exc),
+                **({"error_code": exc.error_code} if exc.error_code else {}),
             },
             status_code=502,
         )
@@ -1107,6 +1108,8 @@ def sources_sync_all(deps, request, body):
                     if response is None:
                         log.exception("playlist sync failed")
                     row, stop = _sync_failure(exc, response)
+                    # its local number only: never a name nor Spotify's words
+                    log.warning("playlist %d not read: %s", source["id"], row["status_code"])
             results.append({"source_id": source["id"], **row})
             progress.publish(done, len(sources))
         counts = {
@@ -1151,7 +1154,8 @@ def _library_rows(deps) -> list[dict]:
             track["tag_status"] = "missing_link"
         else:
             track["tag_status"] = "checked"
-            tags = track["current_tags"] = sorted(present[track["content_id"]])
+            # Rekordbox can hold a tag without a name, or two of the same one
+            tags = track["current_tags"] = sorted({n for n in present[track["content_id"]] if n})
             track["missing_tags"] = [name for name in track["tags"] if name not in tags]
     return tracks
 
@@ -1174,6 +1178,9 @@ def _reviewed_library_ids(deps, body) -> list[int]:
     planned = review.get("tracks") if isinstance(review, dict) else None
     if not isinstance(planned, list) or not planned:
         raise ValueError("review must hold the tracks that were shown")
+    # The list hides a collection it cannot read; here that is the reason to
+    # refuse, not a plan that changed.
+    deps.cache().get(deps.storage_root)
     now = {track["id"]: track for track in _library_rows(deps)}
     ids = {}  # in the order of the plan
     for told in planned:
@@ -1210,6 +1217,10 @@ def library_apply(deps, request, body):
         )
         progress.publish(1, 1)
         progress.done(**result)
+        log.info(
+            "library apply: %d planned, %d written, %d not found any more",
+            len(track_ids), result["imported"], len(result["reclassified_missing"]),
+        )
         return result
 
 

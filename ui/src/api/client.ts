@@ -35,6 +35,8 @@ export interface ApiErrorBody extends Partial<PlaylistSyncResult> {
   path?: string
   /** spotify_api_error: the upstream Spotify status (404 = private playlist) */
   status_code?: number
+  /** spotify_api_error: QUOTA_EXCEEDED concerns every request, not one playlist */
+  error_code?: string
 }
 
 export class ApiError extends Error {

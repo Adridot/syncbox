@@ -1,4 +1,5 @@
-/* What a track needs, in one vocabulary for every screen. */
+/* How a track, its file and its download are written, on every screen. What it
+   waits for has its own words, `work.*` (eventWork.ts). */
 
 import { i18n } from '../i18n'
 import type { AcquisitionState } from './acquisition'

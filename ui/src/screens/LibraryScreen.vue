@@ -3,7 +3,7 @@
 // its tracks. What matters is not that a track was recognised but that its
 // Rekordbox entry carries the tag. The clear additions are sent together; a tag
 // that looks wrong waits for the user.
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { api, ApiError } from '../api/client'
@@ -43,15 +43,17 @@ import {
   type LibraryRow,
   arranged,
   doubtKey,
+  doubtText,
   doubtsOf,
   isPending,
   libraryWorkOf,
   pickable,
   tagsToAdd,
+  unprovenOf,
 } from '../lib/libraryWork'
 import { useRefreshOnReturn } from '../lib/refresh'
 import { namesake } from '../lib/tags'
-import { useVirtualRows } from '../lib/virtualRows'
+import { useTrackList } from '../lib/trackList'
 import { downloadItem, downloadKey, useDownloadsStore } from '../stores/downloads'
 import { usePlaceStore } from '../stores/place'
 import { useStatusStore } from '../stores/status'
@@ -63,7 +65,8 @@ const place = usePlaceStore()
 const { loadLeads, leadFor } = useLeads('library')
 
 const sources = ref<Source[] | null>(null)
-const tracks = ref<LibraryTrack[]>([])
+// only ever replaced as a whole: thousands of them, with nothing to follow inside
+const tracks = shallowRef<LibraryTrack[]>([])
 const catalog = ref<MyTag[]>([])
 /** null = every playlist */
 const openId = ref<number | null>(null)
@@ -120,10 +123,27 @@ watch(
   () => downloads.finished,
   () => void load(),
 )
+// Rekordbox quits, or the drive is back: what could not be compared can be
+watch(
+  () => status.rbOpen || status.unavailablePaths.length > 0,
+  (blocked) => blocked || void load(),
+)
+// the engine forgot the playlists: so does what is on screen, before anything
+// is worked out from it again
+watch(
+  () => place.spotifyLeft,
+  () => {
+    sources.value = null
+    tracks.value = []
+  },
+  { flush: 'sync' },
+)
 
 /** The playlists the last reading could not reach, until they are read. Each
     one can be read alone: the others have nothing to do again. */
 const unread = ref(new Map<number, { tried: boolean; why: string }>())
+/** all of them were asked: how many answered means something */
+const counted = ref(false)
 const unreadSources = computed(() => (sources.value ?? []).filter((source) => unread.value.has(source.id)))
 const unreadText = computed(() => {
   const named = (tried: boolean) =>
@@ -132,7 +152,7 @@ const unreadText = computed(() => {
   const [failed, skipped] = [named(true), named(false)]
   const total = sources.value?.length ?? 0
   return [
-    t('library.syncCount', { synced: total - unreadSources.value.length, total }, total),
+    counted.value && t('library.syncCount', { synced: total - unreadSources.value.length, total }, total),
     failed.length && t('library.unreadable', { names: failed.join(', ') }, failed.length),
     skipped.length && t('library.skipped', { names: skipped.join(', ') }),
     ...new Set(unreadSources.value.map((source) => unread.value.get(source.id)!.why)),
@@ -141,14 +161,14 @@ const unreadText = computed(() => {
 
 /** One reading at a time; that of a playlist just followed waits its turn. */
 let reading = Promise.resolve()
-function sync(source?: Source, asked = true) {
-  if (source || !syncing.value) reading = reading.then(() => read(source, asked))
+function sync(only?: Source[], asked = true) {
+  if (only || !syncing.value) reading = reading.then(() => read(only, asked))
   return reading
 }
-async function retryUnread() {
-  for (const source of unreadSources.value) await sync(source)
-}
+const retryUnread = () =>
+  sync(unreadSources.value.length === sources.value?.length ? undefined : unreadSources.value)
 function note({ results = [] }: Partial<PlaylistSyncResult>) {
+  counted.value = true
   unread.value = new Map(
     results
       .filter((row) => ['failed', 'not_attempted'].includes(row.outcome) || row.error)
@@ -158,16 +178,31 @@ function note({ results = [] }: Partial<PlaylistSyncResult>) {
       }]),
   )
 }
+/** Asking for the next one is pointless when the network, the session or the
+    quota is what failed: the engine stops there too when it reads them all. */
+async function readEach(only: Source[]) {
+  for (const source of only) {
+    try {
+      await api.post(`/api/sources/${source.id}/sync`)
+      unread.value.delete(source.id)
+    } catch (cause) {
+      if (!(cause instanceof ApiError)) throw cause
+      const { code, body } = cause
+      const quota = body.error_code === 'QUOTA_EXCEEDED'
+      if (!unread.value.has(source.id)) counted.value = false
+      unread.value.set(source.id, { tried: true, why: quota ? t('library.quota') : describeError(cause) })
+      if (code !== 'conflict' && (code !== 'spotify_api_error' || quota || body.status_code === 401)) return
+    }
+  }
+}
 
-async function read(source?: Source, asked = true) {
+async function read(only?: Source[], asked = true) {
   syncing.value = true
   notice.value = null
   const known = tracks.value.length
   try {
-    if (source) {
-      await api.post(`/api/sources/${source.id}/sync`)
-      unread.value.delete(source.id)
-    } else note(await api.post<PlaylistSyncResult>('/api/sources/sync'))
+    if (only) await readEach(only)
+    else note(await api.post<PlaylistSyncResult>('/api/sources/sync'))
     await load()
     // asked for: the user expects the list to change
     if (asked) arrange()
@@ -176,8 +211,7 @@ async function read(source?: Source, asked = true) {
   } catch (cause) {
     // the daily reading is nobody's request: offline, it waits for the next time
     if (!asked) return
-    if (source && cause instanceof ApiError) unread.value.set(source.id, { tried: true, why: describeError(cause) })
-    else if (cause instanceof ApiError && cause.body.results) note(cause.body)
+    if (cause instanceof ApiError && cause.body.results) note(cause.body)
     else complain(cause)
   } finally {
     syncing.value = false
@@ -188,32 +222,43 @@ async function read(source?: Source, asked = true) {
 const open = computed(() => sources.value?.find((source) => source.id === openId.value))
 const nameOf = (id: number) => sources.value?.find((source) => source.id === id)?.name || `#${id}`
 const stateOf = (track: LibraryTrack) => downloads.states[downloadKey('library', track.id)]
-const doubts = computed<Doubt[]>(() => {
+const bySource = computed(() => {
   const by = new Map<number, LibraryTrack[]>()
   for (const track of tracks.value) {
     const own = by.get(track.source_id)
     if (own) own.push(track)
     else by.set(track.source_id, [track])
   }
-  return (sources.value ?? []).flatMap((source) => doubtsOf(source, by.get(source.id) ?? [], place.confirmed))
+  return (sources.value ?? []).map((source) => ({ source, own: by.get(source.id) ?? [] }))
 })
+const doubts = computed(() =>
+  bySource.value.flatMap(({ source, own }) => doubtsOf(source, own, place.confirmed, place.doubted)))
+watch(doubts, (now) => {
+  for (const { source, tag, instead } of now) place.doubtTag(doubtKey(source, tag), instead)
+})
+const unproven = computed(
+  () => new Set(bySource.value.flatMap(({ source, own }) => unprovenOf(source, own, place.confirmed))),
+)
 const suspects = computed(() => new Set(doubts.value.flatMap((doubt) => doubt.ids)))
 /** sent when the engine stopped: neither ready nor applied until it is checked */
+const NONE = new Set<number>() // the same one: nothing to work out again
 const uncertain = computed(() => {
-  const { recovery, recoveryPending } = status
-  return new Set(recoveryPending && recovery?.kind === 'library' ? recovery.track_ids : [])
+  if (!status.recoveryPending || status.recovery?.kind !== 'library') return NONE
+  return new Set(status.recovery.track_ids)
 })
 const rows = computed<LibraryRow[]>(() =>
   tracks.value.map((track) => {
     const lead = groupOf(track.status) === 'find' ? leadFor(track) : undefined
     const work = uncertain.value.has(track.id) ? 'unknown'
       : suspects.value.has(track.id) ? 'suspect'
+      : unproven.value.has(track.id) ? 'unchecked'
       : libraryWorkOf(track, lead, lead && stateOf(track))
     return { id: track.id, track, work, n: null }
   }),
 )
 /** Where each track is in the list. Worked out when the user opens a playlist
-    or a filter, never when a download or a write ends: no row moves by itself. */
+    or a filter, settles a tag or asks for a reading, never when a download or a
+    write ends: no row moves by itself. */
 const order = ref(new Map<number, number>())
 const arrange = () => (order.value = arranged(rows.value))
 const scoped = computed(() => {
@@ -264,9 +309,12 @@ function showAll() {
   filter.value = 'all'
   query.value = ''
 }
-// the last track of a group was dealt with: back to the whole list
+// the last track of a group was dealt with: back to the whole list, as it was
+let emptied = false
 watch(tally, (now) => {
-  if (filter.value !== 'all' && filter.value !== 'changes' && !now[filter.value]) filter.value = 'all'
+  if (filter.value === 'all' || filter.value === 'changes' || now[filter.value]) return
+  emptied = true
+  filter.value = 'all'
 })
 function explained({ track, work }: LibraryRow): string {
   if (groupOf(track.status) !== 'find') return acquisitionDetails(stateOf(track))
@@ -274,32 +322,19 @@ function explained({ track, work }: LibraryRow): string {
 }
 
 // --- where the user is -------------------------------------------------------
-const stage = ref<HTMLElement | null>(null)
-const search = ref<HTMLInputElement | null>(null)
-const body = ref<HTMLElement | null>(null)
-const activeId = ref<number | null>(null)
-const active = computed(() => rows.value.find((row) => row.id === activeId.value))
-/** The row that Tab reaches: the active one, or the first when it is hidden. */
-const reach = computed(() => Math.max(0, visible.value.findIndex((row) => row.id === activeId.value)))
-const list = useVirtualRows(() => visible.value, body, () => reach.value)
+const {
+  stage, search, body, activeId, reach, list,
+  focusRow, focusPanel, enterPanel, keepFocus, onSearchKey, isHidden, hiddenOf,
+} = useTrackList(() => visible.value, query)
 const { rowItems, totalSize, measure, rowStyle } = list
+const active = computed(() => rows.value.find((row) => row.id === activeId.value))
 
 const panel = ref<'track' | 'review' | null>(null)
 /** tags are on their way to Rekordbox: what they are about stays on screen */
 const writing = ref(false)
-/** the tracks under review, by their numbers, and how many were out of view */
-const reviewing = ref<{ ids: number[]; hidden: number }>({ ids: [], hidden: 0 })
+/** the tracks under review, by their numbers */
+const reviewing = ref<number[]>([])
 
-async function focusRow() {
-  await nextTick()
-  const row = visible.value[reach.value]
-  if (!row) return search.value?.focus()
-  stage.value?.querySelector<HTMLElement>(`[data-id="${row.id}"]`)?.focus()
-}
-async function focusPanel() {
-  await nextTick()
-  stage.value?.querySelector<HTMLElement>('.side-panel')?.focus({ preventScroll: true })
-}
 /** `keyboard`: Return opens it and goes in; a click leaves the keyboard on the
     list. */
 function openRow(row: LibraryRow, keyboard = true) {
@@ -307,12 +342,13 @@ function openRow(row: LibraryRow, keyboard = true) {
   if (!visible.value.includes(row)) showAll()
   activeId.value = row.id
   panel.value = 'track'
-  if (!keyboard) return
-  void focusPanel().then(() => list.goTo(row.id))
+  if (keyboard) void enterPanel(row.id)
 }
 function closePanel() {
   const inside = document.activeElement?.closest('.side-panel')
   panel.value = null
+  // the review cannot do it once it is gone, and what it wrote is settled
+  writing.value = false
   // Disabling the submit button during a write can move focus to the body.
   if (inside || (document.activeElement === document.body && stage.value?.isConnected)) void focusRow()
 }
@@ -330,7 +366,8 @@ function turnTo(id: number | null) {
   void nextTick(() => list.goTo(visible.value[0]?.id ?? 0))
 }
 watch([filter, query], async (_now, [before]) => {
-  if (filter.value !== before) arrange()
+  if (filter.value !== before && !emptied) arrange()
+  emptied = false
   await nextTick()
   const el = body.value?.closest('.table-body')
   if (el && (activeId.value === null || !list.goTo(activeId.value))) el.scrollTop = 0
@@ -347,6 +384,8 @@ function onListKey(event: KeyboardEvent) {
   } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a') {
     event.preventDefault()
     pickShown()
+  } else if (event.metaKey || event.ctrlKey || event.altKey) {
+    return // not ours
   } else if (event.key === 'Escape') {
     if (panel.value) writing.value || closePanel()
     else if (picked.value.size) picked.value.clear()
@@ -361,27 +400,6 @@ function onListKey(event: KeyboardEvent) {
     event.preventDefault()
   }
 }
-function onSearchKey(event: KeyboardEvent) {
-  if (event.key === 'Escape' && query.value) query.value = ''
-  else if (['Escape', 'Enter', 'ArrowDown'].includes(event.key)) void focusRow()
-  else return
-  event.preventDefault()
-}
-function onFind(event: KeyboardEvent) {
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'f') return
-  // a dialog is answered or closed first
-  if (document.querySelector('[aria-modal="true"]')) return
-  event.preventDefault()
-  search.value?.focus()
-  search.value?.select()
-}
-const listen = () => window.addEventListener('keydown', onFind)
-const unlisten = () => window.removeEventListener('keydown', onFind)
-onMounted(listen)
-onActivated(listen)
-onDeactivated(unlisten)
-onBeforeUnmount(unlisten)
-
 // --- several at once ---------------------------------------------------------
 /** the numbers ticked, kept whatever the filter and the search show */
 const picked = ref(new Set<number>())
@@ -400,10 +418,6 @@ function pickShown() {
   const every = allPicked.value
   for (const { id } of shownPickable.value) every ? picked.value.delete(id) : picked.value.add(id)
 }
-// what a button takes although the filter or the search hides it
-const seen = computed(() => new Set(visible.value))
-const hiddenOf = (batch: LibraryRow[]) => batch.filter((row) => !seen.value.has(row)).length
-
 // --- the next thing to do ----------------------------------------------------
 const ready = computed(() => scoped.value.filter((row) => row.work === 'ready'))
 /** what else can be settled here, while the clear additions wait */
@@ -411,15 +425,18 @@ const next = computed(() => nextAction(scoped.value.filter((row) => row.work !==
 const nextShown = computed(() =>
   next.value && (!ready.value.length || ['get', 'failed'].includes(next.value.kind)) ? next.value : null,
 )
+/** What is written is a tag: it is what the button names, when there is one. */
 function reviewLabel(batch: LibraryRow[]) {
+  const tags = new Set(batch.flatMap((row) => tagsToAdd(row.track)))
   const from = new Set(batch.map((row) => row.track.source_id))
-  return from.size === 1
-    ? t('library.reviewOf', { n: batch.length, name: nameOf([...from][0]) }, batch.length)
-    : t('library.review', batch.length)
+  const n = batch.length
+  return tags.size === 1 ? t('library.reviewTag', { n, tag: [...tags][0] }, n)
+    : from.size === 1 ? t('library.reviewFrom', { n, name: nameOf([...from][0]) }, n)
+    : t('library.review', n)
 }
 function review(batch: LibraryRow[]) {
   notice.value = null
-  reviewing.value = { ids: batch.map((row) => row.id), hidden: hiddenOf(batch) }
+  reviewing.value = batch.map((row) => row.id)
   panel.value = 'review'
   void focusPanel()
 }
@@ -443,14 +460,16 @@ function onWritten() {
 const patch = (source: Source, values: Partial<Source>) =>
   act(() => api.patch(`/api/sources/${source.id}`, values))
 const doubtOf = (row: LibraryRow) => doubts.value.find((doubt) => doubt.ids.includes(row.id))
-const openDoubts = computed(() => doubts.value.filter((doubt) => doubt.source.id === openId.value && doubt.ids.length))
+const openDoubts = computed(() => doubts.value.filter((doubt) => doubt.source.id === openId.value))
 async function useInstead({ source, tag, instead }: Doubt) {
   await patch(source, { tags: source.tags.map((one) => (one === tag ? instead : one)) })
   arrange()
+  if (notice.value?.tone !== 'error') say(t('library.tagUsed', { tag: instead }))
 }
-function keepTag({ source, tag }: Doubt) {
+function keepTag({ source, tag, ids }: Doubt) {
   place.confirmTag(doubtKey(source, tag))
   arrange()
+  say(t('library.tagKept', { n: ids.length, tag }, ids.length))
 }
 const decide = (batch: LibraryRow[], verb: 'ignore' | 'restore') =>
   act(async () => {
@@ -463,13 +482,15 @@ async function ignorePicked() {
 }
 async function unfollow() {
   dialog.value = null
-  await act(() => api.delete(`/api/sources/${openId.value}`))
+  const gone = open.value!
+  await act(() => api.delete(`/api/sources/${gone.id}`))
+  if (!sources.value?.some((source) => source.id === gone.id)) place.forgetTags(doubtKey(gone, ''))
 }
 async function onFollowed(source: Source) {
   dialog.value = null
   await load()
   turnTo(source.id)
-  await sync(source)
+  await sync([source])
 }
 function onTagged() {
   tagging.value = null
@@ -549,7 +570,7 @@ function onTagged() {
             <template v-if="open">
               <SpotifyAttributionLink kind="playlist" :spotify-id="open.spotify_playlist_id" />
               <MenuButton :label="t('common.more')">
-                <button role="menuitem" :disabled="syncing || writing" @click="sync(open)">
+                <button role="menuitem" :disabled="syncing || writing" @click="sync([open])">
                   {{ t('events.refresh') }}
                 </button>
                 <hr />
@@ -563,7 +584,7 @@ function onTagged() {
           <div v-if="unreadSources.length" class="hint unread" role="alert">
             <Icon name="alert" />
             <span class="why">{{ unreadText }}</span>
-            <button class="btn-secondary" :disabled="syncing || writing" @click="retryUnread">
+            <button class="btn-secondary" :disabled="syncing || writing" @click="keepFocus(retryUnread)">
               {{ t('library.retry', { n: unreadSources.length, name: unreadSources[0].name }, unreadSources.length) }}
             </button>
           </div>
@@ -579,14 +600,12 @@ function onTagged() {
             />
           </div>
           <div v-for="doubt in openDoubts" :key="doubt.tag" class="hint doubt">
-            <span>{{
-              t('library.doubt', { n: doubt.ids.length, tag: doubt.tag, instead: doubt.instead }, doubt.ids.length)
-            }}</span>
+            <span>{{ doubtText(doubt) }}</span>
             <span class="answers">
-              <button class="btn-secondary" :disabled="writing" @click="useInstead(doubt)">
+              <button class="btn-secondary" :disabled="writing" @click="keepFocus(() => useInstead(doubt))">
                 {{ t('library.useTag', { tag: doubt.instead }) }}
               </button>
-              <button class="btn-secondary" :disabled="writing" @click="keepTag(doubt)">
+              <button class="btn-secondary" :disabled="writing" @click="keepFocus(() => keepTag(doubt))">
                 {{ t('library.keepTag', { tag: doubt.tag }) }}
               </button>
             </span>
@@ -713,12 +732,12 @@ function onTagged() {
               <span v-if="hiddenOf(pickedRows)" class="cue">{{ t('events.pickedHidden', hiddenOf(pickedRows)) }}</span>
             </span>
             <span class="spacer" />
-            <button class="btn-quiet" @click="picked.clear()">{{ t('common.cancel') }}</button>
+            <button class="btn-quiet" @click="keepFocus(() => picked.clear())">{{ t('common.cancel') }}</button>
             <MenuButton :label="t('library.pickedActions')">
               <button role="menuitem" @click="tagging = pickedRows.map((row) => row.track)">
                 {{ t('tags.editPicked', pickedRows.length) }}
               </button>
-              <button role="menuitem" @click="ignorePicked">{{ t('library.ignorePicked', pickedRows.length) }}</button>
+              <button role="menuitem" @click="keepFocus(ignorePicked)">{{ t('library.ignorePicked', pickedRows.length) }}</button>
             </MenuButton>
             <button
               v-if="pickedReady.length"
@@ -764,8 +783,8 @@ function onTagged() {
         v-if="panel === 'review'"
         v-model:writing="writing"
         :rows="rows"
-        :ids="reviewing.ids"
-        :hidden="reviewing.hidden"
+        :ids="reviewing"
+        :is-hidden="isHidden"
         :name-of="nameOf"
         :unread="unreadSources.map((source) => source.name)"
         :reload="() => load().then(() => !loadError)"

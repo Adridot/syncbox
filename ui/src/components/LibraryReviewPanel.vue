@@ -19,8 +19,8 @@ const props = defineProps<{
   rows: LibraryRow[]
   /** the tracks the button counted */
   ids: number[]
-  /** how many of them the filter or the search hides */
-  hidden: number
+  /** the filter or the search hides it, now */
+  isHidden: (row: LibraryRow) => boolean
   nameOf: (sourceId: number) => string
   /** the playlists that could not be read: they may hold more */
   unread: string[]
@@ -31,14 +31,15 @@ const writing = defineModel<boolean>('writing', { required: true })
 const emit = defineEmits<{ close: []; written: [] }>()
 const { t } = useI18n()
 const status = useStatusStore()
-const guard = useDoubleClickGuard()
+/** false as long as a double click could still reach the button */
+const armed = useDoubleClickGuard()
 
 const asked = new Set(props.ids)
 const freeze = () => {
   const ready = props.rows.filter((row) => row.work === 'ready' && asked.has(row.id))
   return {
     ready,
-    hidden: props.hidden,
+    hidden: ready.filter(props.isHidden).length,
     // what stays out, and why
     out: WORKS.filter(isPending)
       .map((work) => ({ work, rows: props.rows.filter((row) => row.work === work && !ready.includes(row)) }))
@@ -65,10 +66,15 @@ const { plan, busy, error, over, refused, changed, message, review, apply } = us
     tell(reclassified_missing)
   },
   found({ ready }) {
-    const now = new Map(props.rows.map((row) => [row.id, row.work]))
-    const left = ready.filter((row) => now.get(row.id) !== 'applied').map((row) => row.id)
-    if (left.length === ready.length) return false
-    tell(left)
+    const now = new Map(props.rows.map((row) => [row.id, row]))
+    // The tags may not be readable just now. The engine marks its own tracks
+    // when it writes, all of them or none: one that it marked since is proof.
+    const unread = (id: number) => now.get(id)?.work === 'unchecked'
+    const marked = (id: number) => now.get(id)?.track.status === 'imported'
+    const proven = ready.some(({ id, track }) =>
+      now.get(id)?.work === 'applied' || (unread(id) && marked(id) && track.status !== 'imported'))
+    if (!proven) return ready.some(({ id }) => unread(id)) ? null : false
+    tell(ready.map(({ id }) => id).filter((id) => now.get(id)?.work !== 'applied' && !(unread(id) && marked(id))))
     return true
   },
 })
@@ -178,8 +184,8 @@ watch(
       <button
         v-else
         class="btn-primary"
-        :disabled="!guard || busy || status.rbOpen || status.recoveryPending"
-        @click="guard && apply()"
+        :disabled="!armed || busy || status.rbOpen || status.recoveryPending"
+        @click="armed && apply()"
       >
         {{ t(status.rbOpen ? 'status.closeToApply' : busy ? 'apply.busy' : 'library.confirm', plan.ready.length) }}
       </button>

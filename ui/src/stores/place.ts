@@ -21,6 +21,9 @@ interface Saved {
   last: number | null
   /** the tags of playlists that looked wrong, and that the user keeps */
   confirmed?: string[]
+  /** the ones not settled yet, with the tag their tracks share: a question
+      that was asked stays until it is answered */
+  doubted?: Record<string, string>
   events: Record<number, Remembered>
 }
 export interface View {
@@ -47,6 +50,7 @@ function read(): Saved {
 export const usePlaceStore = defineStore('place', {
   state: () => ({
     confirmed: [] as string[],
+    doubted: {} as Record<string, string>,
     ...read(),
     views: {} as Record<number, View>,
     /** ticks when Spotify is disconnected: what is on screen forgets it too */
@@ -55,7 +59,8 @@ export const usePlaceStore = defineStore('place', {
   actions: {
     save() {
       try {
-        localStorage.setItem(KEY, JSON.stringify({ last: this.last, events: this.events, confirmed: this.confirmed }))
+        const { last, events, confirmed, doubted } = this
+        localStorage.setItem(KEY, JSON.stringify({ last, events, confirmed, doubted }))
       } catch {
         /* full or refused: the place is lost at the next launch, nothing else */
       }
@@ -80,8 +85,20 @@ export const usePlaceStore = defineStore('place', {
       this.last = event.id
       this.save()
     },
+    doubtTag(key: string, instead: string) {
+      if (this.doubted[key] === instead) return
+      this.doubted[key] = instead
+      this.save()
+    },
     confirmTag(key: string) {
       this.confirmed.push(key)
+      delete this.doubted[key]
+      this.save()
+    },
+    /** A playlist is not followed any more: what was said of its tags goes. */
+    forgetTags(prefix: string) {
+      this.confirmed = this.confirmed.filter((key) => !key.startsWith(prefix))
+      for (const key of Object.keys(this.doubted)) if (key.startsWith(prefix)) delete this.doubted[key]
       this.save()
     },
     forget(id: number) {
@@ -98,12 +115,13 @@ export const usePlaceStore = defineStore('place', {
     },
     /** Disconnecting Spotify removes its addresses from here as well. */
     forgetSpotify() {
+      this.spotifyLeft += 1 // first: what is on screen must not write it again
+      this.forgetTags('')
       for (const event of Object.values(this.events)) {
         event.links = event.links?.filter((link) => !('url' in link && fromSpotify(link.url)))
         // found again by its title, as the engine does not know it either
         if (event.track?.source && fromSpotify(event.track.source)) event.track.source = null
       }
-      this.spotifyLeft += 1
       this.save()
     },
     stay(eventId: number, track: EventTrack | null) {

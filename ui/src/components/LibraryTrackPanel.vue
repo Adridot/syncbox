@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import type { MissingEntry } from '../api/types'
 import type { AcquisitionState } from '../lib/acquisition'
 import { libraryStatus } from '../lib/groups'
-import { type Doubt, type LibraryRow, tagsToAdd } from '../lib/libraryWork'
+import { type Doubt, type LibraryRow, doubtText, tagsToAdd } from '../lib/libraryWork'
 import { formatDuration } from '../lib/tracks'
 import { useStatusStore } from '../stores/status'
 import FindActions from './FindActions.vue'
@@ -85,32 +85,32 @@ const out = computed(() => ['left', 'ignored'].includes(props.row.work))
     </dl>
     <p v-if="note" class="note">{{ note }}</p>
     <template v-if="doubt && !opened">
-      <p>{{ t('library.doubt', { n: doubt.ids.length, tag: doubt.tag, instead: doubt.instead }, doubt.ids.length) }}</p>
+      <p>{{ doubtText(doubt) }}</p>
       <button class="btn-secondary" @click="emit('playlist')">{{ t('library.openPlaylist', { name: source }) }}</button>
     </template>
     <div v-if="toFind" class="do">
       <FindActions :entry="lead" accent @changed="emit('changed')" />
     </div>
     <div v-if="!out && row.work !== 'unknown'" class="do">
-      <button v-if="toFind || row.track.status === 'matched'" class="btn-secondary" @click="emit('version')">
+      <button v-if="toFind || row.track.status === 'matched'" class="btn-secondary" :disabled="status.recoveryPending" @click="emit('version')">
         {{ t(toFind ? 'library.inCollection' : 'events.otherVersion') }}
       </button>
-      <button class="btn-secondary" @click="emit('tags')">{{ t('tags.edit') }}</button>
+      <button class="btn-secondary" :disabled="status.recoveryPending" @click="emit('tags')">{{ t('tags.edit') }}</button>
     </div>
-    <button v-if="!out && !['busy', 'unknown'].includes(row.work)" class="link" @click="emit('ignore')">
+    <button v-if="!out && !['busy', 'unknown'].includes(row.work)" class="link" :disabled="status.recoveryPending" @click="emit('ignore')">
       {{ t('library.ignore') }}
     </button>
     <template v-if="['ready', 'choose', 'ignored', 'unknown'].includes(row.work)" #foot>
-      <button v-if="row.work === 'ready'" class="btn-primary" @click="emit('review')">
+      <button v-if="row.work === 'ready'" class="btn-primary" :disabled="status.recoveryPending" @click="emit('review')">
         {{ t('library.review', 1) }}
       </button>
-      <button v-else-if="row.work === 'choose'" class="btn-primary" @click="emit('version')">
+      <button v-else-if="row.work === 'choose'" class="btn-primary" :disabled="status.recoveryPending" @click="emit('version')">
         {{ t('events.choose') }}
       </button>
       <button v-else-if="row.work === 'unknown'" class="btn-primary" @click="status.diagnosing = true">
         {{ t('recovery.open') }}
       </button>
-      <button v-else class="btn-primary" @click="emit('restore')">{{ t('events.restore') }}</button>
+      <button v-else class="btn-primary" :disabled="status.recoveryPending" @click="emit('restore')">{{ t('events.restore') }}</button>
     </template>
   </SidePanel>
 </template>

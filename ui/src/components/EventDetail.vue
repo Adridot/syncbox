@@ -38,7 +38,7 @@ import { countStatuses, eventTracks, followsPlaylist, groupOf } from '../lib/gro
 import { useLeads } from '../lib/leads'
 import { useRefreshOnReturn } from '../lib/refresh'
 import { fileName, formatDuration, trackName } from '../lib/tracks'
-import { useVirtualRows } from '../lib/virtualRows'
+import { useTrackList } from '../lib/trackList'
 import { revealInFolder } from '../shell'
 import { downloadItem, downloadKey, useDownloadsStore } from '../stores/downloads'
 import { usePlaceStore } from '../stores/place'
@@ -233,30 +233,16 @@ function stateNote({ track, work }: EventRow): string {
 }
 
 // --- where the user is ------------------------------------------------------
-const stage = ref<HTMLElement | null>(null)
-const search = ref<HTMLInputElement | null>(null)
-const body = ref<HTMLElement | null>(null)
-const activeId = ref<number | null>(null)
-const active = computed(() => rows.value.find((row) => row.id === activeId.value))
-/** The row that Tab reaches: the active one, or the first when it is hidden. */
-const reach = computed(() =>
-  Math.max(
-    0,
-    visible.value.findIndex((row) => row.id === activeId.value),
-  ),
-)
-const list = useVirtualRows(() => visible.value, body, () => reach.value)
+const {
+  stage, search, body, activeId, reach, list,
+  focusRow, focusPanel, enterPanel, onSearchKey, hiddenOf,
+} = useTrackList(() => visible.value, query)
 const { rowItems, totalSize, measure, rowStyle } = list
+const active = computed(() => rows.value.find((row) => row.id === activeId.value))
 
 function go(row: EventRow) {
   activeId.value = row.id
   place.stay(id, row.track)
-}
-async function focusRow() {
-  await nextTick()
-  const row = visible.value[reach.value]
-  if (!row) return search.value?.focus()
-  stage.value?.querySelector<HTMLElement>(`[data-id="${row.id}"]`)?.focus()
 }
 /** First sight of the set: back to the track one was on, or to the first one
     that waits for something. One that is gone is told, never replaced. */
@@ -315,27 +301,13 @@ function openQueue() {
   panel.value = 'queue'
   void focusPanel()
 }
-async function focusPanel() {
-  await nextTick()
-  stage.value?.querySelector<HTMLElement>('.side-panel')?.focus({ preventScroll: true })
-}
 /** `keyboard`: Return opens it and goes in; a click leaves the keyboard on
     the list. */
 function open(row: EventRow, keyboard = true) {
   if (!visible.value.includes(row)) showAll()
   go(row)
   panel.value = row.work === 'choose' ? 'version' : 'track'
-  if (keyboard) {
-    void focusPanel()
-    void nextTick(() => {
-      const el = stage.value?.querySelector<HTMLElement>(`[data-id="${row.id}"]`)
-      const bounds = body.value?.parentElement?.getBoundingClientRect()
-      const rect = el?.getBoundingClientRect()
-      const header = body.value?.previousElementSibling?.getBoundingClientRect()
-      if (bounds && (!rect || rect.top < (header?.bottom ?? bounds.top) || rect.bottom > bounds.bottom))
-        list.goTo(row.id)
-    })
-  }
+  if (keyboard) void enterPanel(row.id)
 }
 function closePanel() {
   const inside = document.activeElement?.closest('.side-panel')
@@ -419,29 +391,11 @@ function onListKey(event: KeyboardEvent) {
     }
   }
 }
-function onSearchKey(event: KeyboardEvent) {
-  if (event.key === 'Escape' && query.value) query.value = ''
-  else if (['Escape', 'Enter', 'ArrowDown'].includes(event.key)) void focusRow()
-  else return
-  event.preventDefault()
-}
-function onFind(event: KeyboardEvent) {
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'f') return
-  // a dialog is answered or closed first
-  if (document.querySelector('[aria-modal="true"]')) return
-  event.preventDefault()
-  search.value?.focus()
-  search.value?.select()
-}
-
 // --- the next thing to do ---------------------------------------------------
 const next = computed(() =>
   loaded.value && !loadError.value && !status.recoveryPending && !unfinished.value ? nextAction(rows.value) : null,
 )
 const label = computed(() => (next.value ? nextLabel(next.value, leadFor) : ''))
-// what a button takes although the filter or the search hides it
-const seen = computed(() => new Set(visible.value))
-const hiddenOf = (batch: EventRow[]) => batch.filter((row) => !seen.value.has(row)).length
 const hiddenNext = computed(() => hiddenOf(next.value?.rows ?? []))
 const left = computed(() => rows.value.filter((row) => row.work === 'left'))
 const hiddenReady = computed(() => hiddenOf(rows.value.filter((row) => row.work === 'ready')))
@@ -621,14 +575,8 @@ async function pickUpFiles() {
   }
   await lookUnlisted()
 }
-function listen() {
-  window.addEventListener('focus', pickUpFiles)
-  window.addEventListener('keydown', onFind)
-}
-function unlisten() {
-  window.removeEventListener('focus', pickUpFiles)
-  window.removeEventListener('keydown', onFind)
-}
+const listen = () => window.addEventListener('focus', pickUpFiles)
+const unlisten = () => window.removeEventListener('focus', pickUpFiles)
 onMounted(listen)
 onActivated(listen)
 onDeactivated(unlisten)

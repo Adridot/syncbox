@@ -1,13 +1,14 @@
 /* Where to get the missing tracks of a list: shops, files that look alike,
    download. The engine works it out for all of them at once. */
 
-import { ref } from 'vue'
+import { shallowRef } from 'vue'
 
 import { api } from '../api/client'
 import type { MissingEntry } from '../api/types'
 
 export function useLeads(scope: 'event' | 'library') {
-  const leads = ref<Record<number, MissingEntry | undefined>>({})
+  // only ever replaced as a whole: nothing to follow inside
+  const leads = shallowRef<Record<number, MissingEntry | undefined>>({})
 
   async function loadLeads() {
     const { entries } = await api.get<{ entries: MissingEntry[] }>(`/api/missing/${scope}`)
