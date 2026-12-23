@@ -145,12 +145,25 @@ def _places(storage_root):
     return str(storage_root), os.path.isdir(storage_root), mounted
 
 
+def _files_changed(rows) -> bool:
+    """A file deleted, moved or put back leaves no trace in master.db either:
+    without this a track sent back to 'missing' would match its old row again.
+
+    ponytail: one stat a row at each read, 10 ms for 1500 on a local disk; ask
+    once per request if a network drive ever makes it felt."""
+    return any(
+        row.get("resolved_path")
+        and tcc_exists(Path(row["resolved_path"])) == row["file_missing"]
+        for row in rows
+    )
+
+
 class SnapshotCache:
     """Read-once cache keyed on the (mtime,size) fingerprint of
     master.db(+wal) - the same normalized fingerprint the mutate freshness
     guard uses, so 'what the dry-run saw' and 'what mutate re-asserts' can
-    never diverge - and on the drives present, as the rows say which files are
-    missing. Plug .invalidate into mutate(invalidate_cache=...)."""
+    never diverge - and on the drives and files present, as the rows say which
+    files are missing. Plug .invalidate into mutate(invalidate_cache=...)."""
 
     def __init__(self, db_path, loader=load_snapshot):
         self._db_path = Path(db_path)
@@ -166,6 +179,7 @@ class SnapshotCache:
             self._rows is None
             or current != self._fingerprint
             or places != self._places
+            or _files_changed(self._rows)
         ):
             for _ in range(3):
                 rows = self._loader(self._db_path, storage_root)

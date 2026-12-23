@@ -73,6 +73,27 @@ def test_cache_reloads_when_the_drive_comes_back(tmp_path):
     assert seen == [False, True]
 
 
+def test_cache_reloads_when_a_file_goes_or_comes_back(tmp_path):
+    """master.db says nothing of it: an apply refused for a deleted file would
+    otherwise be offered again, and refused again, without end."""
+    db, song, calls = make_db(tmp_path), tmp_path / "song.mp3", []
+    song.write_bytes(b"audio")
+
+    def loader(_path, _root):
+        calls.append(1)
+        return [
+            {"resolved_path": str(song), "file_missing": not song.exists()},
+            {"resolved_path": None, "file_missing": False},  # streaming
+        ]
+
+    cache = SnapshotCache(db, loader=loader)
+    for present in (True, False, True):
+        song.write_bytes(b"audio") if present else song.unlink()
+        assert cache.get(tmp_path)[0]["file_missing"] is not present
+        cache.get(tmp_path)
+    assert len(calls) == 3
+
+
 def test_invalidate_forces_reload(tmp_path):
     db = make_db(tmp_path)
     calls = []
