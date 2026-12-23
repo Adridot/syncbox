@@ -119,5 +119,6 @@ export const libraryTrack = (over: Partial<LibraryTrack> = {}): LibraryTrack => 
   prior_status: null,
   tag_status: ['matched', 'imported'].includes(over.status ?? 'matched') ? 'checked' : 'not_applicable',
   missing_tags: [],
+  current_tags: [],
   ...over,
 })

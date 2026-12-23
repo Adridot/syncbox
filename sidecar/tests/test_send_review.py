@@ -160,9 +160,8 @@ def test_a_library_send_that_was_cut_is_not_said_to_be_refused(tmp_path, monkeyp
     source = repos.add_source(deps.conn, "s" * 22, tags=[])
     repos.replace_source_tracks(deps.conn, source["id"], [
         {"spotify_track_id": "t", "title": "Mirage", "status": "matched", "content_id": "mirage-long", "tags": []}])
-    (track,) = repos.list_source_tracks(deps.conn, source["id"])
-    _cut(monkeypatch, library_service,
-         lambda: client.post("/api/library/apply", json={"track_ids": [track["id"]]}))
+    _cut(monkeypatch, library_service, lambda: client.post(
+        "/api/library/apply", json={"review": client.get("/api/library/tracks").json()}))
     assert client.post("/api/doctor/links/recover").json() == {"status": "repaired"}
     deps.conn.close()
 

@@ -1,17 +1,7 @@
 import { expect, test } from 'vitest'
 
 import { eventTrack, libraryTrack } from '../../__tests__/engine'
-import {
-  GROUPS,
-  type GroupFilter,
-  countGroups,
-  countStatuses,
-  eventTracks,
-  inGroup,
-  libraryStatus,
-  libraryTracks,
-  sizeOf,
-} from '../groups'
+import { countGroups, countStatuses, eventTracks, libraryStatus, sizeOf } from '../groups'
 
 const STATUSES = [
   'matched',
@@ -38,16 +28,6 @@ test('every status falls in one group, and the total is what the event holds', (
   expect(countStatuses(['from_a_later_version']).find).toBe(1)
 })
 
-test('a filter shows its group and nothing else; "all" leaves out what was decided', () => {
-  const shown = (filter: GroupFilter) => STATUSES.filter((status) => inGroup(status, filter))
-  expect(shown('all')).toEqual(STATUSES.slice(0, 6))
-  expect(shown('find')).toEqual(['missing', 'acquisition_failed'])
-  expect(shown('ignored')).toEqual(['ignored'])
-  expect(shown('left')).toEqual(['removed_upstream'])
-  for (const filter of [...GROUPS, 'all' as const])
-    expect(inGroup('removed', filter), filter).toBe(false)
-})
-
 test('the set keeps its order, whatever was added or applied since', () => {
   const tracks = [
     eventTrack({ id: 3 }),
@@ -63,9 +43,6 @@ test('a followed track is done once Rekordbox has its tags, not when it is found
   const tagged = libraryTrack({ id: 2, tags: ['House'], missing_tags: ['House'] })
   const lost = libraryTrack({ id: 3, status: 'missing' })
   expect([done, tagged, lost].map(libraryStatus)).toEqual(['imported', 'to_tag', 'missing'])
-  // what is left to do comes first, most of a library never needs a look
-  expect(ids(libraryTracks([done, tagged, lost], 'all'))).toEqual([2, 3, 1])
-  expect(ids(libraryTracks([done, tagged, lost], 'ready'))).toEqual([2])
 })
 
 test('only checked links count as applied or ready to tag', () => {
@@ -74,8 +51,5 @@ test('only checked links count as applied or ready to tag', () => {
     libraryTrack({ id: 2, status: 'matched', tag_status: 'missing_link' }),
   ]
   expect(tracks.map(libraryStatus)).toEqual(['tags_unchecked', 'missing_link'])
-  expect(ids(libraryTracks(tracks, 'unchecked'))).toEqual([1, 2])
-  for (const group of ['applied', 'ready', 'find'] as const)
-    expect(libraryTracks(tracks, group)).toHaveLength(0)
   expect(sizeOf(countStatuses(tracks.map(libraryStatus)))).toBe(2)
 })

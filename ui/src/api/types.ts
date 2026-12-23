@@ -50,6 +50,8 @@ export interface LibraryTrack {
   /** Only a checked link can confirm that no tag is missing. */
   tag_status: 'checked' | 'unavailable' | 'missing_link' | 'not_applicable'
   missing_tags: string[]
+  /** what its Rekordbox entry carries, whoever put it there */
+  current_tags: string[]
 }
 
 export interface MyTag {

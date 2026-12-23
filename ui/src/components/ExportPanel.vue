@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n'
 import { ApiError, NetworkError, api } from '../api/client'
 import type { PerformanceDetail, PerformanceExport, PerformanceExportPlan } from '../api/types'
 import { describeError } from '../lib/errors'
+import { useDoubleClickGuard } from '../lib/reviewedWrite'
 import { trackName } from '../lib/tracks'
 import { useStatusStore } from '../stores/status'
 import RefusedPlan from './RefusedPlan.vue'
@@ -27,11 +28,7 @@ const status = useStatusStore()
 
 const url = `/api/performances/${props.performance.id}/export-playlist`
 const SHOWN = 10
-/* The button that writes comes under the pointer that asked for the review: the
-   second click of a double click must not reach it.
-   ponytail: the default delay of macOS, longer if someone set theirs slower */
-const DOUBLE_CLICK_MS = 500
-const ready = ref(false)
+const ready = useDoubleClickGuard()
 const busy = ref(false)
 const error = ref('')
 /** stale: not what was read any more. lost: no answer, it may be written.
@@ -128,7 +125,6 @@ onMounted(async () => {
     refused.value = 'lost'
     await settle()
   } else await review()
-  setTimeout(() => (ready.value = true), DOUBLE_CLICK_MS)
 })
 watch(
   () => [props.performance.name, props.performance.played_on, props.performance.track_count],

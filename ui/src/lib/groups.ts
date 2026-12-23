@@ -1,13 +1,10 @@
-/* Every track of an event or of a followed playlist belongs to one group: the
-   groups are the filters of the list, the sentence of its header and its line
-   on the left. */
+/* Every track of an event or of a followed playlist belongs to one group,
+   whatever its status in the engine is called. */
 
 import type { EventSummary, EventTrack, LibraryTrack } from '../api/types'
 
-export const GROUPS = ['choose', 'find', 'unchecked', 'ready', 'applied', 'left', 'ignored'] as const
-export type Group = (typeof GROUPS)[number]
+export type Group = 'choose' | 'find' | 'unchecked' | 'ready' | 'applied' | 'left' | 'ignored'
 export type Counts = Record<Group, number>
-export type GroupFilter = Group | 'all'
 
 /** null = withdrawn from the event: the row only survives in the engine so
     that a file left on disk is not picked up again. */
@@ -65,26 +62,10 @@ export function countStatuses(statuses: string[]): Counts {
 export const sizeOf = (counts: Counts) =>
   counts.choose + counts.find + counts.unchecked + counts.ready + counts.applied
 
-export function inGroup(status: string, filter: GroupFilter): boolean {
-  const group = groupOf(status)
-  return filter === 'all' ? group !== null && group !== 'left' && group !== 'ignored' : group === filter
-}
-
 /** The order of the set, whatever happened since: a track keeps its place.
     Those withdrawn from the event are not in it. */
 export const eventTracks = (tracks: EventTrack[]) =>
   tracks.filter((track) => groupOf(track.status)).sort((a, b) => a.id - b.id)
-
-const WORK = new Set<Group | null>(['choose', 'find', 'unchecked', 'ready'])
-
-/** What is left to do first: most of a library never needs a look. */
-export const libraryTracks = (tracks: LibraryTrack[], filter: GroupFilter) =>
-  tracks
-    .filter((track) => inGroup(libraryStatus(track), filter))
-    .sort(
-      (a, b) =>
-        Number(WORK.has(groupOf(libraryStatus(b)))) - Number(WORK.has(groupOf(libraryStatus(a)))),
-    )
 
 export const wasApplied = (event: EventSummary) =>
   event.status === 'applied' || event.status === 'partially_applied'

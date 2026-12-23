@@ -3,28 +3,8 @@
 import { i18n } from '../i18n'
 import type { AcquisitionState } from './acquisition'
 
-/** done = in Rekordbox, ready = written by the next apply, todo = waiting for
-    the user, busy = downloading, off = set aside. */
-export type Tone = 'done' | 'ready' | 'todo' | 'busy' | 'off'
-
-const TONES: Record<string, Tone> = {
-  applied: 'done',
-  imported: 'done',
-  matched: 'ready',
-  ready: 'ready',
-  to_tag: 'ready',
-  ignored: 'off',
-  removed: 'off',
-  removed_upstream: 'off',
-  removed_from_source: 'off',
-}
-
 export const isDownloading = (download?: AcquisitionState) =>
   download?.phase === 'queued' || download?.phase === 'running'
-
-export function toneOf(status: string, download?: AcquisitionState): Tone {
-  return isDownloading(download) ? 'busy' : (TONES[status] ?? 'todo')
-}
 
 export function stateLabel(status: string, download?: AcquisitionState): string {
   const { t, te } = i18n.global

@@ -128,7 +128,8 @@ def test_first_interruption_reports_the_pending_write_without_replaying_it(
         raise OSError("the collection writer failed after staging the links")
 
     monkeypatch.setattr(api.library_service, "apply_to_rekordbox", apply)
-    result = env.client.post("/api/library/apply", json={"track_ids": [1]})
+    monkeypatch.setattr(api, "_reviewed_library_ids", lambda *args: [1])
+    result = env.client.post("/api/library/apply", json={})
     assert result.status_code == 409
     assert result.json()["error"] == "link_recovery_required"
     assert link_recovery.pending(env.conn)

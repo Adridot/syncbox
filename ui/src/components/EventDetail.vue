@@ -20,15 +20,17 @@ import { formatNight, fromDay } from '../lib/dates'
 import { describeError } from '../lib/errors'
 import {
   type EventRow,
-  LOOKS,
-  WORKS,
+  NEXT_ICONS,
   type Work,
   type WorkFilter,
   downloadsOf,
   inSet,
   nextAction,
+  nextLabel,
   removable,
   shownAs,
+  stepTo,
+  tallyOf,
   visibleRows,
   workOf,
 } from '../lib/eventWork'
@@ -44,17 +46,17 @@ import { useStatusStore } from '../stores/status'
 import AddTracks from './AddTracks.vue'
 import ApplyEventModal from './ApplyEventModal.vue'
 import EventList from './EventList.vue'
-import Icon, { type IconName } from './Icon.vue'
+import Icon from './Icon.vue'
 import MenuButton from './MenuButton.vue'
 import NoticeBar, { type Notice } from './NoticeBar.vue'
 import QueuePanel from './QueuePanel.vue'
 import RemoveTracksModal from './RemoveTracksModal.vue'
 import SidePanel from './SidePanel.vue'
-import SpotifyAttributionLink from './SpotifyAttributionLink.vue'
 import TrackPanel from './TrackPanel.vue'
-import TrackSleeve from './TrackSleeve.vue'
 import TrackStatus from './TrackStatus.vue'
+import TrackTitle from './TrackTitle.vue'
 import VersionPanel from './VersionPanel.vue'
+import WorkMeter from './WorkMeter.vue'
 
 const props = defineProps<{ event: EventSummary; events: EventSummary[] }>()
 const emit = defineEmits<{ changed: []; checked: []; delete: []; edit: []; select: [id: number] }>()
@@ -179,11 +181,7 @@ const rows = computed<EventRow[]>(() => {
   })
 })
 const size = computed(() => rows.value.filter(inSet).length)
-const tally = computed(() => {
-  const by: Partial<Record<Work, number>> = {}
-  for (const { work } of rows.value) by[work] = (by[work] ?? 0) + 1
-  return by
-})
+const tally = computed(() => tallyOf(rows.value))
 const numberOf = (work: Work) => tally.value[work] ?? 0
 
 const view = place.views[id]
@@ -399,12 +397,7 @@ function chooseEvent(eventId: number) {
 
 function onListKey(event: KeyboardEvent) {
   const last = visible.value.length - 1
-  const to = {
-    ArrowDown: Math.min(reach.value + 1, last),
-    ArrowUp: Math.max(reach.value - 1, 0),
-    Home: 0,
-    End: last,
-  }[event.key]
+  const to = stepTo(event, reach.value, last)
   if (event.metaKey || event.ctrlKey || event.altKey || last < 0) return
   if (to !== undefined) {
     event.preventDefault()
@@ -445,20 +438,7 @@ function onFind(event: KeyboardEvent) {
 const next = computed(() =>
   loaded.value && !loadError.value && !status.recoveryPending && !unfinished.value ? nextAction(rows.value) : null,
 )
-const nextLabel = computed(() => {
-  if (!next.value) return ''
-  const { kind, rows: batch } = next.value
-  const named = { n: batch.length, title: batch[0].track.title || t('track.untitled') }
-  const deezer = kind === 'get' && batch.every((row) => leadFor(row.track).acquisition?.provider === 'deezer')
-  return t(deezer ? 'next.getDeezer' : `next.${kind}`, named, batch.length)
-})
-const NEXT_ICONS: Record<string, IconName> = {
-  failed: 'refresh',
-  get: 'download',
-  choose: 'versions',
-  ready: 'review',
-  find: 'search',
-}
+const label = computed(() => (next.value ? nextLabel(next.value, leadFor) : ''))
 // what a button takes although the filter or the search hides it
 const seen = computed(() => new Set(visible.value))
 const hiddenOf = (batch: EventRow[]) => batch.filter((row) => !seen.value.has(row)).length
@@ -716,41 +696,13 @@ onBeforeUnmount(unlisten)
         </MenuButton>
       </header>
 
-      <div v-if="!unfinished && (rows.length || unlisted.length)" class="meter" role="group" :aria-label="t('work.label')">
-        <button
-          v-if="size"
-          class="filter figures dim"
-          :disabled="!numberOf('applied')"
-          :aria-pressed="filter === 'applied'"
-          @click="filter = filter === 'applied' ? 'all' : 'applied'"
-        >
-          <span class="progress" aria-hidden="true">
-            <span :style="{ width: `${100 * numberOf('applied') / size}%` }" />
-          </span>
-          <b>{{ numberOf('applied') }}</b> / {{ t('events.appliedOf', size) }}
-        </button>
-        <template v-for="work in WORKS" :key="work">
-          <button
-            v-if="numberOf(work)"
-            class="filter"
-            :class="LOOKS[work][1]"
-            :aria-pressed="filter === work"
-            @click="filter = filter === work ? 'all' : work"
-          >
-            <Icon :name="LOOKS[work][0]" />{{ t(`work.count.${work}`, numberOf(work)) }}
-          </button>
-        </template>
-        <button
-          v-if="changed.length"
-          class="filter play"
-          :aria-pressed="filter === 'changes'"
-          @click="filter = filter === 'changes' ? 'all' : 'changes'"
-        >
-          <Icon name="refresh" />{{ t('work.count.changes', changed.length) }}
-        </button>
-        <button v-if="filter !== 'all'" class="filter" @click="filter = 'all'">
-          <Icon name="close" />{{ t('work.all') }}
-        </button>
+      <WorkMeter
+        v-if="!unfinished && (rows.length || unlisted.length)"
+        v-model="filter"
+        :tally="tally"
+        :size="size"
+        :changes="changed.length"
+      >
         <button
           v-if="unlisted.length"
           class="filter dim"
@@ -766,7 +718,7 @@ onBeforeUnmount(unlisten)
             <span v-if="hiddenOf(left)" class="cue">{{ t('next.hidden', hiddenOf(left)) }}</span>
           </button>
         </template>
-      </div>
+      </WorkMeter>
 
       <AddTracks v-if="!unfinished" :event-id="event.id" @added="onAdded">
         <span v-if="rows.length" class="icon-field search">
@@ -846,23 +798,13 @@ onBeforeUnmount(unlisten)
                 />
                 <template v-else>{{ row.n }}</template>
               </span>
-              <span role="gridcell" class="track">
-                <TrackSleeve :title="row.track.title" :artist="row.track.artist" :cover="row.track.cover_url" />
-                <span class="names">
-                  <span class="title-line">
-                    <span class="cut name" :title="shownAs(row.track).title ?? ''">
-                      {{ shownAs(row.track).title || t('track.untitled') }}
-                    </span>
-                    <SpotifyAttributionLink
-                      v-if="row.track.spotify_track_id"
-                      kind="track"
-                      :spotify-id="row.track.spotify_track_id"
-                      :tabindex="item.index === reach ? 0 : -1"
-                    />
-                  </span>
-                  <span class="artist-under cut dim">{{ shownAs(row.track).artist }}</span>
-                </span>
-              </span>
+              <TrackTitle
+                role="gridcell"
+                :track="row.track"
+                :shown="shownAs(row.track)"
+                :unnamed="t('track.untitled')"
+                :link-tab="item.index === reach ? 0 : -1"
+              />
               <span role="gridcell" class="artist cut dim" :title="shownAs(row.track).artist ?? ''">
                 {{ shownAs(row.track).artist }}
               </span>
@@ -929,10 +871,10 @@ onBeforeUnmount(unlisten)
           </span>
           <button
             :class="panel ? 'btn-secondary' : 'btn-primary'"
-            :title="nextLabel"
+            :title="label"
             @click="doNext"
           >
-            <Icon :name="NEXT_ICONS[next.kind]" /><span class="cut">{{ nextLabel }}</span>
+            <Icon :name="NEXT_ICONS[next.kind]" /><span class="cut">{{ label }}</span>
           </button>
         </template>
         <span v-else-if="numberOf('busy')" class="fetch" role="status">
@@ -1046,51 +988,6 @@ h1 {
   }
 }
 
-.meter {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px 6px;
-  min-height: 28px;
-  padding: 0 20px 8px;
-}
-.figures {
-  margin-left: -6px;
-  padding: 0 6px;
-  gap: 4px;
-}
-.figures:disabled {
-  opacity: 1;
-}
-.progress {
-  width: 68px;
-  margin-right: 5px;
-  border-radius: 2px;
-  overflow: hidden;
-  background: var(--line-strong);
-}
-.progress span {
-  display: block;
-  height: 4px;
-  background: var(--play);
-}
-.figures b {
-  color: var(--text);
-  font-weight: 600;
-}
-/* the colour is the one of the rows it shows */
-.meter .cue {
-  color: var(--cue);
-}
-.meter .fetch {
-  color: var(--fetch);
-}
-.meter .stop {
-  color: var(--stop);
-}
-.meter .play {
-  color: var(--play);
-}
 .search {
   flex: 0 1 210px;
   min-width: 0;

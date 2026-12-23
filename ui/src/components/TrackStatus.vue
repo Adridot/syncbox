@@ -20,6 +20,7 @@ const { t } = useI18n()
 
 const label = computed(() => {
   if (props.work === 'busy') return stateLabel(props.status, props.download)
+  if (props.work === 'unchecked') return stateLabel(props.status)
   if (props.work === 'get' && props.provider === 'deezer') return t('work.getDeezer')
   // Deezer's fallback quality: worth knowing before playing it on a big system
   if (props.work === 'ready' && props.download?.quality === 0) return t('track.low_quality')

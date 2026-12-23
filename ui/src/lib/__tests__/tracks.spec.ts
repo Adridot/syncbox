@@ -1,13 +1,8 @@
 import { expect, test } from 'vitest'
 
-import { formatDuration, formatSize, looksSame, stateLabel, toneOf } from '../tracks'
+import { formatDuration, formatSize, looksSame, stateLabel } from '../tracks'
 
 test('a download shows over the state of its track, and a poor file says so', () => {
-  expect(toneOf('missing')).toBe('todo')
-  expect(toneOf('missing', { phase: 'running' })).toBe('busy')
-  expect(toneOf('ready', { phase: 'downloaded' })).toBe('ready')
-  expect(toneOf('applied')).toBe('done')
-
   expect(stateLabel('missing', { phase: 'queued' })).toBe('Waiting')
   expect(stateLabel('ready', { phase: 'downloaded', quality: 1 })).toBe('Downloaded')
   expect(stateLabel('ready', { phase: 'downloaded', quality: 0 })).toBe('Downloaded, 128 kbps only')

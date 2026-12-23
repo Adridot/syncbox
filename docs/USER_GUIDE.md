@@ -169,12 +169,25 @@ it offers another one. Once Syncbox has been closed, look in the Rekordbox folde
 ### Library
 
 Follow the Spotify playlists you sort your music with, and choose the Rekordbox
-tag their tracks get. Syncbox reads them again once a day, or when you ask, and
-each playlist says what is left to find and to apply. **Set aside** hides a track
-you do not want. Stopping to follow a playlist changes nothing in Rekordbox.
+tag their tracks get. Syncbox reads them again once a day, or when you ask. The
+list on the left shows the playlists with something to do, and **Show all** the
+others. **Set aside** hides a track you do not want. Stopping to follow a
+playlist changes nothing in Rekordbox.
 
-Syncbox reports results for each playlist. A partial sync keeps successful
-updates. Retry the failed or skipped playlists when the service is available.
+The tracks that need most care come first. When most tracks of a playlist share
+another tag than the one it is set to, Syncbox holds them back and asks: use the
+tag they share, or keep the one you chose. It asks once.
+
+**Review additions** shows each track and its tag before anything is written. To
+send only some of them, tick them: ticks stay when you filter or search, until
+you open another playlist. If a track or a tag changes before you confirm,
+nothing is written and Syncbox shows what changed. Afterwards, the same panel
+says which tracks were applied. One whose file is gone is left out, and is to be
+found again.
+
+If Spotify refuses a playlist, a message names it and its button reads that one
+only. The others keep what they received.
+
 When tags cannot be verified, check the collection and reconnect the drive
 before applying changes. A disconnected drive can make a track appear missing.
 If you chose a file and its contents have changed, select it again to confirm

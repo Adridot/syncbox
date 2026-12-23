@@ -1125,10 +1125,10 @@ def sources_sync_all(deps, request, body):
         return payload
 
 
-def library_tracks(deps, request, body):
-    """Every followed track of every source, one request for the whole screen.
-    missing_tags = the tags its Rekordbox entry does not carry yet: that is
-    the work left, the match alone says nothing about it."""
+def _library_rows(deps) -> list[dict]:
+    """current_tags = what the Rekordbox entry carries, missing_tags = what it
+    does not carry yet: that is the work left, the match alone says nothing
+    about it."""
     tracks = repos.list_tracks(deps.conn)
     present = None
     if deps.db_path and deps.storage_root:
@@ -1142,6 +1142,7 @@ def library_tracks(deps, request, body):
             log.warning("library list without Rekordbox tags", exc_info=True)
     for track in tracks:
         track["missing_tags"] = []
+        track["current_tags"] = []
         if track["status"] not in ("matched", "imported"):
             track["tag_status"] = "not_applicable"
         elif present is None:
@@ -1150,14 +1151,50 @@ def library_tracks(deps, request, body):
             track["tag_status"] = "missing_link"
         else:
             track["tag_status"] = "checked"
-            tags = present[track["content_id"]]
+            tags = track["current_tags"] = sorted(present[track["content_id"]])
             track["missing_tags"] = [name for name in track["tags"] if name not in tags]
-    return {"tracks": tracks}
+    return tracks
+
+
+def library_tracks(deps, request, body):
+    """Every followed track of every source, one request for the whole screen."""
+    return {"tracks": _library_rows(deps)}
+
+
+_REVIEWED = ("status", "content_id", "staging_file_path", "tags", "missing_tags")
+
+
+def _reviewed_library_ids(deps, body) -> list[int]:
+    """The tracks of the reviewed plan, if each would still get what was read.
+
+    A link or a file that is gone since is not a change of plan: it can only
+    leave the write, and apply_to_rekordbox reports it (staged-file-integrity).
+    """
+    review = body.get("review")
+    planned = review.get("tracks") if isinstance(review, dict) else None
+    if not isinstance(planned, list) or not planned:
+        raise ValueError("review must hold the tracks that were shown")
+    now = {track["id"]: track for track in _library_rows(deps)}
+    ids = {}  # in the order of the plan
+    for told in planned:
+        # Python considers True equal to 1, but a boolean is not a track ID.
+        if not isinstance(told, dict) or type(told.get("id")) is not int or told["id"] in ids:
+            raise ValueError("each reviewed track needs its own id")
+        track = now.get(told["id"])
+        gone = track is not None and track["tag_status"] == "missing_link"
+        if track is None or any(
+            told.get(key) != track[key]
+            for key in _REVIEWED
+            if not (gone and key == "missing_tags")
+        ):
+            raise StaleSnapshotError("the tracks or their tags changed since review")
+        ids[track["id"]] = True
+    return list(ids)
 
 
 def library_apply(deps, request, body):
-    _require_rekordbox(deps)
-    track_ids = [int(t) for t in _require_list(body, "track_ids")]
+    _require_paths(deps)
+    track_ids = _reviewed_library_ids(deps, body)
     with _Progress(deps.bus, "library.apply") as progress:
         progress.publish(0, 1)
         # ONE mutate() inside; ConflictError (wrong status / missing MyTag) -> 409.

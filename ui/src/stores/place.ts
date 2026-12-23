@@ -19,6 +19,8 @@ interface Remembered {
 }
 interface Saved {
   last: number | null
+  /** the tags of playlists that looked wrong, and that the user keeps */
+  confirmed?: string[]
   events: Record<number, Remembered>
 }
 export interface View {
@@ -44,6 +46,7 @@ function read(): Saved {
 
 export const usePlaceStore = defineStore('place', {
   state: () => ({
+    confirmed: [] as string[],
     ...read(),
     views: {} as Record<number, View>,
     /** ticks when Spotify is disconnected: what is on screen forgets it too */
@@ -52,7 +55,7 @@ export const usePlaceStore = defineStore('place', {
   actions: {
     save() {
       try {
-        localStorage.setItem(KEY, JSON.stringify({ last: this.last, events: this.events }))
+        localStorage.setItem(KEY, JSON.stringify({ last: this.last, events: this.events, confirmed: this.confirmed }))
       } catch {
         /* full or refused: the place is lost at the next launch, nothing else */
       }
@@ -75,6 +78,10 @@ export const usePlaceStore = defineStore('place', {
       const { track = null, links } = this.events[event.id] ?? {}
       this.events[event.id] = { created_at: event.created_at, name: event.name, track, links }
       this.last = event.id
+      this.save()
+    },
+    confirmTag(key: string) {
+      this.confirmed.push(key)
       this.save()
     },
     forget(id: number) {

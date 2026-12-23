@@ -1,18 +1,17 @@
 <script setup lang="ts">
-// Freeze the reviewed plan. A download or a rematch can finish while this
-// dialog is open, including between the click and the engine taking its lock:
-// the difference is shown, and a new plan needs a new agreement.
-import { computed, ref, watch } from 'vue'
+// The last look at an event before Rekordbox: its plan, frozen as it was read.
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { ApiError, NetworkError, api } from '../api/client'
+import { api } from '../api/client'
 import type { EventSummary } from '../api/types'
-import { describeError } from '../lib/errors'
 import { type EventRow, WORKS, inSet } from '../lib/eventWork'
 import { wasApplied } from '../lib/groups'
+import { useReviewedWrite } from '../lib/reviewedWrite'
 import { formatDuration, trackName } from '../lib/tracks'
 import { useStatusStore } from '../stores/status'
 import ModalShell from './ModalShell.vue'
+import PlannedTracks from './PlannedTracks.vue'
 import RefusedPlan from './RefusedPlan.vue'
 
 const props = defineProps<{
@@ -50,16 +49,25 @@ const freeze = () => {
     },
   }
 }
-const plan = ref(freeze())
 const again = wasApplied(props.event)
-const busy = ref(false)
-const error = ref('')
-/** stale: the engine refused the plan. lost: it did not answer, the write may
-    have happened. unsent: it is back, and nothing had left */
-const refused = ref<'stale' | 'lost' | 'unsent' | null>(null)
-const changed = computed(
-  () => refused.value !== null || JSON.stringify(freeze().review) !== JSON.stringify(plan.value.review),
-)
+const { plan, busy, error, refused, changed, message, review, apply } = useReviewedWrite({
+  freeze,
+  reload: props.reload,
+  close: () => emit('close'),
+  async send({ ready, review: agreed }) {
+    const { applied } = await api.post<{ applied: number }>(
+      `/api/events/${props.event.id}/${again ? 'reapply' : 'apply'}`,
+      { review: agreed },
+    )
+    emit('applied', applied, ready.map((row) => row.id))
+  },
+  found({ ready }) {
+    const ids = ready.map((row) => row.id)
+    const sent = props.rows.filter((row) => ids.includes(row.id) && row.work === 'applied')
+    if (sent.length) emit('applied', sent.length, ids)
+    return sent.length > 0
+  },
+})
 const difference = (row: EventRow, why: string) =>
   ({ key: row.id, n: row.n, name: trackName(row.track) || t('track.untitled'), why })
 /** What is not as reviewed any more, title by title. */
@@ -83,84 +91,13 @@ const differences = computed(() => {
 })
 const names = (rows: EventRow[]) =>
   rows.slice(0, 3).map((row) => row.track.title || t('track.untitled')).join(', ') + (rows.length > 3 ? '…' : '')
-const pageSize = 25
-const start = ref(0)
-const end = computed(() => Math.min(plan.value.ready.length, start.value + pageSize))
-
-async function review() {
-  busy.value = true
-  error.value = ''
-  if (refused.value === 'lost') {
-    await status.refresh()
-    if (!(await settle())) error.value = t('apply.unread')
-  } else if (await props.reload()) {
-    plan.value = freeze()
-    refused.value = null
-    start.value = 0
-  } else error.value = t('apply.unread') // the old rows cannot make a new plan
-  busy.value = false
-}
-
-/** the interrupted write already known before this one left */
-let known: string | null | undefined
-function diagnose() {
-  status.diagnosing = true
-  emit('close')
-}
-/** Only the answer was lost: the engine writes all or nothing, and once back
-    it knows how it ended. False as long as it cannot tell. */
-async function settle(): Promise<boolean> {
-  if (status.failures || !(await props.reload())) return false
-  const { ready } = plan.value
-  const sent = ready.filter(({ id }) => props.rows.some((row) => row.id === id && row.work === 'applied'))
-  if (status.recoveryPending || (status.recovery && status.recovery.at !== known)) diagnose()
-  else if (sent.length) emit('applied', sent.length, ready.map((row) => row.id))
-  else refused.value = 'unsent'
-  return true
-}
-watch(
-  () => status.failures,
-  (failures) => failures || busy.value || refused.value !== 'lost' || void review(),
-)
-
-async function apply() {
-  const { ready, review: agreed } = plan.value
-  if (busy.value || status.rbOpen || status.recoveryPending || changed.value || !ready.length) return
-  busy.value = true
-  error.value = ''
-  known = status.recovery?.at
-  try {
-    const { applied } = await api.post<{ applied: number }>(
-      `/api/events/${props.event.id}/${again ? 'reapply' : 'apply'}`,
-      { review: agreed },
-    )
-    status.acknowledge()
-    emit('applied', applied, ready.map((row) => row.id))
-  } catch (cause) {
-    if (cause instanceof ApiError && cause.code === 'link_recovery_required') {
-      // often provable at once; the diagnosis says how it ended either way
-      await status.verify().catch(() => {})
-      await props.reload()
-      diagnose()
-    } else if (cause instanceof NetworkError) {
-      refused.value = 'lost'
-      await status.refresh()
-      await settle()
-    } else if (cause instanceof ApiError && cause.code === 'stale_snapshot') {
-      refused.value = 'stale'
-      await props.reload()
-    } else error.value = describeError(cause)
-  } finally {
-    busy.value = false
-  }
-}
 </script>
 
 <template>
   <ModalShell :title="t('apply.title', { name: plan.review.name })" :busy="busy" @close="emit('close')">
     <template v-if="changed">
       <RefusedPlan
-        :message="t(!refused || refused === 'stale' ? 'plan.stale' : `apply.${refused}`)"
+        :message="message"
         :differences="differences"
         :lost="refused === 'lost'"
         :busy="busy"
@@ -178,24 +115,17 @@ async function apply() {
           <strong>My Tag · Situation / {{ plan.review.default_tag }}</strong>
           <span v-if="plan.hidden" class="cue">{{ t('next.hidden', plan.hidden) }}</span>
         </div>
-        <ul>
-          <li v-for="{ id, n, track } of plan.ready.slice(start, end)" :key="id">
-            <span class="dim">#{{ n }}</span>
-            <span>
-              {{ trackName(track.matched_version ?? track) || t('track.untitled') }}
-              <span v-if="track.status === 'matched' && !track.matched_version" class="cue">
-                · {{ t('apply.unknownVersion') }}
-              </span>
-              <span class="effect dim">{{ t(track.status === 'ready' ? 'apply.imports' : 'apply.tags') }}</span>
+        <PlannedTracks v-slot="{ row: { n, track } }" :rows="plan.ready">
+          <span class="dim">#{{ n }}</span>
+          <span class="what">
+            {{ trackName(track.matched_version ?? track) || t('track.untitled') }}
+            <span v-if="track.status === 'matched' && !track.matched_version" class="cue">
+              · {{ t('apply.unknownVersion') }}
             </span>
-            <span class="dim">{{ formatDuration(track.status === 'matched' ? track.matched_version?.duration_ms ?? null : track.duration_ms) }}</span>
-          </li>
-        </ul>
-        <div v-if="plan.ready.length > pageSize" class="summary">
-          <button class="btn-quiet" :disabled="!start" @click="start -= pageSize">{{ t('apply.previous') }}</button>
-          <span role="status">{{ start + 1 }}–{{ end }} / {{ plan.ready.length }}</span>
-          <button class="btn-quiet" :disabled="end === plan.ready.length" @click="start += pageSize">{{ t('apply.next') }}</button>
-        </div>
+            <span class="effect dim">{{ t(track.status === 'ready' ? 'apply.imports' : 'apply.tags') }}</span>
+          </span>
+          <span class="dim">{{ formatDuration(track.status === 'matched' ? track.matched_version?.duration_ms ?? null : track.duration_ms) }}</span>
+        </PlannedTracks>
         <p>{{ t('apply.expected', { before: plan.before, after: plan.before + plan.ready.length, total: plan.total }) }}</p>
       </template>
       <div v-if="plan.out.length" class="out">
@@ -224,28 +154,15 @@ async function apply() {
 </template>
 
 <style scoped>
-.summary, li {
+.summary {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
 }
-.summary strong, li > :nth-child(2) {
+.summary strong {
   flex: 1;
   color: var(--text);
   overflow-wrap: anywhere;
-}
-.effect {
-  display: block;
-}
-ul {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  border-top: 1px solid var(--line);
-}
-li {
-  padding: 7px 0;
-  border-bottom: 1px solid var(--line);
 }
 </style>

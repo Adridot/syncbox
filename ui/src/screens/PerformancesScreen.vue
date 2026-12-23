@@ -18,8 +18,7 @@ import ExportPanel from '../components/ExportPanel.vue'
 import Icon from '../components/Icon.vue'
 import MenuButton from '../components/MenuButton.vue'
 import NoticeBar, { type Notice } from '../components/NoticeBar.vue'
-import SpotifyAttributionLink from '../components/SpotifyAttributionLink.vue'
-import TrackSleeve from '../components/TrackSleeve.vue'
+import TrackTitle from '../components/TrackTitle.vue'
 import { capital, formatDate, formatDay, formatShort, formatTime, fromUtc } from '../lib/dates'
 import { describeError } from '../lib/errors'
 import { useRefreshOnReturn } from '../lib/refresh'
@@ -363,26 +362,12 @@ const marks = computed(
               </li>
               <li class="row hover-reveal">
                 <span class="end dim">{{ index + 1 }}</span>
-                <span class="track">
-                  <TrackSleeve :title="track.title" :artist="track.artist" />
-                  <span class="names">
-                    <span class="title-line">
-                      <span class="cut name" :title="track.title ?? ''">
-                        {{ track.title ?? t('performances.unknownTrack') }}
-                      </span>
-                      <SpotifyAttributionLink
-                        v-if="track.spotify_track_id"
-                        kind="track"
-                        :spotify-id="track.spotify_track_id"
-                      />
-                      <!-- on the line that is there: no row moves with the panel -->
-                      <span v-if="marks.has(track.uuid)" class="mark cue">
-                        {{ t(`export.action.${marks.get(track.uuid)}`) }}
-                      </span>
-                    </span>
-                    <span class="artist-under cut dim">{{ track.artist }}</span>
+                <TrackTitle :track="track" :unnamed="t('performances.unknownTrack')">
+                  <!-- on the line that is there: no row moves with the panel -->
+                  <span v-if="marks.has(track.uuid)" class="mark cue">
+                    {{ t(`export.action.${marks.get(track.uuid)}`) }}
                   </span>
-                </span>
+                </TrackTitle>
                 <span class="artist cut dim" :title="track.artist ?? ''">{{ track.artist }}</span>
                 <span v-if="!detail.bulk_import" class="end dim">
                   {{ formatTime(fromUtc(track.played_at)) }}

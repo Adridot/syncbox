@@ -26,6 +26,10 @@ are in the collection, one owned before, one tagged "Favoris" as well, one that
 Club Atlas is about to send. What is deleted goes to the trash folder next to
 the databases, never to the one of the Mac.
 
+The library follows 17 made-up playlists. Disco Club has 11 tracks to tag. R&B
+Club gives the tag "Problème" to 41 tracks that carry "R&B": a wrong setting.
+Soul Club cannot be read the first time.
+
 The history holds six sets. The one of 18 tracks of December 18 plays its first
 track twice, one that left the collection and one streamed from Spotify. --live
 adds a set in progress, that gains a track every 20 seconds.
@@ -57,9 +61,11 @@ from sqlalchemy import event  # noqa: E402
 from test_synthetic_collection import _CollectionSession, _create_schema, _engine  # noqa: E402
 
 from syncbox import (  # noqa: E402
-    acquisition, api, appdb, event_delete, event_remove, events_service, performances, rb_write, server,
+    acquisition, api, appdb, event_delete, event_remove, events_service, performances, rb_write,
+    repos, server,
 )
 from syncbox.music_links import LinkError, parse_link  # noqa: E402
+from syncbox.spotify import SpotifyApiError  # noqa: E402
 
 NIGHTS = json.loads((Path(__file__).parent / "nights.json").read_text(encoding="utf-8"))
 HOME = Path(tempfile.gettempdir()) / "syncbox-demo"
@@ -216,14 +222,37 @@ def seed(conn, storage: Path) -> None:
 STUDIO, ATLAS = "Studio 17", "Club Atlas"
 
 
+# name, its Rekordbox tag, tracks, how many of them wait for it, tag they all carry
+PLAYLISTS = [
+    ("Disco Club", "Disco Club", 30, 11, "House"),
+    ("R&B Club", "Problème", 43, 41, "R&B"),
+    ("Soul Club", "Soul", 6, 0, None),
+    *((name, name, 5, 0, None) for name in (
+        "Deep House", "Balearic", "Ambient", "Italo Disco", "Tech House", "Warm Up", "Nu Disco",
+        "Late Night", "UK Garage", "French Touch", "Downtempo", "Funk", "Closing", "Archives")),
+]
+
+
+def playlist_id(number: int) -> str:
+    return f"demoplaylist{number:010}"
+
+
 class Spotify:
-    """The playlist of Studio 17, that changes between two readings."""
+    """The playlist of Studio 17, that changes between two readings, and the
+    followed ones, that never do."""
 
     def __init__(self):
         self.readings = 0
+        self.soul_refused = False
         self.tracks = next(e for e in NIGHTS["events"] if e["name"] == STUDIO)["tracks"]
 
     def get(self, path):
+        if "demoplaylist" in path:
+            number = int(path[-10:])
+            if number == 2 and not self.soul_refused:
+                self.soul_refused = True
+                raise SpotifyApiError(503, "Service temporarily unavailable")
+            return {"snapshot_id": "demo", "name": PLAYLISTS[number][0]}
         self.readings += 1
         lost = {"studio-5", "studio-7"} if self.readings == 1 else {"studio-7"}
         rows = [(f"studio-{n}", *track[:3]) for n, track in enumerate(self.tracks)]
@@ -275,6 +304,50 @@ def play_studio(deps, collection: Path) -> None:
                     " content_id, chosen_content_id, confidence)"
                     " SELECT id, ?, ?, ?, 'matched', 'manual', ?, ?, 100 FROM events WHERE name = ?",
                     (track["title"], track["artist"], track["duration_ms"], item, item, ATLAS))
+        db.commit()
+
+
+def follow_playlists(deps, collection: Path) -> None:
+    """The library as it is after a first reading of its playlists."""
+    if repos.list_sources(deps.conn):
+        return
+    names = [track[:3] for night in NIGHTS["events"] for track in night["tracks"]]
+    with _CollectionSession(_engine(collection), info={"ids": Ids()}) as db:
+        for number, (name, tag, size, waiting, shared) in enumerate(PLAYLISTS):
+            # each keeps its own category: only "Problème" is not about music
+            own = rb_write.find_or_create_mytag(db, tag, "À trier" if tag == "Problème" else "Genre")
+            other = shared and rb_write.find_or_create_mytag(db, shared, "Genre")
+            rows = []
+            for n in range(size):
+                item = f"library-{number}-{n}"
+                title, artist, duration = names[(number * 7 + n) % 41]
+                audio = Path(deps.storage_root) / "collection" / f"{item}.wav"
+                silent_file(audio)
+                db.add(tables.DjmdContent.create(
+                    ID=item, UUID=item, Title=title, ArtistID=rb_write.find_or_create_artist(db, artist).ID,
+                    Length=duration // 1000, FolderPath=str(audio), **rb_write.NEW_ROW_STATUS,
+                ))
+                if n >= waiting:
+                    rb_write.tag_content(db, item, own.ID)
+                if other:
+                    rb_write.tag_content(db, item, other.ID)
+                rows.append({
+                    "spotify_track_id": item, "title": title, "artist": artist, "duration_ms": duration,
+                    "status": "matched" if n < waiting else "imported", "content_id": item,
+                    "match_method": "isrc", "confidence": 100, "tags": [tag],
+                })
+            if name == "Late Night":
+                rows += [
+                    {"spotify_track_id": "library-lost", "title": "Contre-jour", "artist": "Lumen",
+                     "duration_ms": 254000, "status": "missing", "tags": [tag]},
+                    {"spotify_track_id": "library-refused", "title": "Ondes", "artist": "Ilo & Sato",
+                     "duration_ms": 175000, "status": "ignored", "prior_status": "missing", "tags": [tag]},
+                ]
+            source = repos.add_source(deps.conn, playlist_id(number), name=name, tags=[tag])
+            repos.replace_source_tracks(deps.conn, source["id"], rows)
+            repos.update_source(deps.conn, source["id"], snapshot_id="demo", status="synced")
+            repos.record_sync_run(
+                deps.conn, source["id"], "2026-12-22T09:00:00", "2026-12-22T09:00:00", "demo", {})
         db.commit()
 
 
@@ -380,6 +453,7 @@ if __name__ == "__main__":
             }
         deps = deps_in(HOME, downloads=downloads, writable=True)
         play_studio(deps, HOME / "collection.db")
+        follow_playlists(deps, HOME / "collection.db")
         deps.spotify_client = Spotify()
         for module in (event_delete, event_remove, events_service):
             module.delete_file = to_demo_trash

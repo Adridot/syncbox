@@ -344,12 +344,12 @@ def test_sync_one_source_end_to_end(tmp_path):
 
 def test_apply_wrong_status_is_409(tmp_path):
     env = make_env(tmp_path)
-    _source, tracks = seed_source(
+    seed_source(
         env.conn,
         [{"spotify_track_id": "t1", "title": "X", "artist": "A", "status": "new"}],
     )
     response = env.client.post(
-        "/api/library/apply", json={"track_ids": [tracks[0]["id"]]}
+        "/api/library/apply", json={"review": env.client.get("/api/library/tracks").json()}
     )
     assert response.status_code == 409
     assert "matched, ready or imported" in response.json()["message"]

@@ -1,17 +1,22 @@
-/* What each track of an event waits for, and from there the one thing to do
-   next. The rows, the figures, the filters and the button all read it here, so
+/* What each track of a list waits for, and from there the one thing to do next.
+   The library adds its own reading of its tracks (libraryWork.ts). The rows, the figures, the filters and the button all read it here, so
    that they never disagree. */
 
 import type { EventTrack, MissingEntry } from '../api/types'
 import type { IconName } from '../components/Icon.vue'
+import { i18n } from '../i18n'
 import type { AcquisitionState } from './acquisition'
 import { groupOf } from './groups'
 import { isDownloading } from './tracks'
 
 /** In the order the filters show them. */
-export const WORKS = ['unknown', 'failed', 'busy', 'get', 'choose', 'find', 'ready', 'left', 'ignored'] as const
+export const WORKS = [
+  'unknown', 'failed', 'busy', 'get', 'suspect', 'choose', 'find', 'unchecked', 'ready', 'left', 'ignored',
+] as const
 /** get = Syncbox can download it, find = only the user can, unknown = its write
-    to Rekordbox was cut short and is not checked yet */
+    to Rekordbox was cut short and is not checked yet. In the library only:
+    suspect = the tag of its playlist looks wrong for it, unchecked = its tags
+    could not be read */
 export type Work = (typeof WORKS)[number] | 'applied'
 /** changes = what the last reading of the Spotify playlist moved */
 export type WorkFilter = Work | 'all' | 'changes'
@@ -20,6 +25,8 @@ export type WorkFilter = Work | 'all' | 'changes'
 export const LOOKS: Record<Work, [icon: IconName, tone: string]> = {
   applied: ['check', 'dim'],
   unknown: ['alert', 'cue'],
+  suspect: ['alert', 'cue'],
+  unchecked: ['alert', 'cue'],
   choose: ['versions', 'cue'],
   failed: ['alert', 'stop'],
   busy: ['waiting', 'fetch'],
@@ -30,18 +37,19 @@ export const LOOKS: Record<Work, [icon: IconName, tone: string]> = {
   ignored: ['minus', 'dim'],
 }
 
-export interface EventRow {
+export interface WorkRow<Track> {
   id: number
-  track: EventTrack
+  track: Track
   work: Work
   /** its place in the set; null for the tracks set aside or gone */
   n: number | null
 }
+export type EventRow = WorkRow<EventTrack>
 
 /** Trying again would give the same answer: another edition has to be found. */
 const FINAL = /NonStreamable|is_not_full_track|isrc_not_resolved|missing_isrc|item_unavailable/
 
-export function workOf(track: EventTrack, lead?: MissingEntry, download?: AcquisitionState): Work {
+export function workOf(track: { status: string }, lead?: MissingEntry, download?: AcquisitionState): Work {
   const group = groupOf(track.status)
   if (group !== 'find') return group === 'unchecked' || !group ? 'find' : group
   if (isDownloading(download)) return 'busy'
@@ -73,19 +81,19 @@ export const downloadsOf = (rows: EventRow[], stateOf: (track: EventTrack) => Ac
 
 /** What can be ticked to be taken out: not a track something is happening to,
     nor one already set aside. */
-export const removable = ({ work }: EventRow) => work !== 'busy' && work !== 'unknown' && work !== 'ignored'
+export const removable = ({ work }: { work: Work }) => work !== 'busy' && work !== 'unknown' && work !== 'ignored'
 
-export const inSet = ({ work }: EventRow) => work !== 'left' && work !== 'ignored'
+export const inSet = ({ work }: { work: Work }) => work !== 'left' && work !== 'ignored'
 
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
 /** `query` is a number, a title or an artist, with or without its accents. */
-export function visibleRows(
-  rows: EventRow[],
+export function visibleRows<Track extends Pick<EventTrack, 'title' | 'artist' | 'matched_version'>>(
+  rows: WorkRow<Track>[],
   filter: WorkFilter,
   query: string,
   changes?: Map<number, unknown>,
-): EventRow[] {
+): WorkRow<Track>[] {
   const words = plain(query).trim()
   return rows.filter(
     (row) =>
@@ -97,11 +105,21 @@ export function visibleRows(
   )
 }
 
-export type NextAction = { kind: 'failed' | 'get' | 'choose' | 'ready' | 'find'; rows: EventRow[] }
+export interface NextAction<Row = EventRow> {
+  kind: 'failed' | 'get' | 'choose' | 'ready' | 'find'
+  rows: Row[]
+}
+export const NEXT_ICONS: Record<NextAction['kind'], IconName> = {
+  failed: 'refresh',
+  get: 'download',
+  choose: 'versions',
+  ready: 'review',
+  find: 'search',
+}
 
 /** One thing at a time. What runs on its own is started first; writing comes
     once nothing else can be settled in Syncbox. null = nothing to press. */
-export function nextAction(rows: EventRow[]): NextAction | null {
+export function nextAction<Row extends { work: Work }>(rows: Row[]): NextAction<Row> | null {
   const of = (work: Work) => rows.filter((row) => row.work === work)
   const busy = of('busy').length > 0
   for (const kind of ['failed', 'get', 'choose', 'ready', 'find'] as const) {
@@ -111,4 +129,28 @@ export function nextAction(rows: EventRow[]): NextAction | null {
     return { kind, rows: kind === 'choose' || kind === 'find' ? [waiting[0]] : waiting }
   }
   return null
+}
+
+/** What the button of the next thing says. */
+export function nextLabel<Track extends { title: string | null }>(
+  { kind, rows }: NextAction<{ track: Track }>,
+  leadFor: (track: Track) => MissingEntry,
+): string {
+  const { t } = i18n.global
+  const named = { n: rows.length, title: rows[0].track.title || t('track.untitled') }
+  const deezer = kind === 'get' && rows.every(({ track }) => leadFor(track).acquisition?.provider === 'deezer')
+  return t(deezer ? 'next.getDeezer' : `next.${kind}`, named, rows.length)
+}
+
+/** How many rows wait for each thing. */
+export function tallyOf(rows: Array<{ work: Work }>): Partial<Record<Work, number>> {
+  const by: Partial<Record<Work, number>> = {}
+  for (const { work } of rows) by[work] = (by[work] ?? 0) + 1
+  return by
+}
+
+/** Where a key leads in a list, from the row the keyboard is on. */
+export function stepTo(event: KeyboardEvent, at: number, last: number): number | undefined {
+  if (event.metaKey || event.ctrlKey || event.altKey || last < 0) return undefined
+  return { ArrowDown: Math.min(at + 1, last), ArrowUp: Math.max(at - 1, 0), Home: 0, End: last }[event.key]
 }

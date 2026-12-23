@@ -35,13 +35,14 @@ test('3000 tracks, a page of rows; "all" still means all of them', async () => {
   expect(rows.length).toBeGreaterThan(0)
   expect(rows.length).toBeLessThan(100)
 
-  await press(wrapper, 'Select')
-  await press(wrapper, `Select all ${N} tracks`)
-  await press(wrapper, 'Done')
-  await press(wrapper, `Apply ${N} to Rekordbox`)
-  await wrapper.get('.modal .btn-play').trigger('click')
+  await wrapper.get('.table-head input').trigger('change')
+  await press(wrapper, `Review ${N} additions to Big`)
+  await vi.waitFor(() => expect(wrapper.get('.side-panel footer button').attributes('disabled')).toBeUndefined())
+  await wrapper.get('.side-panel footer button').trigger('click')
   await flushPromises()
-  const applied = calls.find((call) => call.path === '/api/library/apply')!.body.track_ids
+  const applied = calls.find((call) => call.path === '/api/library/apply')!.body.review.tracks.map(
+    (track: { id: number }) => track.id,
+  )
   expect(applied).toHaveLength(N)
   expect(applied).toContain(N) // far below the page on screen
 })
@@ -57,8 +58,7 @@ test('leaving and coming back: same place, same ticks, not one change on screen'
   const wrapper = mount(Host, { global: { plugins: [pinia, i18n, router] } })
   await flushPromises()
 
-  await press(wrapper as never, 'Select')
-  await wrapper.get('.v-rows input').setValue(true)
+  await wrapper.get('.v-rows .tick').trigger('click')
   const body = wrapper.get('.table-body')
   body.element.scrollTop = 500
   const before = body.html()
@@ -71,7 +71,7 @@ test('leaving and coming back: same place, same ticks, not one change on screen'
   await flushPromises()
   expect(wrapper.get('.table-body').html()).toBe(before)
   expect(wrapper.get('.table-body').element.scrollTop).toBe(500)
-  expect(wrapper.text()).toContain('Set 1 aside')
+  expect(wrapper.text()).toContain('1 track selected')
 })
 
 test('a fast tab switch captures the position before the scroll event fires', async () => {

@@ -95,7 +95,7 @@ const setup = computed(() => {
         <p class="dim">{{ row.track.artist }}</p>
       </div>
     </div>
-    <dl>
+    <dl class="facts">
       <template v-if="row.n">
         <dt>{{ t('trackPanel.place') }}</dt>
         <dd>{{ row.n }}</dd>
@@ -184,37 +184,6 @@ const setup = computed(() => {
 </template>
 
 <style scoped>
-.identity {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.identity .sleeve {
-  width: 40px;
-  height: 40px;
-}
-.identity h2 {
-  font-size: 18px;
-}
-dl {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  margin: 0;
-  border-top: 1px solid var(--line);
-}
-dt,
-dd {
-  margin: 0;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--line);
-}
-dt {
-  color: var(--text-dim);
-}
-dd {
-  padding-left: 14px;
-  text-align: right;
-}
 .note {
   white-space: pre-line;
 }

@@ -591,6 +591,39 @@ input[type='radio'] {
   white-space: nowrap;
 }
 
+/* one track in the panel beside its list */
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.identity .sleeve {
+  width: 40px;
+  height: 40px;
+}
+.identity h2 {
+  font-size: 18px;
+}
+.facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.facts dt,
+.facts dd {
+  margin: 0;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.facts dt {
+  color: var(--text-dim);
+}
+.facts dd {
+  padding-left: 14px;
+  text-align: right;
+}
+
 /* a cue button blinks while the player gets ready */
 @keyframes cue {
   50% {
