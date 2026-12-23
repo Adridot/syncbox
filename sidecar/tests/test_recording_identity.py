@@ -19,6 +19,7 @@ from syncbox import (
     repos,
     sync,
 )
+from syncbox.safety.mutate import StaleSnapshotError
 
 ISRC = "FRABC2600001"
 RADIO = {"title": "Atmosphere (Radio Edit)", "artist": "Act", "duration_ms": 130_000}
@@ -215,14 +216,13 @@ def test_apply_validates_audio_before_any_write(env, monkeypatch, scope, case):
     monkeypatch.setattr(rb_write, "find_active_content_by_path", lambda *args: None)
     add = Mock(return_value=SimpleNamespace(ID="mine"))
     monkeypatch.setattr(rb_write, "add_content", add)
-    result = apply(
-        conn,
-        env.storage / "master.db",
-        env.storage / "backups",
-        env.cache,
-        env.storage,
-        owner,
-    )
+    args = conn, env.storage / "master.db", env.storage / "backups", env.cache, env.storage, owner
+    if scope == "event" and case != "selected":
+        # an event is sent whole or not at all; the library reports what it left
+        with pytest.raises(StaleSnapshotError):
+            apply(*args)
+    else:
+        result = apply(*args)
     row = (
         repos.get_track(conn, 1)
         if scope == "library"
@@ -233,7 +233,8 @@ def test_apply_validates_audio_before_any_write(env, monkeypatch, scope, case):
         assert add.call_args.args[1] == str(chosen)
     else:
         assert row["status"] == "missing" and row["content_id"] is None
-        assert result["reclassified_missing"] == [1]
+        if scope == "library":
+            assert result["reclassified_missing"] == [1]
         write.assert_not_called()
 
 
@@ -275,7 +276,6 @@ def test_staged_file_reuse_applies_the_same_recording_rules(env, change):
 def test_volume_disappearing_during_backup_aborts_the_whole_write(env, monkeypatch):
     from contextlib import contextmanager
 
-    from syncbox.safety.mutate import StaleSnapshotError
 
     audio = env.storage / "music.mp3"
     audio.write_bytes(b"fixture")

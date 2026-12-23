@@ -9,14 +9,16 @@ import { groupOf } from './groups'
 import { isDownloading } from './tracks'
 
 /** In the order the filters show them. */
-export const WORKS = ['failed', 'busy', 'get', 'choose', 'find', 'ready', 'left', 'ignored'] as const
-/** get = Syncbox can download it, find = only the user can */
+export const WORKS = ['unknown', 'failed', 'busy', 'get', 'choose', 'find', 'ready', 'left', 'ignored'] as const
+/** get = Syncbox can download it, find = only the user can, unknown = its write
+    to Rekordbox was cut short and is not checked yet */
 export type Work = (typeof WORKS)[number] | 'applied'
 export type WorkFilter = Work | 'all'
 
 /** The same icon and colour for the same work, on a row and in the figures. */
 export const LOOKS: Record<Work, [icon: IconName, tone: string]> = {
   applied: ['check', 'dim'],
+  unknown: ['alert', 'cue'],
   choose: ['versions', 'cue'],
   failed: ['alert', 'stop'],
   busy: ['waiting', 'fetch'],

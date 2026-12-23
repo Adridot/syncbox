@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
 import BackendDownOverlay from './components/BackendDownOverlay.vue'
 import ConsentHost from './components/ConsentHost.vue'
+import NoticeBar from './components/NoticeBar.vue'
+import RecoveryModal from './components/RecoveryModal.vue'
 import SetupOverlay from './components/SetupOverlay.vue'
 import TitleBar from './components/TitleBar.vue'
 import { useDownloadsStore } from './stores/downloads'
@@ -27,6 +29,15 @@ watch(
   },
   { immediate: true },
 )
+
+/** How an interrupted write ended, until the user has read it. Never worded as
+    a success: nothing was done just now. */
+const outcome = computed(() => {
+  const { recovery, recoveryPending, read } = status
+  if (!recovery || recoveryPending || recovery.at === read) return null
+  const what = t(`recovery.kind.${recovery.kind}`, { name: recovery.name, n: recovery.tracks }, recovery.tracks)
+  return { tone: 'info' as const, text: `${what} · ${t(`recovery.${recovery.state}`, { kept: recovery.kept, left: recovery.left })}` }
+})
 
 // Mac conventions: ⌘1 to ⌘4 for the places, ⌘, for the settings
 const SHORTCUTS: Record<string, string> = {
@@ -52,9 +63,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     <TitleBar :inert="settings.setupOpen" />
     <main class="main" :inert="settings.setupOpen">
       <p v-if="status.recoveryPending" class="no-folders" role="alert">
-        {{ t('errors.link_recovery_required') }}
-        <router-link class="link" to="/settings/general">{{ t('status.diagnostics') }}</router-link>
+        <template v-if="status.recovery?.kind">
+          {{ t(`recovery.kind.${status.recovery.kind}`, { name: status.recovery.name, n: status.recovery.tracks }, status.recovery.tracks) }} ·
+        </template>
+        {{ t('recovery.paused') }}
+        <button class="link" @click="status.diagnosing = true">{{ t('recovery.open') }}</button>
       </p>
+      <NoticeBar class="outcome" :notice="outcome" @close="status.acknowledge()" />
       <p v-if="settings.loaded && !settings.configured" class="no-folders" role="status">
         {{ t('status.notConfigured') }}
         <router-link class="link" to="/settings/folders">{{ t('status.chooseFolders') }}</router-link>
@@ -74,6 +89,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       <!-- the engine takes a few seconds to start: no screen asks it before -->
       <p v-else-if="!status.loaded" class="empty" role="status">{{ t('status.starting') }}</p>
     </main>
+    <RecoveryModal v-if="status.diagnosing" />
     <ConsentHost />
     <SetupOverlay v-if="settings.setupOpen" />
   </div>
@@ -95,6 +111,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .screen {
   flex: 1;
   min-height: 0;
+}
+.outcome {
+  margin-top: 10px;
 }
 .no-folders {
   padding: 8px 20px;

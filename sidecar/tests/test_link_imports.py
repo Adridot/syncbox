@@ -7,6 +7,7 @@ import pytest
 
 from syncbox import appdb, event_delete, events_service, link_imports, source_identity, staging
 from syncbox.music_links import LinkError, parse_link
+from syncbox.safety.mutate import StaleSnapshotError
 
 
 @pytest.fixture
@@ -273,8 +274,10 @@ def test_apply_refuses_a_matched_content_id_that_now_points_to_another_file(conn
     conn.execute("UPDATE event_tracks SET status = 'matched', content_id = '99', staging_file_path = ?, selected_local_path = ?, selected_local_sha256 = ? WHERE id = ?", (str(selected), str(selected), hashlib.sha256(selected.read_bytes()).hexdigest(), track['id']))
     cache = SimpleNamespace(get=lambda _: [{'content_id': '99', 'file_path': str(unrelated)}])
     monkeypatch.setattr(events_service, 'mutate', lambda *a, **kw: pytest.fail('no Rekordbox mutation for an invalid association'))
-    result = events_service.apply_event(conn, tmp_path / 'master.db', tmp_path, cache, tmp_path, event, only_delta=True)
-    assert result['noop'] and result['reclassified_missing'] == [track['id']]
+    with pytest.raises(StaleSnapshotError):
+        events_service.apply_event(conn, tmp_path / 'master.db', tmp_path, cache, tmp_path, event, only_delta=True)
+    (row,) = events_service.list_event_tracks(conn, event['id'])
+    assert (row['id'], row['status'], row['content_id']) == (track['id'], 'missing', None)
 
 
 def test_metadata_cannot_replace_requested_source_or_single_item(conn):

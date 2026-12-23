@@ -11,6 +11,7 @@ Write paths do NOT live here: every mutation goes through pyrekordbox
 inside the safety.mutate unit-of-work.
 """
 
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -134,25 +135,37 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
         conn.close()
 
 
+def _places(storage_root):
+    """What file_missing depends on besides master.db: a drive that comes or
+    goes makes the rows old, and does not touch the collection."""
+    try:
+        mounted = sorted(os.listdir("/Volumes"))
+    except OSError:
+        mounted = []
+    return str(storage_root), os.path.isdir(storage_root), mounted
+
+
 class SnapshotCache:
     """Read-once cache keyed on the (mtime,size) fingerprint of
     master.db(+wal) - the same normalized fingerprint the mutate freshness
     guard uses, so 'what the dry-run saw' and 'what mutate re-asserts' can
-    never diverge. Plug .invalidate into mutate(invalidate_cache=...)."""
+    never diverge - and on the drives present, as the rows say which files are
+    missing. Plug .invalidate into mutate(invalidate_cache=...)."""
 
     def __init__(self, db_path, loader=load_snapshot):
         self._db_path = Path(db_path)
         self._loader = loader
         self._fingerprint = None
-        self._storage_root = None
+        self._places = None
         self._rows = None
 
     def get(self, storage_root) -> list[dict]:
         current = fingerprint(self._db_path)
+        places = _places(storage_root)
         if (
             self._rows is None
             or current != self._fingerprint
-            or str(storage_root) != self._storage_root
+            or places != self._places
         ):
             for _ in range(3):
                 rows = self._loader(self._db_path, storage_root)
@@ -160,7 +173,7 @@ class SnapshotCache:
                 if current == after:
                     self._rows = rows
                     self._fingerprint = after
-                    self._storage_root = str(storage_root)
+                    self._places = places
                     break
                 current = after
             else:

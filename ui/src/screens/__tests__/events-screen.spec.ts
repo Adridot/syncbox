@@ -105,9 +105,16 @@ test('an event is applied with its exact figures, and only with Rekordbox closed
     eventTrack({ id: 1, status: 'ready' }),
     eventTrack({ id: 2, status: 'matched' }),
     eventTrack({ id: 3, status: 'missing' }),
-  ], {}, () => ({ 'POST /api/events/1/apply': { applied: 2, reclassified_missing: [] } }))
+  ], {}, (state) => ({
+    'POST /api/events/1/apply': () => {
+      setStatus(state, 1, 'applied')
+      setStatus(state, 2, 'applied')
+      return { applied: 2 }
+    },
+  }))
   await press(wrapper, 'Review 2 tracks to send')
   const status = useStatusStore()
+  status.recovery = { state: 'uncommitted', at: '2026-12-22 20:00:00' } as never
   status.rbOpen = true
   await flushPromises()
   // it can be read, not confirmed
@@ -115,7 +122,7 @@ test('an event is applied with its exact figures, and only with Rekordbox closed
   status.rbOpen = false
   await flushPromises()
   expect(wrapper.get('.modal').text()).toContain('2 tracks get the tag of the event.')
-  expect(wrapper.get('.modal').text()).toContain('1 track is not ready and stays out.')
+  expect(wrapper.get('.modal').text()).toMatch(/Not sent this time:\s*1 to find · Title/)
   await wrapper.get('.modal .btn-play').trigger('click')
   await flushPromises()
   expect(calls.find((call) => call.path === '/api/events/1/apply')?.body.review).toEqual({
@@ -128,18 +135,20 @@ test('an event is applied with its exact figures, and only with Rekordbox closed
     ],
   })
   expect(notice(wrapper)).toBe('2 tracks are in Rekordbox, in the playlist “Summer Set”.')
+  // “Rekordbox received nothing” was about the send before
+  expect(status.read).toBe('2026-12-22 20:00:00')
 })
 
 test('an event already applied is applied again, not from scratch', async () => {
   const { wrapper, calls } = await open([eventTrack()], { status: 'partially_applied' }, () => ({
-    'POST /api/events/1/reapply': { applied: 0, reclassified_missing: [1] },
+    'POST /api/events/1/reapply': { applied: 0 },
   }))
   await press(wrapper, 'Review 1 track to send')
   await wrapper.get('.modal .btn-play').trigger('click')
   await flushPromises()
   expect(calls.some((call) => call.path === '/api/events/1/reapply')).toBe(true)
   expect(notice(wrapper)).toContain('No tracks were applied.')
-  expect(notice(wrapper)).toContain('Check the file')
+  expect(notice(wrapper)).toContain('Not applied: Title.')
 })
 
 test('the collection is searched by itself: on opening, then when Rekordbox quits', async () => {
@@ -586,23 +595,239 @@ test('a different recording arriving during review blocks confirmation even at t
   await flushPromises()
   expect(wrapper.find('.modal .btn-play').exists()).toBe(false)
   expect(wrapper.get('.modal [role="alert"]').text()).toContain('Nothing was written')
-  await press(wrapper, 'Refresh tracks')
-  expect(wrapper.find('.modal').exists()).toBe(false)
+  expect(wrapper.get('.modal li').text()).toContain('Another version or file')
+  await press(wrapper, 'Review the new plan')
+  expect(wrapper.get('.modal .btn-play').attributes('disabled')).toBeUndefined()
   expect(calls.some((call) => call.path.endsWith('/apply'))).toBe(false)
   wrapper.unmount()
 })
 
-test('the engine can refuse a stale review without a retry writing the new set', async () => {
-  const { wrapper, calls } = await open([eventTrack()], {}, () => ({
-    'POST /api/events/1/apply': () => refuse(409, 'stale_snapshot'),
+test('the reference case: a filter hides two of three, then Ondes is lost between review and confirmation', async () => {
+  let refused = false
+  const { wrapper, calls } = await open([
+    ...Array.from({ length: 40 }, (_, i) => eventTrack({ id: i + 1, title: `Song ${i + 1}`, status: 'applied' })),
+    eventTrack({ id: 41, title: 'Mirage', status: 'matched' }),
+    eventTrack({ id: 42, title: 'Riviera', status: 'ready' }),
+    eventTrack({ id: 43, title: 'Ondes', status: 'ready' }),
+  ], { name: 'Maud & Léo', default_tag: 'Maud & Léo', status: 'partially_applied' }, (state) => ({
+    'POST /api/events/1/reapply': () => {
+      if (refused) {
+        setStatus(state, 41, 'applied')
+        setStatus(state, 42, 'applied')
+        return { applied: 2 }
+      }
+      refused = true
+      setStatus(state, 43, 'missing') // its file is gone
+      return refuse(409, 'stale_snapshot')
+    },
+  }))
+  await wrapper.get('input[type="search"]').setValue('Mirage')
+  await press(wrapper, 'Review 3 tracks to send')
+  const modal = () => wrapper.get('.modal')
+  expect(modal().text()).toContain('Situation / Maud & Léo')
+  expect(modal().text()).toContain('2 out of view')
+  expect(modal().text()).toContain('40 → 43 of 43')
+  const confirm = modal().get('.btn-play')
+  void confirm.trigger('click') // twice in a row: one request
+  await confirm.trigger('click')
+  await flushPromises()
+  const sent = () => calls.filter((call) => call.path.endsWith('/reapply'))
+  expect(sent()).toHaveLength(1)
+  expect(modal().find('.btn-play').exists()).toBe(false)
+  expect(modal().findAll('li').map((li) => li.text())).toEqual([expect.stringMatching(/Ondes.*To find/)])
+  await press(wrapper, 'Review the new plan')
+  expect(modal().text()).toContain('40 → 42 of 43')
+  expect(modal().text()).toContain('1 to find · Ondes')
+  expect(sent()).toHaveLength(1) // a new plan needs a new agreement
+  await modal().get('.btn-play').trigger('click')
+  await flushPromises()
+  expect(sent()[1].body.review.tracks.map((track: { id: number }) => track.id)).toEqual([41, 42])
+  expect(notice(wrapper)).toContain('2 tracks are in Rekordbox')
+  wrapper.unmount()
+})
+
+test('the engine stops while sending: nothing is claimed, and nothing leaves twice', async () => {
+  let down = false
+  const { wrapper, calls } = await open([eventTrack({ title: 'Ondes' })], {}, (state) => {
+    const alive = (answer: () => unknown) => () => {
+      if (down) throw new TypeError('connection refused')
+      return answer()
+    }
+    return {
+      'GET /api/events': alive(() => ({ events: [state.event] })),
+      'GET /api/events/1': alive(() => ({ ...state.event, tracks: state.tracks })),
+      'POST /api/events/1/apply': () => {
+        setStatus(state, 1, 'applied') // written, then settled when the engine came back
+        down = true
+        throw new TypeError('connection reset')
+      },
+    }
+  })
+  await press(wrapper, 'Review 1 track to send')
+  await wrapper.get('.modal .btn-play').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.modal [role="alert"]').text()).toContain('The outcome is unknown')
+  expect(wrapper.get('.modal').text()).not.toContain('Nothing was written')
+  // still down: the event stays on screen, the old rows make no new plan, and it says so
+  await press(wrapper, 'Check now')
+  expect(wrapper.get('.modal [role="alert"]').text()).toContain('The outcome is unknown')
+  expect(wrapper.get('.modal .field-error').text()).toContain('could not be read again')
+  expect(wrapper.find('.modal .btn-play').exists()).toBe(false)
+  down = false
+  await press(wrapper, 'Check now')
+  expect(wrapper.find('.modal').exists()).toBe(false)
+  expect(notice(wrapper)).toContain('1 track is in Rekordbox')
+  expect(calls.filter((call) => call.path.endsWith('/apply'))).toHaveLength(1)
+  wrapper.unmount()
+})
+
+test('once the engine is back, the send says by itself how it ended', async () => {
+  for (const ended of ['unsent', 'repaired', 'pending'] as const) {
+    let down = false
+    const { wrapper } = await open([eventTrack({ title: 'Ondes' })], {}, () => ({
+      'GET /api/status': () => {
+        if (down) throw new TypeError('connection refused')
+        return ended === 'unsent' ? {} : {
+          link_recovery_pending: ended === 'pending',
+          link_recovery: interrupted({ state: ended === 'pending' ? 'blocked' : ended }),
+        }
+      },
+      'POST /api/events/1/apply': () => {
+        down = true
+        throw new TypeError('connection reset')
+      },
+    }))
+    await press(wrapper, 'Review 1 track to send')
+    await wrapper.get('.modal .btn-play').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.modal [role="alert"]').text(), ended).toContain('The outcome is unknown')
+    down = false
+    await useStatusStore().refresh() // the poll
+    await flushPromises()
+    if (ended === 'unsent') {
+      expect(wrapper.get('.modal [role="alert"]').text()).toContain('Nothing was written')
+      await press(wrapper, 'Review the new plan')
+      expect(wrapper.find('.modal .btn-play').exists()).toBe(true)
+    } else {
+      expect(wrapper.find('.modal').exists(), ended).toBe(false)
+      expect(useStatusStore().diagnosing, ended).toBe(true)
+    }
+    wrapper.unmount()
+  }
+})
+
+test('a new plan that cannot be read says so', async () => {
+  let refused = false
+  const { wrapper } = await open([eventTrack()], {}, (state) => ({
+    'GET /api/events/1': () => (refused ? refuse(500, 'internal_error') : { ...state.event, tracks: state.tracks }),
+    'POST /api/events/1/apply': () => {
+      refused = true
+      return refuse(409, 'stale_snapshot')
+    },
   }))
   await press(wrapper, 'Review 1 track to send')
   await wrapper.get('.modal .btn-play').trigger('click')
   await flushPromises()
+  await press(wrapper, 'Review the new plan')
+  expect(wrapper.get('.modal .field-error').text()).toContain('could not be read again')
   expect(wrapper.find('.modal .btn-play').exists()).toBe(false)
-  await press(wrapper, 'Refresh tracks')
-  expect(calls.filter((call) => call.path.endsWith('/apply'))).toHaveLength(1)
   wrapper.unmount()
+})
+
+test('without its drive an event is not sent, and one track left out is named', async () => {
+  let answer: () => object = () => refuse(409, 'conflict', { message: 'storage_unavailable' })
+  const { wrapper } = await open(
+    [eventTrack({ id: 1, title: 'Mirage' }), eventTrack({ id: 2, title: 'Ondes' })], {},
+    (state) => ({
+      'POST /api/events/1/apply': () => {
+        const now = answer()
+        if (!(now instanceof Response)) setStatus(state, 1, 'applied')
+        return now
+      },
+    }))
+  await press(wrapper, 'Review 2 tracks to send')
+  await wrapper.get('.modal .btn-play').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.modal .field-error').text()).toContain('Nothing was written. The music folder')
+  answer = () => ({ applied: 1 })
+  await wrapper.get('.modal .btn-play').trigger('click')
+  await flushPromises()
+  expect(notice(wrapper)).toContain('1 track is in Rekordbox')
+  expect(notice(wrapper)).toContain('Not applied: Ondes.')
+  wrapper.unmount()
+})
+
+const interrupted = (over: object = {}) => ({
+  state: 'blocked', reason: 'audio_unavailable', kind: 'event', at: '2026-12-22 20:00:00',
+  event_id: 1, name: 'Summer Set', tracks: 1, track_ids: [1], titles: ['Ondes'], ...over,
+})
+
+test('a write cut short is checked at once, and its tracks are told apart until it is proven', async () => {
+  let pending = false
+  const { wrapper, calls } = await open(
+    [eventTrack({ id: 1, title: 'Ondes' }), eventTrack({ id: 2, title: 'Riviera' })], {}, () => ({
+      'POST /api/events/1/apply': () => {
+        pending = true
+        return refuse(409, 'link_recovery_required')
+      },
+      'POST /api/doctor/links/recover': { status: 'blocked' },
+      'GET /api/status': () => (pending
+        ? { rb_open: false, link_recovery_pending: true, link_recovery: interrupted() }
+        : { rb_open: false }),
+    }))
+  await press(wrapper, 'Review 2 tracks to send')
+  await wrapper.get('.modal .btn-play').trigger('click')
+  await flushPromises()
+  expect(calls.some((call) => call.path === '/api/doctor/links/recover')).toBe(true)
+  expect(wrapper.find('.modal').exists()).toBe(false)
+  expect(useStatusStore().diagnosing).toBe(true)
+  const states = wrapper.findAll('.v-rows .row .status').map((one) => one.text())
+  expect(states).toEqual(['To check', 'Ready to apply'])
+  expect(wrapper.find('footer.next').exists()).toBe(false)
+
+  // proven later: the list is read again by itself
+  pending = false
+  const before = calls.filter((call) => call.path === '/api/events/1').length
+  await useStatusStore().refresh()
+  await flushPromises()
+  expect(calls.filter((call) => call.path === '/api/events/1').length).toBeGreaterThan(before)
+  wrapper.unmount()
+})
+
+test('the other events are searched once, after the one on screen, as soon as it is possible', async () => {
+  const obstacles = [{}, { unavailablePaths: ['storage_root'] }, { rbOpen: true }]
+  for (const obstacle of obstacles) {
+    const others = [
+      event({ id: 1, name: 'Open', pinned: 1 }),
+      event({ id: 2, name: 'Waiting', counts: { missing: 2 } }),
+      event({ id: 3, name: 'Done', counts: { applied: 2 } }),
+    ]
+    const calls = stubEngine({
+      'GET /api/events': { events: others },
+      'GET /api/events/1': { tracks: [eventTrack({ status: 'missing' })] },
+      'POST /api/events/1/match': { tracks: [eventTrack({ status: 'missing' })] },
+      'POST /api/events/1/claim': { claimed: [] },
+      'GET /api/events/1/link-imports': { imports: [] },
+      'GET /api/missing/event': { entries: [] },
+    })
+    const wrapper = await show(EventsScreen, {}, () => {
+      useStatusStore().$patch(obstacle as object)
+    })
+    const matched = () => calls.filter((call) => call.path.endsWith('/match')).map((call) => call.path)
+    const all = ['/api/events/1/match', '/api/events/2/match']
+    expect(matched()).toEqual('rbOpen' in obstacle || 'unavailablePaths' in obstacle ? [] : all)
+    // the drive is back, Rekordbox quits
+    useStatusStore().$patch((state) => Object.assign(state, { rbOpen: false, unavailablePaths: [] }))
+    await flushPromises()
+    expect(matched()).toEqual(all)
+    // the others once only, the one on screen each time
+    useStatusStore().rbOpen = true
+    await flushPromises()
+    useStatusStore().rbOpen = false
+    await flushPromises()
+    expect(matched()).toEqual([...all, '/api/events/1/match'])
+    wrapper.unmount()
+  }
 })
 
 test('a version comparison preserves source and removal actions even without candidates', async () => {

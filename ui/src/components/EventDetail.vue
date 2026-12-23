@@ -56,7 +56,7 @@ import TrackStatus from './TrackStatus.vue'
 import VersionPanel from './VersionPanel.vue'
 
 const props = defineProps<{ event: EventSummary; events: EventSummary[] }>()
-const emit = defineEmits<{ changed: []; delete: []; edit: []; select: [id: number] }>()
+const emit = defineEmits<{ changed: []; checked: []; delete: []; edit: []; select: [id: number] }>()
 const { t } = useI18n()
 const status = useStatusStore()
 const downloads = useDownloadsStore()
@@ -126,6 +126,8 @@ async function act(request: () => Promise<unknown>) {
     it runs when the event opens and again when Rekordbox quits. */
 async function rematch() {
   if (status.rbOpen || status.recoveryPending || !(counts.value.find || counts.value.choose)) return
+  // without its drive, every track would be taken for missing
+  if (status.unavailablePaths.length) return
   try {
     const before = JSON.stringify(counts.value)
     tracks.value = (await api.post<{ tracks: EventTrack[] }>(`${root}/match`)).tracks
@@ -139,10 +141,12 @@ useRefreshOnReturn(async () => {
   await load()
   await pickUpFiles()
   await rematch()
+  emit('checked')
 })
+// Rekordbox quits, or the drive is back: this event, then the others
 watch(
-  () => status.rbOpen,
-  (open) => open || void rematch(),
+  () => status.rbOpen || status.unavailablePaths.length > 0,
+  (blocked) => blocked || void rematch().then(() => emit('checked')),
 )
 // each finished download shows at once, here and in the list
 watch(
@@ -153,11 +157,16 @@ watch(
 // --- the rows, and what each of them waits for ------------------------------
 const counts = computed(() => countStatuses((tracks.value ?? []).map((track) => track.status)))
 const stateOf = (track: EventTrack) => downloads.states[downloadKey('event', track.id)]
+/** sent when the engine stopped: neither ready nor applied until it is checked */
+const uncertain = computed(() => {
+  const { recovery, recoveryPending } = status
+  return new Set(recoveryPending && recovery?.event_id === id ? recovery.track_ids : [])
+})
 const rows = computed<EventRow[]>(() => {
   let n = 0
   return eventTracks(tracks.value ?? []).map((track) => {
     const lead = groupOf(track.status) === 'find' ? leadFor(track) : undefined
-    const work = workOf(track, lead, lead && stateOf(track))
+    const work = uncertain.value.has(track.id) ? 'unknown' : workOf(track, lead, lead && stateOf(track))
     const row: EventRow = { id: track.id, track, work, n: null }
     if (inSet(row)) row.n = ++n
     return row
@@ -392,9 +401,8 @@ const NEXT_ICONS: Record<string, IconName> = {
 const seen = computed(() => new Set(visible.value))
 const hiddenOf = (batch: EventRow[]) => batch.filter((row) => !seen.value.has(row)).length
 const hiddenNext = computed(() => hiddenOf(next.value?.rows ?? []))
-const ready = computed(() => rows.value.filter((row) => row.work === 'ready'))
 const left = computed(() => rows.value.filter((row) => row.work === 'left'))
-const hiddenReady = computed(() => hiddenOf(ready.value))
+const hiddenReady = computed(() => hiddenOf(rows.value.filter((row) => row.work === 'ready')))
 /** The panel already offers it: one button for one thing. */
 const inPanel = computed(() => {
   const action = next.value
@@ -421,12 +429,18 @@ async function download(batch: EventRow[]) {
 }
 
 // --- what else can be done --------------------------------------------------
-function onApplied(n: number, skipped: number) {
+async function onApplied(n: number, ids: number[]) {
   applying.value = false
   const text = n ? t('events.applied', { n, name: props.event.name }, n) : t('apply.noChanges')
-  if (skipped) notice.value = { tone: 'info', text: `${text} ${t('apply.skipped', skipped)}` }
-  else say(text)
-  void refresh().then(lookUnlisted)
+  if (n === ids.length) say(text)
+  await refresh()
+  // the engine writes all or nothing: were it otherwise, each title is named
+  if (n !== ids.length) {
+    const out = rows.value.filter((row) => ids.includes(row.id) && row.work !== 'applied')
+    const titles = out.map((row) => row.track.title || t('track.untitled')).join(', ')
+    notice.value = { tone: 'info', text: `${text} ${t('apply.notApplied', { titles })}` }
+  }
+  await lookUnlisted()
 }
 /** Links were pasted: the first of them is what one wants to see now. It came
     in as the last of the list: those after it, or a playlist that asks which
@@ -830,11 +844,10 @@ onBeforeUnmount(unlisten)
     <ApplyEventModal
       v-if="applying"
       :event="event"
-      :counts="counts"
-      :ready="ready"
+      :rows="rows"
       :hidden="hiddenReady"
+      :reload="() => refresh().then(() => !loadError)"
       @close="applying = false"
-      @stale="((applying = false), refresh())"
       @applied="onApplied"
     />
     <RemoveTracksModal

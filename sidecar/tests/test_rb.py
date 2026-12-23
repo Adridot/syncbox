@@ -61,6 +61,18 @@ def test_cache_reloads_on_storage_root_change(tmp_path):
     assert calls == ["/root-a", "/root-b"]
 
 
+def test_cache_reloads_when_the_drive_comes_back(tmp_path):
+    """The rows say which files are missing: true only while it is unplugged."""
+    db = make_db(tmp_path)
+    music, seen = tmp_path / "music", []
+    cache = SnapshotCache(db, loader=lambda p, r: seen.append(r.is_dir()) or [])
+    cache.get(music)
+    music.mkdir()
+    cache.get(music)
+    cache.get(music)
+    assert seen == [False, True]
+
+
 def test_invalidate_forces_reload(tmp_path):
     db = make_db(tmp_path)
     calls = []

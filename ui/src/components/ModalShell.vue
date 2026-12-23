@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The one dialog frame: title, a body that scrolls, buttons that stay in view.
 // Focus moves in on opening, Tab cycles inside, and goes back to the opener.
-import { onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import { onBeforeUnmount, onMounted, onUpdated, ref, useId } from 'vue'
 
 /** busy: the request is on its way, the dialog stays to tell how it ended */
 const props = defineProps<{ title: string; width?: string; busy?: boolean }>()
@@ -33,10 +33,12 @@ function onKeydown(event: KeyboardEvent) {
   if (!items.length) return
   const first = items[0]
   const last = items[items.length - 1]
-  if (event.shiftKey && (active === first || active === modal.value)) {
+  // nowhere: the button that had the keyboard was disabled
+  const lost = !modal.value?.contains(active)
+  if (event.shiftKey && (lost || active === first || active === modal.value)) {
     event.preventDefault()
     last.focus()
-  } else if (!event.shiftKey && active === last) {
+  } else if (!event.shiftKey && (lost || active === last)) {
     event.preventDefault()
     first.focus()
   }
@@ -48,6 +50,11 @@ onMounted(() => {
   // the first field if there is one; never a button that would act on Enter
   const field = modal.value?.querySelector<HTMLElement>('[autofocus], input:not([type="checkbox"])')
   ;(field ?? modal.value)?.focus()
+})
+// what had the keyboard was replaced: it stays in the dialog, and never goes on
+// to the page behind
+onUpdated(() => {
+  if (document.activeElement === document.body) modal.value?.focus({ preventScroll: true })
 })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown)

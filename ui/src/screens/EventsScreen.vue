@@ -15,6 +15,7 @@ import NewEventModal from '../components/NewEventModal.vue'
 import NoticeBar, { type Notice } from '../components/NoticeBar.vue'
 import { describeError } from '../lib/errors'
 import { orderEvents } from '../lib/eventList'
+import { countGroups } from '../lib/groups'
 import { useRefreshOnReturn } from '../lib/refresh'
 import { useDownloadsStore } from '../stores/downloads'
 import { usePlaceStore } from '../stores/place'
@@ -90,6 +91,25 @@ function onDeleted(n: number) {
   notice.value = { tone: 'success', text: t('deleteEvents.done', n) }
   void load()
 }
+/** Once, after the event on screen: the others are searched in the collection
+    too, one by one, so that the list tells what is really left. Whatever
+    prevents it only puts it off. */
+let othersChecked = false
+async function checkOthers() {
+  if (othersChecked) return
+  othersChecked = true
+  let found = false
+  for (const { id, counts: by } of events.value ?? []) {
+    if (status.rbOpen || status.recoveryPending || status.unavailablePaths.length) {
+      othersChecked = false
+      break
+    }
+    const counts = countGroups(by)
+    if (id === selectedId.value || !(counts.find || counts.choose)) continue
+    await api.post(`/api/events/${id}/match`).then(() => (found = true), () => {})
+  }
+  if (found) await load()
+}
 const pickedEvents = computed(
   () => events.value?.filter((event) => picked.value?.includes(event.id)) ?? [],
 )
@@ -137,8 +157,16 @@ const pickedEvents = computed(
     </aside>
 
     <div class="split-detail">
-      <NoticeBar class="top" :notice="notice" @close="notice = null" />
-      <div v-if="loadError" class="empty">
+      <!-- an event on screen stays there, with the dialog open over it: the
+           engine can stop answering while a send is being confirmed -->
+      <NoticeBar
+        class="top"
+        :notice="events && loadError ? { tone: 'error', text: loadError } : notice"
+        @close="loadError ? (loadError = '') : (notice = null)"
+      >
+        <button v-if="loadError" class="btn-quiet" @click="load">{{ t('common.retry') }}</button>
+      </NoticeBar>
+      <div v-if="loadError && !events" class="empty">
         <p role="alert">{{ loadError }}</p>
         <button class="btn-secondary" @click="load">{{ t('common.retry') }}</button>
       </div>
@@ -150,6 +178,7 @@ const pickedEvents = computed(
         :event="selected"
         :events="events"
         @changed="load"
+        @checked="checkOthers"
         @edit="editing = selected"
         @delete="deleting = [selected]"
         @select="selectFromPanel"

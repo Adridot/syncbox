@@ -8,8 +8,10 @@ import hashlib
 import json
 import logging
 import sqlite3
+import traceback
 from collections import Counter
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 import sqlcipher3
@@ -17,7 +19,7 @@ from sqlalchemy import event
 
 from syncbox import rb, rb_write, repos, source_identity
 from syncbox.safety import process_guard
-from syncbox.safety.mutate import fingerprint
+from syncbox.safety.mutate import StaleSnapshotError, fingerprint
 from syncbox.safety.paths import resolve_stored_path
 from syncbox.safety.statuses import RB_DATA_STATUS_SOFT_DELETED
 
@@ -28,8 +30,50 @@ class LinkRecoveryRequired(RuntimeError):
     """The collection and application databases require reconciliation."""
 
 
+class Blocked(ValueError):
+    """The outcome cannot be proven. Its text is the reason code for the UI."""
+
+
 def pending(conn):
     return conn.execute("SELECT 1 FROM pending_links LIMIT 1").fetchone() is not None
+
+
+def describe(conn):
+    """What the interrupted write was about, for the user. Never fails: a journal
+    that cannot be read still has to be reported."""
+    known = {"kind": None, "at": None, "event_id": None, "name": None, "tracks": 0,
+             "track_ids": [], "titles": []}
+    try:
+        (payload,) = conn.execute("SELECT payload FROM pending_links WHERE id=1").fetchone()
+        record = json.loads(payload)["record"]
+        plan = record["plan"]
+        known |= {"kind": plan["kind"], "at": record.get("at")}
+        if plan["kind"] == "duplicate":
+            return {**known, "tracks": len(_targets(plan))}
+        ids = [row for row, _ in plan["links"]]
+        table = "event_tracks" if plan["kind"] == "event" else "library_tracks"
+        titles = [title for (title,) in conn.execute(
+            f"SELECT title FROM {table} WHERE id IN ({','.join('?' for _ in ids[:5])}) ORDER BY id",
+            ids[:5],
+        )]
+        known |= {"tracks": len(ids), "track_ids": ids, "titles": titles}
+        if plan["kind"] == "event":
+            (name,) = conn.execute("SELECT name FROM events WHERE id=?", (plan["event"],)).fetchone()
+            known |= {"event_id": plan["event"], "name": name}
+    except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
+        pass  # the status is polled: the check itself logs why, once
+    return known
+
+
+def where(exc):
+    """The cause of a failure for the log. Never its message, which can quote a
+    path or a title."""
+    exc = exc.__cause__ or exc
+    last = "".join(
+        f" {Path(frame.filename).name}:{frame.lineno}"
+        for frame in traceback.extract_tb(exc.__traceback__)[-1:]
+    )
+    return f"{type(exc).__name__}{last}"
 
 
 def _digest(value):
@@ -162,6 +206,15 @@ def _collection(execute, plan):
     return state
 
 
+def _event_playlist(state, plan):
+    """Is the smart playlist of the event there, as it was sent?"""
+    smartlist = rb_write.smartlist_payload(plan["playlist"], plan["tag"])
+    return any(
+        row[0] == plan["playlist"] and row[-2:] == [4, smartlist]
+        for row in _active(state["playlist"])
+    )
+
+
 def _verify_effects(before, after, plan):
     """Reject an incomplete write before recording it as a valid outcome."""
     tags = {(row[-2], row[-1]) for row in _active(after["djmdSongMyTag"])}
@@ -197,11 +250,7 @@ def _verify_effects(before, after, plan):
     expected = plan.get("memberships", [])
     if plan["kind"] == "event":
         expected = [(content, plan["tag"]) for _, content in plan["links"]]
-        smartlist = rb_write.smartlist_payload(plan["playlist"], plan["tag"])
-        if not any(
-            row[0] == plan["playlist"] and row[-2:] == [4, smartlist]
-            for row in _active(after["playlist"])
-        ):
+        if not _event_playlist(after, plan):
             raise ValueError("Incomplete event playlist")
     active_tags = {row[0] for row in _active(after["tags"])}
     if any(
@@ -229,10 +278,10 @@ def _files(state, plan, storage_root):
             continue
         path = resolve_stored_path(raw, storage_root)
         identity = source_identity.file_identity(path)
-        if not identity or (
-            plan["kind"] == "duplicate" and identity != plan["keeper_identity"]
-        ):
-            raise ValueError("recording unavailable")
+        if not identity:
+            raise Blocked("audio_unavailable")
+        if plan["kind"] == "duplicate" and identity[1:] != plan["keeper_identity"][1:]:
+            raise Blocked("audio_changed")
         identities.append([content, str(path), *identity])
     return identities
 
@@ -241,6 +290,17 @@ def _database(path):
     resolved = Path(path).resolve(strict=True)
     info = resolved.stat()
     return [str(resolved), info.st_dev, info.st_ino]
+
+
+# macOS numbers the volumes as they are mounted: the same drive, plugged back in,
+# has another st_dev. Path, inode, size and date still tell a file from its
+# replacement, and the rows of the collection are compared one by one.
+def _same_database(one, other):
+    return [one[0], one[2]] == [other[0], other[2]]
+
+
+def _same_files(ones, others):
+    return [[*one[:2], *one[3:]] for one in ones] == [[*one[:2], *one[3:]] for one in others]
 
 
 def _snapshot(path, plan):
@@ -327,6 +387,7 @@ class LinkWrite:
             _verify_effects(before, after, self.plan)
             record = {
                 "version": 1,
+                "at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
                 "database": _database(db_path),
                 "plan": self.plan,
                 "local": _digest(_local_state(self.conn, self.plan)),
@@ -371,50 +432,75 @@ def _clear(conn):
         raise sqlite3.IntegrityError("Could not clear pending links")
 
 
-def recover(conn, db_path, storage_root):
-    """Return clean, repaired, uncommitted or blocked. Never write to the collection."""
-    if not pending(conn):
-        return "clean"
-    if not db_path or not storage_root or conn.in_transaction:
-        return "blocked"
+def _journal(conn):
+    """The record of the pending operation, exactly as it was written."""
     try:
+        payload = json.loads(
+            conn.execute("SELECT payload FROM pending_links WHERE id=1").fetchone()[0]
+        )
+        record = payload["record"]
+        known = record["version"] == 1 and record["plan"]
+        intact = _digest(record) == payload["checksum"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Blocked("unreadable") from exc
+    if not known:
+        raise Blocked("unreadable")
+    if not intact:
+        raise Blocked("unreadable")
+    return record
+
+
+def _outcome(conn, db_path, storage_root):
+    """Settle the pending operation inside the caller's transaction."""
+    record = _journal(conn)
+    plan = record["plan"]
+    try:
+        found = _database(db_path)
+    except OSError as exc:
+        raise Blocked("database_unavailable") from exc
+    if not _same_database(record["database"], found):
+        raise Blocked("database_replaced")
+    if _digest(_local_state(conn, plan)) != record["local"]:
+        raise Blocked("links_changed")
+    start = fingerprint(db_path)
+    state = _snapshot(db_path, plan)
+    actual = _digest(state)
+    if actual == record["after"]:
+        try:
+            files = _files(state, plan, storage_root)
+        except OSError as exc:
+            raise Blocked("audio_unavailable") from exc
+        if not _same_files(files, record["files"]):
+            raise Blocked("audio_changed")
+        outcome = "repaired"
+    elif actual == record["before"]:
+        outcome = "uncommitted"
+    else:
+        raise Blocked("collection_changed")
+    process_guard.assert_mutation_ready(db_path)
+    if start != fingerprint(db_path) or not _same_database(record["database"], _database(db_path)):
+        raise Blocked("collection_changed")
+    if outcome == "repaired":
+        _publish(conn, plan)
+    _clear(conn)
+    return outcome
+
+
+def recover(conn, db_path, storage_root):
+    """Return the outcome (clean, repaired, uncommitted or blocked) and, when it
+    is blocked, why. Never write to the collection."""
+    if not pending(conn):
+        return "clean", None
+    try:
+        if conn.in_transaction:
+            raise Blocked("unreadable")
+        if not db_path or not storage_root:
+            raise Blocked("database_unavailable")
         process_guard.assert_mutation_ready(db_path)
         with repos.transaction(conn):
-            payload = json.loads(
-                conn.execute("SELECT payload FROM pending_links WHERE id=1").fetchone()[
-                    0
-                ]
-            )
-            record = payload["record"]
-            if (
-                record["version"] != 1
-                or _digest(record) != payload["checksum"]
-                or record["database"] != _database(db_path)
-            ):
-                return "blocked"
-            plan = record["plan"]
-            if _digest(_local_state(conn, plan)) != record["local"]:
-                return "blocked"
-            start = fingerprint(db_path)
-            state = _snapshot(db_path, plan)
-            actual = _digest(state)
-            if actual == record["after"]:
-                if _files(state, plan, storage_root) != record["files"]:
-                    return "blocked"
-                outcome = "repaired"
-            elif actual == record["before"]:
-                outcome = "uncommitted"
-            else:
-                return "blocked"
-            process_guard.assert_mutation_ready(db_path)
-            if start != fingerprint(db_path) or record["database"] != _database(
-                db_path
-            ):
-                return "blocked"
-            if outcome == "repaired":
-                _publish(conn, plan)
-            _clear(conn)
+            outcome = _outcome(conn, db_path, storage_root)
     except (
+        Blocked,
         OSError,
         sqlite3.Error,
         sqlcipher3.Error,
@@ -426,7 +512,145 @@ def recover(conn, db_path, storage_root):
         ValueError,
         process_guard.MutationBlockedError,
     ) as exc:
-        log.warning("Link recovery deferred (%s)", type(exc).__name__)
-        return "blocked"
-    log.info("Link recovery outcome=%s", outcome)
-    return outcome
+        if isinstance(exc, Blocked):
+            reason = str(exc)
+        elif isinstance(exc, process_guard.MutationBlockedError):
+            reason = "rekordbox_open"
+        elif isinstance(exc, FileNotFoundError):
+            reason = "database_unavailable"
+        else:
+            reason = "unreadable"
+        log.warning("Link recovery deferred (%s, %s)", reason, where(exc))
+        return "blocked", reason
+    return outcome, None
+
+
+def review(conn, db_path, storage_root):
+    """What the collection holds now for each track of the pending operation.
+
+    For a user who has to decide because the outcome cannot be proven any more.
+    ``state`` is what can be read, not who did it; only "applied" can be linked.
+    An event without its playlist has none: sent again, they bring it back.
+    ``token`` stands for everything shown: accept() refuses any other state.
+    """
+    record = _journal(conn)
+    plan = record["plan"]
+    with closing(rb.open_readonly(db_path)) as db:
+        db.execute("BEGIN")
+        state = _collection(db.execute, plan)
+        found = {
+            str(row[0]): row
+            for row in _rows(
+                db.execute,
+                "SELECT c.ID, c.Title, a.Name, c.FolderPath, c.Length, c.rb_local_deleted "
+                "FROM djmdContent c LEFT JOIN djmdArtist a ON a.ID = c.ArtistID "
+                "WHERE c.ID IN ({ids}) ORDER BY c.ID",
+                _targets(plan),
+            )
+        }
+
+    def shown(content):
+        if content not in found:
+            return None
+        _, title, artist, raw, seconds, _ = found[content]
+        path = resolve_stored_path(raw, storage_root) if raw else None
+        return {
+            "title": title, "artist": artist, "file": Path(raw).name if raw else None,
+            "duration_ms": seconds * 1000 if seconds else None,
+            "file_missing": source_identity.file_identity(path) is None,
+        }
+
+    def active(content):
+        return content in found and not int(found[content][-1] or 0)
+
+    rows = []
+    if plan["kind"] == "duplicate":
+        kept = active(plan["keeper"])
+        rows = [
+            {
+                "id": loser, "title": None, "artist": None, "duration_ms": None,
+                "state": "present" if active(loser) else "applied" if kept else "absent",
+                "found": shown(loser),
+            }
+            for loser in plan["losers"]
+        ]
+    else:
+        table, done = {
+            "event": ("event_tracks", "applied"), "library": ("library_tracks", "imported"),
+        }[plan["kind"]]
+        local = {
+            row[0]: row
+            for row in _rows(
+                conn.execute,
+                f"SELECT id, title, artist, duration_ms, status, content_id FROM {table} "
+                "WHERE id IN ({ids})",
+                [row for row, _ in plan["links"]],
+            )
+        }
+        live = {row[0] for row in _active(state["tags"])}
+        tags = {(row[-2], row[-1]) for row in _active(state["djmdSongMyTag"]) if row[-1] in live}
+        listed = plan["kind"] != "event" or _event_playlist(state, plan)
+        for row, content in plan["links"]:
+            _, title, artist, duration, status, linked = local.get(row, [None] * 6)
+            expected = (
+                {(content, plan["tag"])} if plan["kind"] == "event"
+                else {tuple(pair) for pair in plan["memberships"] if pair[0] == content}
+            )
+            rows.append({
+                "id": str(row), "title": title, "artist": artist, "duration_ms": duration,
+                "state": (
+                    # matched or sent to something else since: not this link's track any more
+                    "changed" if status not in ("matched", "ready", done) or linked not in (None, "", content)
+                    else "absent" if not active(content)
+                    else "untagged" if not expected <= tags
+                    else "unlisted" if not listed
+                    else "applied"
+                ),
+                "found": shown(content) if active(content) else None,
+            })
+    return {
+        "kind": plan["kind"],
+        "keeper": shown(plan["keeper"]) if plan["kind"] == "duplicate" else None,
+        "rows": rows,
+        "token": _digest([_digest(record), rows, _local_state(conn, plan), state]),
+    }
+
+
+def accept(conn, db_path, storage_root, token, choices):
+    """Close an operation nobody can prove, on the word of the user: link the
+    tracks they recognized, leave the others as they are. Returns how many of
+    each. Only the application database is written."""
+    process_guard.assert_mutation_ready(db_path)
+    start = fingerprint(db_path)
+    with repos.transaction(conn):
+        now = review(conn, db_path, storage_root)
+        if now["token"] != token:
+            raise StaleSnapshotError("The tracks changed since they were reviewed.")
+        if set(choices) != {row["id"] for row in now["rows"]} or any(
+            type(choice) is not bool or (choice and row["state"] != "applied")
+            for row in now["rows"] for choice in [choices[row["id"]]]
+        ):
+            raise ValueError("each track needs one possible answer")
+        plan = dict(_journal(conn)["plan"])
+        kept = {row for row, choice in choices.items() if choice}
+        if plan["kind"] == "duplicate":
+            plan["losers"] = [loser for loser in plan["losers"] if loser in kept]
+        else:
+            plan["links"] = [link for link in plan["links"] if str(link[0]) in kept]
+        if kept and plan["kind"] == "event":
+            from syncbox.events_service import recompute_event_status  # it imports this module
+
+            linked = {row for row, _ in plan["links"]}
+            plan["status"] = recompute_event_status(
+                "applied" if row in linked else status
+                for row, status in conn.execute(
+                    "SELECT id, status FROM event_tracks WHERE event_id=?", (plan["event"],)
+                )
+            )
+        if kept:
+            _publish(conn, plan)
+        _clear(conn)
+        process_guard.assert_mutation_ready(db_path)
+        if start != fingerprint(db_path):
+            raise StaleSnapshotError("The collection changed while it was being accepted.")
+    return len(kept), len(choices) - len(kept)

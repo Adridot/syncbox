@@ -263,6 +263,20 @@ def test_writes_are_logged_with_their_duration_and_no_user_data(tmp_path, caplog
     assert re.fullmatch(r"POST /api/events 201 \d+ ms", lines[0])
 
 
+def test_a_refusal_is_logged_with_its_code_and_never_its_message(tmp_path, caplog):
+    env = make_env(tmp_path)
+    env.client.post("/api/events", json={"name": "Private Wedding", "manual": True})
+    with caplog.at_level("INFO", logger="syncbox.api"):
+        env.client.post("/api/events", json={"name": "Private Wedding", "manual": True})
+        Path(env.deps.db_path).unlink()
+        env.client.get("/api/doctor/links/review")
+    lines = [r.getMessage() for r in caplog.records if r.name == "syncbox.api"]
+    assert re.fullmatch(r"POST /api/events 400 \d+ ms event_name_taken", lines[0])
+    # a code carried by the message says more than the class of the error
+    assert re.fullmatch(r"GET /api/doctor/links/review 409 \d+ ms link_collection_unavailable", lines[1])
+    assert "Private" not in caplog.text
+
+
 def test_collection_summary_counts_work_and_leaves_streaming_references_out(tmp_path):
     same = {"title": "Song", "artist": "A", "isrc": "FRXXX2600001"}
     env = make_env(
@@ -979,10 +993,19 @@ def test_event_apply_and_reapply_wire_only_delta(tmp_path, monkeypatch):
         }
 
     monkeypatch.setattr(api.events_service, "apply_event", fake_apply)
-    assert env.client.post(f"/api/events/{event['id']}/apply").status_code == 200
-    assert env.client.post(f"/api/events/{event['id']}/reapply").status_code == 200
+    body = {"review": reviewed(event)}
+    assert env.client.post(f"/api/events/{event['id']}/apply", json=body).status_code == 200
+    assert env.client.post(f"/api/events/{event['id']}/reapply", json=body).status_code == 200
     assert [c["only_delta"] for c in calls] == [False, True]
     assert calls[0]["event_id"] == event["id"]
+
+
+def reviewed(event, *tracks):
+    """What the confirmation sends back: the event and each track as shown."""
+    return {**{key: event[key] for key in ("name", "default_tag", "created_at")}, "tracks": [
+        {key: track[key] for key in ("id", "status", "content_id", "staging_file_path")}
+        for track in tracks
+    ]}
 
 
 @pytest.mark.parametrize("operation", ["apply", "reapply"])
@@ -1016,6 +1039,7 @@ def test_event_apply_requires_the_exact_reviewed_delta(tmp_path, monkeypatch, op
 
     monkeypatch.setattr(api.events_service, "apply_event", apply)
     assert_stale(None)
+    assert env.client.post(f"{path}/{operation}").status_code == 409  # no review, no write
     for key in ("name", "default_tag", "created_at"):
         assert_stale({**review, key: "changed"})
     assert_stale({**review, "tracks": [{**review["tracks"][0], "id": True}]})
@@ -1046,6 +1070,22 @@ def test_event_apply_requires_the_exact_reviewed_delta(tmp_path, monkeypatch, op
     response = env.client.post(f"{path}/{operation}", json={"review": review})
     assert response.status_code == 200
     assert calls == [operation == "reapply"]
+
+
+@pytest.mark.parametrize("gone", ["storage_root", "rekordbox_db_path"])
+def test_an_unplugged_drive_stops_the_apply_and_loses_no_track(tmp_path, gone):
+    env = make_env(tmp_path, rows=[rb_row(7)])
+    event = env.client.post("/api/events", json={"name": "Gig"}).json()
+    track = env.client.post(f"/api/events/{event['id']}/tracks", json={"title": "Mirage"}).json()
+    api.events_service.choose_match(env.conn, track, "7")
+    rows = api.events_service.list_event_tracks(env.conn, event["id"])
+    unplugged = {"storage_root": env.storage, "rekordbox_db_path": env.db_file}[gone]
+    unplugged.rename(tmp_path / "unplugged")
+    response = env.client.post(f"/api/events/{event['id']}/apply", json={"review": reviewed(event, *rows)})
+    assert response.status_code == 409
+    assert response.json()["message"] == {
+        "storage_root": "storage_unavailable", "rekordbox_db_path": "database_unavailable"}[gone]
+    assert api.events_service.list_event_tracks(env.conn, event["id"]) == rows
 
 
 def test_event_delete_preview_default_and_consent_428(tmp_path, monkeypatch):
@@ -2978,14 +3018,15 @@ def test_event_apply_failure_finishes_progress_and_allows_retry(tmp_path, monkey
     monkeypatch.setattr(env.deps.bus, "publish", record)
     monkeypatch.setattr(api.events_service, "apply_event", apply)
     path = f"/api/events/{event['id']}/{operation}"
-    failed = env.client.post(path)
+    body = {"review": reviewed(event)}
+    failed = env.client.post(path, json=body)
     assert failed.status_code == 409
     assert failed.json()["error"] == "stale_snapshot"
     assert [kind for kind, _ in received] == ["job.progress", "job.done"]
     start, done = [payload for _, payload in received]
     assert start["job"] == done["job"] and start["kind"] == done["kind"]
     assert done["status"] == "failed" and "error" not in done
-    assert env.client.post(path).status_code == 200
+    assert env.client.post(path, json=body).status_code == 200
     assert received[-1][0] == "job.done"
     assert received[-1][1]["applied"] == 1
     assert received[-1][1]["job"] != start["job"]

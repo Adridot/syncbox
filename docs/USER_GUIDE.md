@@ -109,8 +109,9 @@ affects only this track in this event. **Mark as missing** lets you look for
 another file; **Pick another version…** undoes it. Other requests shown in the panel are read-only.
 
 Review the listed tracks, versions and My Tag before you apply. A search or
-filter can hide tracks included in the batch. If the selection changes,
-refresh the list and review it again. Applying creates or updates the tag and
+filter can hide tracks included in the batch. The window also names what stays
+out, and why. If anything changes before you confirm, nothing is written:
+Syncbox shows the difference and asks you to review the new plan. Applying creates or updates the tag and
 smart playlist. Applying again only writes what changed. If a track leaves
 the Spotify playlist, you can keep or remove it.
 
@@ -167,10 +168,14 @@ The backup list reads metadata. An unchecked backup still needs its contents
 verified. Restoration compares the stored checksums when a manifest is
 available. Legacy copies without checksums cannot provide that assurance.
 Close Rekordbox and its agent and let active downloads finish before restoring.
-If Syncbox stopped during a merge, library import or event apply, reconnect
-the original drive and restart Syncbox first. It can repair local links when
-Rekordbox confirms the outcome. An uncertain result pauses writes and leaves
-your collection, playlist files and audio in place.
+If Syncbox stopped during a merge, library import or event apply, quit
+Rekordbox and its agent, reconnect the original drive, then open **Diagnosis** from the banner or from Settings >
+General and choose **Check now**. Syncbox can repair its links when Rekordbox
+confirms the outcome. It never sends the operation again. An uncertain result
+pauses writes and downloads and leaves your collection, playlist files and
+audio in place. If Rekordbox changed in the meantime, choose **Look at them one
+by one**: say for each track whether it is the right one, then accept. The
+others stay to send. This also works when the music folder is lost or moved.
 If recovery stops, keep the backup folder and the Syncbox data directory intact.
 See [Recovering an interrupted operation](BACKEND-RECOVERY.md).
 

@@ -31,7 +31,7 @@ from syncbox.rb_write import (
     open_rekordbox,
     tag_content,
 )
-from syncbox.safety.mutate import BackupRotation, mutate
+from syncbox.safety.mutate import BackupRotation, StaleSnapshotError, mutate
 from syncbox.safety.paths import SYNC_DIR_NAME, resolve_stored_path
 from syncbox.staging import reclassify_stale_ready, staged_file_ok
 
@@ -751,6 +751,9 @@ def apply_event(
     ``only_delta`` only tightens the no-op check; reapply with nothing
     applicable is a strict no-op checked BEFORE mutate() so no backup is
     wasted.
+
+    All or nothing: a track that cannot be sent any more stops the whole
+    apply (StaleSnapshotError), and is 'missing' in the list read next.
     """
     event = get_event(conn, event["id"])
     check_event_name(conn, event["name"], event["id"])
@@ -770,20 +773,13 @@ def apply_event(
             conn.execute("UPDATE event_tracks SET status = 'missing', content_id = NULL, confidence = NULL WHERE id = ?", (track["id"],))
             track["status"] = "missing"
             invalid_matches.append(track["id"])
-    # staged-file-integrity: a 'ready' track whose staged file vanished is
-    # reclassified 'missing' + excluded BEFORE any Rekordbox write; the rest
-    # applies normally (no FileNotFoundError, no rollback). Event status is
-    # unaffected by the reclassification itself: ready and missing are both
-    # pending (11.2).
-    reclassified = invalid_matches + [t["id"] for t in reclassify_stale_ready(conn, "event_tracks", applicable)]
-    applicable = [t for t in applicable if t["status"] in ("matched", "ready")]
-    if not applicable and (reclassified or only_delta or event["status"] in APPLIED_EVENT_STATUSES):
-        return {
-            "noop": True,
-            "applied": 0,
-            "event_status": event["status"],
-            "reclassified_missing": reclassified,
-        }
+    # staged-file-integrity: a track whose file vanished, or whose entry changed,
+    # goes back to 'missing' BEFORE any Rekordbox write. The rest is not sent
+    # without it: the user agreed to the whole list, and reviews the new one.
+    if invalid_matches + reclassify_stale_ready(conn, "event_tracks", applicable):
+        raise StaleSnapshotError("Some reviewed tracks are no longer available. Nothing was written.")
+    if not applicable and (only_delta or event["status"] in APPLIED_EVENT_STATUSES):
+        return {"noop": True, "applied": 0, "event_status": event["status"]}
 
     xml_path, xml_bytes = _xml_snapshot(db_path, event["staging_dir"])
     applied: list[tuple[int, str]] = []
@@ -835,7 +831,6 @@ def apply_event(
         "event_status": event_status,
         "tag_id": tag_id,
         "playlist_id": playlist_id,
-        "reclassified_missing": reclassified,
     }
 
 

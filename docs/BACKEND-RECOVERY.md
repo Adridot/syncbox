@@ -7,9 +7,9 @@ separate copy for investigation. Database recovery cannot reconstruct audio.
 | What happened | What to expect | Next step |
 | --- | --- | --- |
 | A backup or preflight check failed | Syncbox stops before the collection write. A completed backup may exist even when the write failed. | Check free space, access and the mounted volume. Refresh the preview. |
-| A drive disappeared or a selected file changed | Before writing, invalid rows return to missing. A change detected during the write aborts the transaction. | Reconnect the drive. Verify the edition before selecting a replacement. |
+| A drive disappeared or a selected file changed | Without the drive, an event apply is refused and no row changes. If a reviewed file is gone, its row returns to missing and the whole event plan is refused. A change detected during the write aborts the transaction. | Reconnect the drive. Verify the edition before selecting a replacement. |
 | Sync finished partially | Each successful playlist has its own committed data and history. Failed or skipped playlists have no new successful run. | Review the per-source result. Wait for any provider cooldown before retrying. |
-| The app stopped during a merge, library import or event apply | The two databases commit separately. Syncbox checks the saved operation before publishing its local links. | Reconnect the original drive, close Rekordbox and its agent, then restart Syncbox. Check the result before repeating the action. |
+| The app stopped during a merge, library import or event apply | The two databases commit separately. Syncbox checks the saved operation before publishing its local links. | Reconnect the original drive, close Rekordbox and its agent, then choose **Check now** in the diagnosis, from the banner or from Settings > General. Check the result before repeating the action. |
 | A restore stopped partway through | A recovery journal and the staged files describe the pending replacement. Startup first tries to complete it or return to its saved snapshot. | Keep these files intact. Close Rekordbox and restart one instance of Syncbox. If recovery is refused, preserve the entire directory for diagnosis. |
 | Migration failed | Syncbox retains a consistent pre-upgrade copy under the old schema version. Repeated upgrades preserve prior copies with distinct suffixes. | Preserve the current database, any sidecars and all versioned copies together. Rehearse recovery on an isolated copy before replacing data. |
 
@@ -30,19 +30,56 @@ background jobs. A new write also retries verification. The local API
 reports `link_recovery_pending` on `GET /api/status` while a check is pending.
 Use `POST /api/doctor/links/recover` to retry without starting another action.
 
+`link_recovery` on the same route describes the operation: its kind, time,
+event and tracks. Its `state` is `pending` (not checked yet), `blocked`,
+`repaired`, `uncommitted` or `accepted`. The last three stay until the engine
+stops or a later send or merge succeeds, so that the interface can tell how it
+ended. When blocked, `reason` says why:
+
+| Reason | Way out |
+| --- | --- |
+| `rekordbox_open` | Quit Rekordbox and its agent, then check again. |
+| `database_unavailable`, `audio_unavailable` | Reconnect the drive, then check again. |
+| `database_replaced`, `collection_changed`, `links_changed`, `audio_changed` | Something changed since. No later check can prove the outcome. Settle it track by track, or decide on a paired restore. |
+| `unreadable` | The journal or a database could not be read. The log says where the check stopped. |
+
 | Result | Meaning |
 | --- | --- |
 | `clean` | No pending operation remains. |
 | `repaired` | The collection matches the intended result. Syncbox applies the local references and their statuses and clears the journal in one transaction. |
 | `uncommitted` | The collection still matches its original state and differs from the intended result. Syncbox clears the journal and leaves the links unchanged. |
-| `blocked` | Verification failed. The journal remains in place. Conflicting writes return HTTP 409 with `link_recovery_required`. |
+| `blocked` | Verification failed. The journal remains in place. Conflicting writes return HTTP 409 with `link_recovery_required`. The message `link_write_interrupted` marks the write that was itself cut: Rekordbox may have received it. |
 
 Verification uses a read-only collection transaction. It checks the original
 database, local rows, recording and membership identities, playlist positions,
 cues and update counters. A repaired link also requires the same readable
-audio file. A replaced drive, another edit in Rekordbox or a changed local
-choice can prevent repair. Recovery never replays the operation, changes a
+audio file. A drive that was unplugged and plugged back in is recognized, even
+if the system gives it another device number. A replaced drive, another edit
+in Rekordbox or a changed local choice can prevent repair. Recovery never replays the operation, changes a
 playlist XML file, moves audio or automatically restores a backup.
+
+### Settling it by hand
+
+When no proof is possible, or when an audio file is gone for good, the
+diagnosis offers **Look at them one by one**. `GET /api/doctor/links/review`
+lists each track with what Rekordbox holds now. It works with Rekordbox open,
+and without the music folder: only the Rekordbox database has to be there.
+A lost or moved folder can then be corrected in Settings once the operation is
+settled. The user answers for every track, then accepts with
+`POST /api/doctor/links/accept`:
+
+- A recognized track is linked in Syncbox, as a finished send would have done.
+  Only a track present in Rekordbox with its tag can be linked. For an event,
+  its playlist must be there too: otherwise its tracks stay to send, and the
+  next send puts the playlist back.
+- Any other track keeps its state and can be sent again. A file already
+  imported is not imported twice.
+- For a merge, the question is whether each copy was replaced.
+
+Accepting requires Rekordbox closed. It is refused if anything changed since
+the list was read. If a proof is possible after all, it is used instead of the
+answers. Only the Syncbox database is written. A journal that cannot be read
+has no track to list: the paired restore is then the only way out.
 
 While blocked, diagnostic reads and exports remain available. Background jobs
 pause. Performance history shows the last local data. An unfinished download

@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { api, setMutationBlockedHook } from '../../api/client'
 import { DOWN_AFTER_FAILURES, useStatusStore } from '../status'
 
 beforeEach(() => {
@@ -47,4 +48,36 @@ test('shell lifecycle reason is preserved for the backend-down overlay', () => {
   expect(status.backendDownReason).toBe('port_collision')
   status.setBackendDown(false)
   expect(status.backendDownReason).toBeNull()
+})
+
+test('an answer that comes late never replaces a later one', async () => {
+  const answers: Array<(body: object) => void> = []
+  vi.stubGlobal('fetch', () => new Promise((resolve) => answers.push((body) => resolve(Response.json(body)))))
+  const status = useStatusStore()
+  const both = [status.refresh(), status.refresh()]
+  answers[1]({ rb_open: false })
+  await both[1]
+  answers[0]({ rb_open: false, link_recovery_pending: true })
+  await both[0]
+  expect(status.recoveryPending).toBe(false)
+})
+
+test('a refusal because of an interrupted write pauses the writes at once', async () => {
+  vi.stubGlobal('fetch', () => new Promise(() => {})) // no status yet
+  const status = useStatusStore()
+  status.start()
+  vi.stubGlobal('fetch', async (url: string) =>
+    url.endsWith('/status') ? new Promise(() => {}) : Response.json({ error: 'link_recovery_required', message: 'x' }, { status: 409 }))
+  await expect(api.post('/api/library/apply')).rejects.toThrow()
+  expect(status.recoveryPending).toBe(true)
+  setMutationBlockedHook(null)
+})
+
+test('an outcome recorded without its time is told too, until it is read', () => {
+  const status = useStatusStore()
+  status.acknowledge() // a send, with no outcome to read
+  expect(status.read).toBeUndefined()
+  status.recovery = { at: null } as never
+  status.acknowledge()
+  expect(status.read).toBeNull()
 })

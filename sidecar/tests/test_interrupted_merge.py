@@ -14,7 +14,7 @@ from sqlalchemy import event
 from test_api import make_env, seed_source
 from test_synthetic_collection import _CollectionSession, _engine, _seed_collection
 
-from syncbox import api, appdb, link_recovery, rb
+from syncbox import api, appdb, link_recovery, rb, source_identity
 from syncbox.safety import process_guard
 
 
@@ -204,7 +204,7 @@ def _interrupt(env):
 
 def _recover(env):
     collection = env.db_file.read_bytes()
-    result = link_recovery.recover(env.conn, env.db_file, env.storage)
+    result, env.reason = link_recovery.recover(env.conn, env.db_file, env.storage)
     assert not env.conn.in_transaction
     assert env.db_file.read_bytes() == collection
     return result
@@ -384,6 +384,7 @@ def test_changed_collection_evidence_blocks_repair(merge, change):
     with closing(sqlite3.connect(merge.db_file)) as db, db:
         assert db.execute(change).rowcount == 1
     assert _recover(merge) == "blocked"
+    assert merge.reason == "collection_changed"
     assert link_recovery.pending(merge.conn)
     assert _links(merge.conn) == ("2", "2", "2")
 
@@ -409,6 +410,8 @@ def test_changed_file_or_intent_blocks_repair(merge, change):
         merge.conn.execute("UPDATE event_tracks SET chosen_content_id='3'")
     expected = _links(merge.conn)
     assert _recover(merge) == "blocked"
+    assert merge.reason == {"audio": "audio_changed", "database": "database_replaced",
+                            "journal": "unreadable", "manual-choice": "links_changed"}[change]
     assert link_recovery.pending(merge.conn)
     assert _links(merge.conn) == expected
 
@@ -434,9 +437,113 @@ def test_retry_when_the_original_recording_returns(merge):
     recording = merge.db_file.parent / "offline" / "1.wav"
     offline = recording.rename(recording.with_suffix(".offline"))
     assert _recover(merge) == "blocked"
+    assert merge.reason == "audio_unavailable"
     assert link_recovery.pending(merge.conn)
     assert _links(merge.conn) == ("2", "2", "2")
     offline.rename(recording)
     assert _recover(merge) == "repaired"
     assert not link_recovery.pending(merge.conn)
     assert _links(merge.conn) == ("1", "1", "1")
+
+
+def test_the_same_drive_plugged_back_in_is_recognised(merge, monkeypatch):
+    """macOS gives a volume another number each time it is mounted."""
+    _interrupt(merge)
+    real = (link_recovery._database, source_identity.file_identity)
+
+    def renumbered(read, at):
+        def call(path):
+            found = read(path)
+            return found and [*found[:at], found[at] + 4, *found[at + 1 :]]
+        return call
+
+    monkeypatch.setattr(link_recovery, "_database", renumbered(real[0], 1))
+    monkeypatch.setattr(source_identity, "file_identity", renumbered(real[1], 0))
+    assert _recover(merge) == "repaired"
+    assert _links(merge.conn) == ("1", "1", "1")
+
+
+def test_the_interrupted_operation_is_described_and_its_outcome_kept(merge, monkeypatch):
+    _interrupt(merge)
+    merge.deps.conn, merge.deps.settings = merge.conn, api.Settings(merge.conn)
+    monkeypatch.setattr(process_guard, "is_rekordbox_running", lambda: False)
+    status = lambda: api.status_get(merge.deps, None, {}).get("link_recovery")  # noqa: E731
+    assert (status()["state"], status()["kind"], status()["tracks"]) == ("pending", "duplicate", 2)
+    recording = merge.db_file.parent / "offline" / "1.wav"
+    offline = recording.rename(recording.with_suffix(".offline"))
+    assert api.recover_links(merge.deps) == "blocked"
+    assert (status()["state"], status()["reason"]) == ("blocked", "audio_unavailable")
+    offline.rename(recording)
+    assert api.recover_links(merge.deps) == "repaired"
+    assert (status()["state"], status()["reason"]) == ("repaired", None)
+    assert status()["at"]
+    assert api.recover_links(merge.deps) == "clean"  # and the outcome is still told
+    assert status()["state"] == "repaired"
+
+
+def _answer(env, **choices):
+    env.deps.conn, env.deps.settings = env.conn, api.Settings(env.conn)
+    token = api.doctor_links_review(env.deps, None, {})["token"]
+    return api.doctor_links_accept(env.deps, None, {"token": token, "choices": choices})
+
+
+@pytest.mark.parametrize("right", [True, False])
+def test_a_merge_nobody_can_prove_is_settled_by_the_user(merge, monkeypatch, right):
+    _interrupt(merge)
+    merge.deps.conn, merge.deps.settings = merge.conn, api.Settings(merge.conn)
+    monkeypatch.setattr(process_guard, "is_rekordbox_running", lambda: False)
+    with closing(sqlite3.connect(merge.db_file)) as db, db:
+        db.execute("UPDATE agentRegistry SET int_1 = int_1 + 1")  # any later edit
+    assert _recover(merge) == "blocked"
+    assert merge.reason == "collection_changed"
+    seen = api.doctor_links_review(merge.deps, None, {})
+    assert [(row["id"], row["state"]) for row in seen["rows"]] == [("2", "applied")]
+    assert seen["keeper"]["file"] == "1.wav"
+    collection = merge.db_file.read_bytes()
+    assert _answer(merge, **{"2": right}) == {"status": "accepted"}
+    assert merge.db_file.read_bytes() == collection
+    assert _links(merge.conn) == (("1",) * 3 if right else ("2",) * 3)
+    assert not link_recovery.pending(merge.conn)
+
+
+def test_a_copy_put_back_in_rekordbox_cannot_be_called_replaced(merge, monkeypatch):
+    _interrupt(merge)
+    monkeypatch.setattr(process_guard, "is_rekordbox_running", lambda: False)
+    with closing(sqlite3.connect(merge.db_file)) as db, db:
+        db.execute("UPDATE djmdContent SET rb_local_deleted = 0")
+    with pytest.raises(ValueError, match="possible answer"):
+        _answer(merge, **{"2": True})
+    assert link_recovery.pending(merge.conn)
+    assert _answer(merge, **{"2": False}) == {"status": "accepted"}
+    assert _links(merge.conn) == ("2", "2", "2")
+
+
+def test_a_proof_is_preferred_to_an_answer(merge, monkeypatch):
+    _interrupt(merge)
+    monkeypatch.setattr(process_guard, "is_rekordbox_running", lambda: False)
+    assert _answer(merge, **{"2": False}) == {"status": "repaired"}
+    assert _links(merge.conn) == ("1", "1", "1")
+
+
+def test_a_merge_whose_kept_copy_is_gone_cannot_be_accepted(merge, monkeypatch):
+    _interrupt(merge)
+    monkeypatch.setattr(process_guard, "is_rekordbox_running", lambda: False)
+    with closing(sqlite3.connect(merge.db_file)) as db, db:
+        db.execute("UPDATE djmdContent SET rb_local_deleted = 1")
+    merge.deps.conn, merge.deps.settings = merge.conn, api.Settings(merge.conn)
+    seen = api.doctor_links_review(merge.deps, None, {})
+    assert [row["state"] for row in seen["rows"]] == ["absent"]
+    with pytest.raises(ValueError, match="possible answer"):
+        _answer(merge, **{"2": True})
+    assert _links(merge.conn) == ("2", "2", "2")
+
+
+def test_a_write_that_never_arrived_is_told_as_such(merge, monkeypatch):
+    merge.stop = "before"
+    _interrupt(merge)
+    merge.deps.conn, merge.deps.settings = merge.conn, api.Settings(merge.conn)
+    monkeypatch.setattr(process_guard, "is_rekordbox_running", lambda: False)
+    assert api.recover_links(merge.deps) == "uncommitted"
+    told = api.status_get(merge.deps, None, {})
+    assert "link_recovery_pending" not in told
+    assert (told["link_recovery"]["state"], told["link_recovery"]["kind"]) == ("uncommitted", "duplicate")

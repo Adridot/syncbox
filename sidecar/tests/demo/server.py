@@ -1,11 +1,19 @@
 """Run the real engine on three made-up nights, away from any real data.
 
     uv run --locked python tests/demo/server.py [--reset] [--no-downloads]
+                                                [--stop-before-commit | --stop-after-commit]
 
 then `pnpm --dir ui dev` and http://localhost:5173. The databases live in a
-temporary folder of their own, the collection is the short list of nights.json
-and the "Rekordbox database" is a text file: nothing here can reach a real
-Rekordbox, Spotify or the settings of an installed Syncbox.
+temporary folder of their own and the "Rekordbox database" is a plain SQLite
+file made from nights.json: nothing here can reach a real Rekordbox, Spotify or
+the settings of an installed Syncbox. Sending an event really writes to it.
+
+The two --stop options kill the engine on either side of that write, once. Start
+it again without the option (nor --reset) to see how the interruption is
+settled. To see one that cannot be: --stop-after-commit, send Mirage, then move
+the file of the version sent (music/collection/mirage-long.wav for the Extended
+Mix) away before starting again. The real Rekordbox has to be closed: the demo
+looks for it, and never opens its data.
 
 Links, downloads and the Deezer search are played by this file, without any
 network: paste the addresses of LINKS. A download takes a few seconds and writes a silent file;
@@ -15,7 +23,10 @@ Ondes fails the first time. --no-downloads leaves the add-on out.
 import asyncio
 import contextlib
 import json
+import os
+import random
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -23,9 +34,16 @@ import wave
 from pathlib import Path
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).parents[2] / "src"))  # run as a script, outside pytest
+sys.path[:0] = [  # run as a script, outside pytest
+    str(Path(__file__).parents[2] / "src"), str(Path(__file__).parents[1])
+]
 
-from syncbox import acquisition, api, appdb, server  # noqa: E402
+from pyrekordbox.db6 import tables  # noqa: E402
+from pyrekordbox.db6.registry import RekordboxAgentRegistry  # noqa: E402
+from sqlalchemy import event  # noqa: E402
+from test_synthetic_collection import _CollectionSession, _create_schema, _engine  # noqa: E402
+
+from syncbox import acquisition, api, appdb, rb_write, server  # noqa: E402
 from syncbox.music_links import LinkError, parse_link  # noqa: E402
 
 NIGHTS = json.loads((Path(__file__).parent / "nights.json").read_text(encoding="utf-8"))
@@ -68,6 +86,13 @@ def search(query, limit=15):
     ][:limit]
 
 
+def silent_file(output: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(output), "wb") as audio:
+        audio.setparams((1, 2, 44100, 0, "NONE", ""))
+        audio.writeframes(bytes(88200))
+
+
 class Downloads:
     """A silent file after a few seconds; Ondes needs a second attempt."""
 
@@ -80,10 +105,7 @@ class Downloads:
             self.failed = True
             raise ConnectionError("provider_unreachable")
         output = Path(work_dir) / f"{track_id or isrc}.wav"
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with wave.open(str(output), "wb") as audio:
-            audio.setparams((1, 2, 44100, 0, "NONE", ""))
-            audio.writeframes(bytes(88200))
+        silent_file(output)
         return {"output_path": str(output), "effective_deezer_track_id": track_id, "quality": 1}
 
 
@@ -106,6 +128,56 @@ class Collection:
         pass
 
 
+class Ids:
+    def __next__(self):
+        return random.randrange(10**6, 10**9)  # still unused after a restart
+
+
+def write_collection(path: Path, storage: Path) -> None:
+    """The collection of nights.json, as a database Syncbox can write to."""
+    _create_schema(_engine(path))
+    with _CollectionSession(_engine(path), info={"ids": Ids()}) as db:
+        for row in NIGHTS["collection"]:
+            audio = storage / "collection" / f"{row['content_id']}.wav"
+            silent_file(audio)
+            db.add(tables.DjmdContent.create(
+                ID=row["content_id"], UUID=row["content_id"], Title=row["title"],
+                ArtistID=rb_write.find_or_create_artist(db, row["artist"]).ID,
+                Length=row["duration_ms"] // 1000, BitRate=row["bit_rate"],
+                Analysed=row.get("analysed"), FolderPath=str(audio), **rb_write.NEW_ROW_STATUS,
+            ))
+        db.commit()
+
+
+def use_collection(path: Path, *, stop: str | None = None, patch=setattr) -> None:
+    """Every read and write of Rekordbox goes to ``path``, and only there."""
+    def check(asked):
+        if Path(asked).resolve() != path.resolve():
+            raise AssertionError("the demo opens its own collection only")
+
+    def read(asked):
+        check(asked)
+        return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+
+    def write(asked):
+        check(asked)
+        engine = _engine(path)
+        session = _CollectionSession(engine, info={"ids": Ids()})
+        if stop == "before":
+            event.listen(engine, "commit", lambda connection: os._exit(73))
+        elif stop == "after":
+            event.listen(session, "after_commit", lambda session: os._exit(73))
+        return session
+
+    for name, module in list(sys.modules.items()):
+        if name.startswith("syncbox."):
+            for opener, own in (("open_readonly", read), ("open_rekordbox", write)):
+                if hasattr(module, opener):
+                    patch(module, opener, own)
+    # the plain session has no pyrekordbox commit to drain this buffer
+    RekordboxAgentRegistry.disable_tracking()
+
+
 def seed(conn, storage: Path) -> None:
     """The nights as the engine would store them. Their dates are fixed, so
     that a place remembered by the interface is found again after a restart."""
@@ -126,16 +198,19 @@ def seed(conn, storage: Path) -> None:
         )
 
 
-def deps_in(home: Path, *, downloads: bool = False) -> api.Deps:
+def deps_in(home: Path, *, downloads: bool = False, writable: bool = False) -> api.Deps:
     storage = home / "music"
     storage.mkdir(parents=True, exist_ok=True)
-    collection = home / "not-a-rekordbox-database.txt"
-    collection.write_text("demo\n")
+    collection = home / ("collection.db" if writable else "not-a-rekordbox-database.txt")
+    if not writable:
+        collection.write_text("demo\n")
+    elif not collection.exists():
+        write_collection(collection, storage)
     conn = appdb.open_app_db(home / "syncbox.db")
     if not conn.execute("SELECT 1 FROM events").fetchone():
         seed(conn, storage)
     deps = api.Deps(
-        conn, cache=Collection(), app_db_path=home / "syncbox.db", link_resolver=resolve_link,
+        conn, cache=None if writable else Collection(), app_db_path=home / "syncbox.db", link_resolver=resolve_link,
         acquisition_runner=Downloads(), secrets=SimpleNamespace(get=lambda name: "demo"),
     )
     deps.settings.update({
@@ -156,7 +231,10 @@ if __name__ == "__main__":
             acquisition.component_status = lambda data_dir: {
                 "installed": True, "capabilities": ["exact_deezer_item"],
             }
-        deps = deps_in(HOME, downloads=downloads)
+        deps = deps_in(HOME, downloads=downloads, writable=True)
+        use_collection(HOME / "collection.db", stop=next(
+            (side for side in ("before", "after") if f"--stop-{side}-commit" in sys.argv), None))
+        api.recover_links(deps)  # as __main__._serve does, before the workers
         api.LinkImportWorker(deps).start()
         api.AcquisitionWorker(deps).start()
         asyncio.run(server.serve(api.build_app(deps), sockets=[sock]))

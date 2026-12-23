@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import App from '../../App.vue'
 import { requestConsent } from '../../api/client'
-import { stubEngine, show } from '../../__tests__/engine'
+import { refuse, show, stubEngine } from '../../__tests__/engine'
 import { router } from '../../router'
 import { useSettingsStore } from '../../stores/settings'
 import { useStatusStore } from '../../stores/status'
@@ -40,23 +40,62 @@ test('the settings and the downloads are read when the engine answers, even late
   wrapper.unmount()
 })
 
-test('a pending recovery stays visible until the engine confirms it is resolved', async () => {
-  let pending = true
-  stubEngine({
-    'GET /api/status': () => ({ rb_open: false, spotify_connected: false, link_recovery_pending: pending }),
+test('an interrupted write is named, explained, checked on request, and its outcome told until read', async () => {
+  const recovery = {
+    state: 'blocked', reason: 'audio_unavailable', kind: 'event', at: '2026-12-22 20:00:00',
+    event_id: 1, name: 'Maud & Léo', tracks: 7, track_ids: [1], titles: ['Riviera', 'Ondes'],
+  }
+  let status: object = { link_recovery_pending: true, link_recovery: recovery }
+  let proven = false
+  const calls = stubEngine({
+    'GET /api/status': () => ({ rb_open: false, spotify_connected: false, ...status }),
     'GET /api/settings': { rekordbox_db_path: '/db', storage_root: '/music', language: 'en' },
     'GET /api/events': { events: [] },
+    'POST /api/doctor/links/recover': () => {
+      if (!proven) return { status: 'blocked' }
+      status = { link_recovery: { ...recovery, state: 'repaired', reason: null } }
+      return { status: 'repaired' }
+    },
   })
   const wrapper = await show(App)
   await useStatusStore().refresh()
   await flushPromises()
   const alert = wrapper.get('.no-folders[role="alert"]')
-  expect(alert.text()).toContain('Writes are paused')
-  expect(alert.get('a').attributes('href')).toContain('/settings/general')
-  pending = false
+  expect(alert.text()).toContain('Sending “Maud & Léo”, 7 tracks')
+  expect(alert.text()).toContain('Outcome unknown')
+
+  await alert.get('button').trigger('click')
+  const modal = () => wrapper.get('.modal')
+  expect(modal().text()).toContain('Riviera, Ondes and 5 more')
+  expect(modal().text()).toContain('Plug its disk back in')
+  expect(modal().text()).not.toContain('go back to the backup') // the drive can still prove it
+  useStatusStore().recovery = { ...recovery, reason: 'collection_changed' } as never
+  await flushPromises()
+  expect(modal().find('a[href*="backups"]').exists()).toBe(true)
+
+  // the same dialog from the settings
+  await wrapper.get('.modal .btn-secondary').trigger('click')
+  await router.push('/settings/general')
+  await flushPromises()
+  await wrapper.findAll('.form button').find((one) => one.text() === 'Diagnosis')!.trigger('click')
+  await modal().get('.btn-primary').trigger('click')
+  await flushPromises()
+  expect(modal().text()).toMatch(/Checked at .*the outcome is still unknown/)
+  proven = true
+  await modal().get('.btn-primary').trigger('click')
+  await flushPromises()
+  expect(calls.filter((call) => call.method === 'POST').map((call) => call.path))
+    .toEqual(Array(2).fill('/api/doctor/links/recover'))
+  expect(modal().text()).toContain('sent nothing again')
+  expect(wrapper.find('.no-folders[role="alert"]').exists()).toBe(false)
+  await wrapper.get('.modal .btn-secondary').trigger('click')
+  const told = wrapper.get('.outcome')
+  expect(told.attributes('data-tone')).toBe('info')
+  await told.get('button').trigger('click')
   await useStatusStore().refresh()
   await flushPromises()
-  expect(wrapper.find('.no-folders[role="alert"]').exists()).toBe(false)
+  expect(wrapper.find('.outcome').exists()).toBe(false)
+  await router.push('/events')
   wrapper.unmount()
 })
 
@@ -98,5 +137,63 @@ test('⌘1 to ⌘4 open the places, ⌘, the settings', async () => {
   await press('2')
   expect(router.currentRoute.value.path).toBe('/events')
   dialog.remove()
+  wrapper.unmount()
+})
+
+test('what nothing can prove is looked at track by track, then accepted', async () => {
+  const recovery = {
+    state: 'blocked', reason: 'collection_changed', kind: 'event', at: '2026-12-22 21:00:00',
+    event_id: 1, name: 'Maud & Léo', tracks: 2, track_ids: [1, 2], titles: ['Mirage', 'Riviera'],
+  }
+  const file = { title: 'Riviera', artist: 'Lumen', file: 'riviera.wav', duration_ms: 479000, file_missing: false }
+  let status: object = { link_recovery_pending: true, link_recovery: recovery }
+  let token = 'first'
+  const calls = stubEngine({
+    'GET /api/status': () => ({ rb_open: false, spotify_connected: false, ...status }),
+    'GET /api/settings': { rekordbox_db_path: '/db', storage_root: '/music', language: 'en' },
+    'GET /api/events': { events: [] },
+    'GET /api/doctor/links/review': () => ({
+      kind: 'event', keeper: null, token,
+      rows: [
+        { id: '1', title: 'Mirage', artist: 'Nora Venn', duration_ms: 268000, state: 'untagged', found: file },
+        { id: '2', title: 'Riviera', artist: 'Lumen', duration_ms: 479000, state: 'applied', found: file },
+      ],
+    }),
+    'POST /api/doctor/links/accept': (body) => {
+      if (body.token !== 'second') {
+        token = 'second'
+        return refuse(409, 'stale_snapshot')
+      }
+      status = { link_recovery: { ...recovery, state: 'accepted', reason: null, kept: 1, left: 1 } }
+      return { status: 'accepted' }
+    },
+  })
+  const wrapper = await show(App)
+  await useStatusStore().refresh()
+  useStatusStore().diagnosing = true
+  await flushPromises()
+  const modal = () => wrapper.get('.modal')
+  const accept = () => modal().get('.btn-primary')
+  await modal().findAll('button').find((one) => one.text() === 'Look at them one by one')!.trigger('click')
+  await flushPromises()
+
+  // Mirage: right, leave. Riviera: right, leave.
+  const radio = (n: number) => modal().findAll<HTMLInputElement>('[type="radio"]')[n].element
+  // a track without its tag is not linked: that one is answered already
+  expect([radio(0).disabled, radio(1).checked]).toEqual([true, true])
+  expect([radio(2).checked, radio(3).checked]).toEqual([false, false])
+  expect(accept().attributes('disabled')).toBeDefined()
+  await modal().findAll('[type="radio"]')[2].setValue(true)
+  expect(modal().text()).toContain('2 / 2 looked at')
+  await accept().trigger('click')
+  await flushPromises()
+  // something else moved in Rekordbox: the same tracks keep their answers
+  expect(modal().get('[role="alert"]').text()).toContain('Nothing was accepted')
+  await accept().trigger('click')
+  await flushPromises()
+  expect(calls.filter((call) => call.path.endsWith('/accept')).at(-1)?.body)
+    .toEqual({ token: 'second', choices: { 1: false, 2: true } })
+  expect(modal().text()).toContain('Linked: 1. Left as they were: 1. Nothing was written')
+  expect(wrapper.find('.no-folders[role="alert"]').exists()).toBe(false)
   wrapper.unmount()
 })

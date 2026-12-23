@@ -27,7 +27,7 @@ A library or event track in status `ready` whose `staging_file_path` no longer p
 
 ### Requirement: Imports validate staged files before any Rekordbox write
 
-Library and event imports SHALL verify, before opening the Rekordbox write transaction, that every selected `ready` row's `staging_file_path` resolves to a regular file. Rows failing this check SHALL be reclassified to `missing` (staging path cleared, jobs retained), excluded from the import, and reported to the caller; the remaining selected rows SHALL import normally. The Rekordbox database SHALL NOT be modified on behalf of a row whose staged file is unavailable.
+Library and event imports SHALL verify, before opening the Rekordbox write transaction, that every selected `ready` row's `staging_file_path` resolves to a regular file. Rows failing this check SHALL be reclassified to `missing` (staging path cleared, jobs retained). A library import SHALL exclude and report them and import the remaining selected rows normally. An event import SHALL refuse the whole reviewed plan with `stale_snapshot`, so that the user agrees to the new one. The Rekordbox database SHALL NOT be modified on behalf of a row whose staged file is unavailable.
 
 #### Scenario: Library import with one vanished staged file
 
@@ -37,4 +37,9 @@ Library and event imports SHALL verify, before opening the Rekordbox write trans
 #### Scenario: Event import with a vanished staged file
 
 - **WHEN** an event apply includes a `ready` track whose staged file is unavailable
-- **THEN** that track is reclassified to `missing` and excluded before the Rekordbox write, the remaining tracks apply normally, and the apply does not fail with a file-not-found error
+- **THEN** that track is reclassified to `missing`, the apply is refused with `stale_snapshot` before any backup or Rekordbox write, and the remaining tracks keep their state
+
+#### Scenario: Event import without the storage drive
+
+- **WHEN** an event apply is requested while the storage root or the Rekordbox database is unavailable
+- **THEN** the apply is refused and no track is reclassified

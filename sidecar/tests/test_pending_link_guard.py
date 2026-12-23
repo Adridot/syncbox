@@ -35,7 +35,7 @@ def allow_repair(monkeypatch, status="repaired"):
 
     def repair(conn, db_path, storage_root):
         assert conn.execute("DELETE FROM pending_links WHERE id = 1").rowcount == 1
-        return status
+        return status, None
 
     monkeypatch.setattr(link_recovery, "recover", repair)
 
@@ -45,7 +45,10 @@ def test_unverifiable_intent_preserves_reads_and_stops_writes(env, monkeypatch):
     monkeypatch.setattr(
         performances, "refresh", lambda *a, **k: pytest.fail("ingested history")
     )
-    assert env.client.get("/api/status").json()["link_recovery_pending"] is True
+    status = env.client.get("/api/status").json()
+    assert status["link_recovery_pending"] is True
+    # a journal that cannot be read is still reported
+    assert (status["link_recovery"]["state"], status["link_recovery"]["kind"]) == ("pending", None)
     for path in (
         "library/tracks",
         "events",
@@ -90,6 +93,7 @@ def test_paired_restore_can_replace_a_blocked_database_with_a_stale_claim(env):
     result = env.client.post(endpoint)
     assert result.status_code == 200, result.text
     assert "link_recovery_pending" not in env.client.get("/api/status").json()
+    assert "link_recovery" not in env.client.get("/api/status").json()
     assert env.client.post(RECOVER).json() == {"status": "clean"}
     assert env.client.post("/api/events", json={"name": "Restored"}).status_code == 201
     # Undoing the restore brings back the old intent, including its guard.
@@ -150,7 +154,7 @@ def test_startup_attempts_repair_before_workers_and_still_serves_reads(
 
     def recover(*args):
         order.append("recover")
-        return "blocked"
+        return "blocked", "unreadable"
 
     async def serve(*args, **kwargs):
         assert env.client.get("/api/status").json()["link_recovery_pending"]

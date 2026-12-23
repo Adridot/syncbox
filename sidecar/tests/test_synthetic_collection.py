@@ -55,7 +55,7 @@ def _engine(path):
     return create_engine(URL.create("sqlite", database=str(path)), poolclass=NullPool)
 
 
-def _seed_collection(path, ids, *, engine=None):
+def _create_schema(engine):
     # pyrekordbox maps every column as required, even optional metadata.
     # Relax only the cloned schema, leaving the global ORM mappings untouched.
     schema = MetaData()
@@ -64,9 +64,13 @@ def _seed_collection(path, ids, *, engine=None):
         for column in clone.columns:
             if not column.primary_key:
                 column.nullable = True
+    schema.create_all(engine)
+
+
+def _seed_collection(path, ids, *, engine=None):
     if engine is None:
         engine = _engine(path)
-    schema.create_all(engine)
+    _create_schema(engine)
     with _CollectionSession(engine, info={"ids": ids}) as db:
         artist = rb_write.find_or_create_artist(db, "Synthetic Artist")
         for content_id in ("1", "2"):

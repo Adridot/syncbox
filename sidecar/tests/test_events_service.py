@@ -36,6 +36,7 @@ from syncbox.events_service import (
     recompute_event_status,
     slugify,
 )
+from syncbox.safety.mutate import StaleSnapshotError
 from syncbox.safety.paths import stored_form
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1028,8 +1029,8 @@ def test_apply_reclassifies_ready_track_with_vanished_staged_file(
     conn, tmp_path, monkeypatch
 ):
     """staged-file-integrity: a 'ready' event track whose staged file is gone
-    is reclassified 'missing' + excluded BEFORE the Rekordbox write; the rest
-    applies normally (no FileNotFoundError, no rollback)."""
+    is reclassified 'missing' and stops the apply BEFORE the backup and the
+    write: the rest is not sent without it, until it is reviewed again."""
     storage = tmp_path / "storage"
     event = create_event(conn, storage, "Ghost File Gig")
     matched = add_track(conn, event, title="Fine")
@@ -1054,8 +1055,10 @@ def test_apply_reclassifies_ready_track_with_vanished_staged_file(
         invalidate_cache=None,
         **kwargs,
     ):
+        writes.append(db_path)
         yield "db"
 
+    writes = []
     _fake_apply_helpers(monkeypatch, fake_mutate)
     monkeypatch.setattr(
         rb_write,
@@ -1068,12 +1071,15 @@ def test_apply_reclassifies_ready_track_with_vanished_staged_file(
         rb_write, "find_active_content_by_path", lambda *args: None
     )
 
-    result = apply_event(
-        conn, tmp_path / "master.db", tmp_path / "b", FakeCache([_local_content(tmp_path)]), storage, event
-    )
+    args = conn, tmp_path / "master.db", tmp_path / "b", FakeCache([_local_content(tmp_path)]), storage, event
+    with pytest.raises(StaleSnapshotError):
+        apply_event(*args)
+    assert not writes
+    rows = {t["title"]: t["status"] for t in list_event_tracks(conn, event["id"])}
+    assert rows == {"Fine": "matched", "Gone": "missing"}
 
+    result = apply_event(*args)
     assert result["noop"] is False and result["applied"] == 1
-    assert result["reclassified_missing"] == [stale["id"]]
     assert result["event_status"] == "partially_applied"
     rows = {t["title"]: t for t in list_event_tracks(conn, event["id"])}
     assert rows["Fine"]["status"] == "applied"
@@ -1105,10 +1111,11 @@ def test_apply_reverifies_isrc_for_exact_source_matches(conn, tmp_path, monkeypa
         _local_content(tmp_path, "C2", isrc=""),  # retagged in Rekordbox
     ])
 
-    result = apply_event(conn, tmp_path / "master.db", tmp_path / "b", cache, storage, event)
-
+    with pytest.raises(StaleSnapshotError):
+        apply_event(conn, tmp_path / "master.db", tmp_path / "b", cache, storage, event)
+    assert tagged == []
+    assert apply_event(conn, tmp_path / "master.db", tmp_path / "b", cache, storage, event)["applied"] == 1
     assert tagged == ["C1"]
-    assert result["applied"] == 1 and result["reclassified_missing"] == [lost["id"]]
     rows = {t["id"]: t for t in list_event_tracks(conn, event["id"])}
     assert rows[kept["id"]]["status"] == "applied"
     assert (rows[lost["id"]]["status"], rows[lost["id"]]["content_id"]) == ("missing", None)

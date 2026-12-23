@@ -35,6 +35,7 @@ async function apply() {
     const { imported } = await api.post<{ imported: number }>('/api/library/apply', {
       track_ids,
     })
+    status.acknowledge()
     emit('applied', imported, track_ids.length)
   } catch (cause) {
     error.value = describeError(cause)

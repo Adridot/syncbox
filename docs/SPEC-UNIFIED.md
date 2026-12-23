@@ -136,7 +136,7 @@ Entities that survive regardless of the technology (details SPEC-01 §6):
 
 **5.1 Rekordbox safety** — see §3.1. The mutation guard strictly re-filters the process (path contains `/rekordbox.app/`·`/rekordboxagent.app/` or ends with `/rekordbox`·`/rekordboxagent` on macOS; `rekordbox.exe`·`rekordboxAgent.exe` on Windows). `rekordboxAgent` survives window closure → always checked. Take a backup before mutation. Defer rotation until the operation succeeds. Guard restore and startup recovery with exclusive application ownership and a closed Rekordbox. Verify the manifest at restore, close database handles before replacement and reopen workers against the new generation. See [recovery procedures](BACKEND-RECOVERY.md).
 
-**Interrupted operations.** Before committing a duplicate merge, library import or event application, persist the proposed links and the expected collection state in Syncbox. On restart or retry, verify the collection through a fresh read-only connection. Publish only verified Syncbox links and associated statuses. Remove the journal in the same transaction. An exact unchanged collection permits discarding an uncommitted operation. Ambiguous results suspend conflicting writes and background publication until verification or explicit paired restore. Recovery never mutates Rekordbox, XML or audio.
+**Interrupted operations.** Before committing a duplicate merge, library import or event application, persist the proposed links and the expected collection state in Syncbox. On restart or retry, verify the collection through a fresh read-only connection. Publish only verified Syncbox links and associated statuses. Remove the journal in the same transaction. An exact unchanged collection permits discarding an uncommitted operation. Ambiguous results suspend conflicting writes and background publication until verification or explicit paired restore. `GET /api/status` describes the operation and says why it cannot be proven. When no proof is possible any more, the user can settle it: one answer per track on the current Rekordbox state, and only a track present with its tag, and for an event with its playlist, can be linked. This needs the Rekordbox database, not the music folder. Recovery never mutates Rekordbox, XML or audio.
 
 **5.2 Path resolution** — see §3.2. `path_lookup_keys` emits raw / volume-resolved / expanduser / `.resolve()` / volume-relative forms so an absolute staging path matches a volume-relative DB row.
 
@@ -440,9 +440,18 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     hidden by search or filters. The UI sends the event name, tag, creation
     time and the ordered row IDs, states, content IDs and staging paths in
     `review`. Both apply routes compare that snapshot under the write lock.
-    A mismatch returns `stale_snapshot` before applying. Existing callers
-    without a review keep the original contract. The file checks at apply
-    time still run and the UI reports the actual count and any exclusions.
+    A mismatch or a missing `review` returns `stale_snapshot` before applying.
+    An event apply is all or nothing: a reviewed track whose file or recording
+    is gone returns to missing and the whole plan is refused. A new plan needs
+    a new agreement. Without its drive or database, neither a send, a search
+    nor a pick-up of files takes a track for missing, and the collection is
+    read again when the drive is back.
+  - An interrupted write is named in a banner, its tracks are marked as to be
+    checked, and the same diagnosis opens from the banner and the settings. An
+    engine that stops answering during a send never counts as a success or a
+    failure: once back, it says how the send ended.
+  - The active event is matched first, the others once in the background, as
+    soon as Rekordbox is closed and the drive is there.
   - *A refusal says why and what to do.* Everything can be prepared while
     Rekordbox runs; the button that writes says that it waits for it to close.
   - *One first page* asks for the two folders and, optionally, for Spotify. It

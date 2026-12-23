@@ -80,9 +80,10 @@ const CONSENT_FLAG: Record<'anlz' | 'permanent_delete', string> = {
   permanent_delete: 'consent_to_permanent_delete',
 }
 
-/** the status store registers itself here */
-let mutationBlockedHook: (() => void) | null = null
-export function setMutationBlockedHook(hook: (() => void) | null): void {
+/** the status store registers itself here: Rekordbox is open, or a write that
+    was cut short has to be checked first */
+let mutationBlockedHook: ((code: ApiErrorCode) => void) | null = null
+export function setMutationBlockedHook(hook: ((code: ApiErrorCode) => void) | null): void {
   mutationBlockedHook = hook
 }
 
@@ -108,8 +109,8 @@ async function doFetch<T>(method: string, path: string, body?: unknown): Promise
     error: 'invalid_request' as const,
     message: `HTTP ${response.status}`,
   }))) as ApiErrorBody
-  if (response.status === 423) {
-    mutationBlockedHook?.()
+  if (response.status === 423 || errorBody.error === 'link_recovery_required') {
+    mutationBlockedHook?.(errorBody.error)
   }
   throw new ApiError(response.status, errorBody)
 }

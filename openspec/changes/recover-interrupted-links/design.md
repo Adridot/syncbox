@@ -11,7 +11,9 @@ Restore the affected Syncbox references once. Keep backups accessible. Do not wr
 - Store one pending operation inside the Syncbox database after the pre-write backup. Commit the intent independently of the local updates.
 - Capture the expected collection rows from the writer session just before SQL commit. Compare against a fresh read-only transaction during recovery. Bind the evidence to the database, affected local records, file identities and membership rows.
 - Delete the pending record in the same transaction that publishes the local changes. Keep it when evidence is unavailable or divergent.
-- Expose the pending state and a retry operation. Allow an explicit restore from a verified backup.
+- Expose the pending state, the operation, the reason it is blocked and a retry operation. Allow an explicit restore from a verified backup.
+- Let the user settle an operation that cannot be proven, instead of forcing a restore that loses later Rekordbox edits. The engine reads the current state; the user only confirms the identity of each track. A proof always wins over an answer.
+- Ignore the device number when comparing identities: macOS gives a replugged volume another one. The inode, size, times and content evidence still have to match.
 
 ## Risks / Trade-offs
 

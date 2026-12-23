@@ -9,11 +9,13 @@ import NoticeBar, { type Notice } from '../../components/NoticeBar.vue'
 import { describeError } from '../../lib/errors'
 import { hasShell, openExternal, pickFile, pickSaveFile, revealInFolder } from '../../shell'
 import { useSettingsStore } from '../../stores/settings'
+import { useStatusStore } from '../../stores/status'
 
 const PRIVACY_URL = `https://github.com/Adridot/syncbox/blob/v${__APP_VERSION__}/docs/PRIVACY.md`
 
 const { t, te } = useI18n()
 const settings = useSettingsStore()
+const status = useStatusStore()
 
 const notice = ref<Notice | null>(null)
 const busy = ref(false)
@@ -115,6 +117,10 @@ async function readLog(event: Event) {
   </template>
 
   <h2>{{ t('settings.log') }}</h2>
+  <div v-if="status.recovery" class="line">
+    <span>{{ t('recovery.title') }}</span>
+    <button class="btn-secondary" @click="status.diagnosing = true">{{ t('recovery.open') }}</button>
+  </div>
   <details @toggle="readLog">
     <summary>{{ t('settings.logHelp') }}</summary>
     <pre v-if="log" class="path">{{ [...log.lines].reverse().join('\n') }}</pre>

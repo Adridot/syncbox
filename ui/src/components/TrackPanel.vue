@@ -127,6 +127,10 @@ const setup = computed(() => {
         <dt>Rekordbox</dt>
         <dd>{{ t(`trackPanel.applied.${said(facts?.tagged)}`) }}</dd>
       </template>
+      <template v-if="row.work === 'unknown'">
+        <dt>Rekordbox</dt>
+        <dd class="cue">{{ t('trackPanel.applied.unknown') }}</dd>
+      </template>
       <dt>{{ t('trackPanel.state') }}</dt>
       <dd>
         <span v-if="row.work === 'applied'">{{ t('work.applied') }}</span>
@@ -161,11 +165,14 @@ const setup = computed(() => {
         {{ t('events.remove') }}
       </button>
     </div>
-    <template v-if="(row.work === 'ready' && ready) || ['left', 'ignored'].includes(row.work)" #foot>
+    <template v-if="(row.work === 'ready' && ready) || ['left', 'ignored', 'unknown'].includes(row.work)" #foot>
       <template v-if="row.work === 'ready'">
         <button class="btn-primary" @click="emit('review')">{{ t('next.ready', ready) }}</button>
         <span v-if="hidden" class="cue">{{ t('next.hidden', hidden) }}</span>
       </template>
+      <button v-else-if="row.work === 'unknown'" class="btn-primary" @click="status.diagnosing = true">
+        {{ t('recovery.open') }}
+      </button>
       <button v-else-if="row.work === 'left'" class="btn-primary" :disabled="status.recoveryPending" @click="emit('keep')">
         {{ t('events.keep') }}
       </button>

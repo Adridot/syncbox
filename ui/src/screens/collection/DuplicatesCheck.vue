@@ -40,6 +40,7 @@ function resolve(group: DuplicateGroup) {
       loser_content_ids: others,
       fingerprint: check.data?.fingerprint,
     })
+    status.acknowledge()
     return t('collection.duplicates.merged', others.length)
   })
 }

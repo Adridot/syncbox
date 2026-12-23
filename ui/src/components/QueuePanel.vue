@@ -82,6 +82,7 @@ const reasonFor = (row: EventRow) =>
         <p v-if="reasonFor(row)" class="reason">{{ reasonFor(row) }}</p>
       </li>
     </ul>
+    <p v-if="status.recoveryPending" class="cue">{{ t('queue.paused') }}</p>
     <p v-if="failed.length && done" class="dim">{{ t('queue.kept') }}</p>
 
     <details v-if="others.length" @toggle="unfolded = ($event.target as HTMLDetailsElement).open">

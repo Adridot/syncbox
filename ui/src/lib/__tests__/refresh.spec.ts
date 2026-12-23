@@ -1,8 +1,12 @@
 import { mount } from '@vue/test-utils'
-import { expect, test } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, expect, test } from 'vitest'
 import { KeepAlive, defineComponent, h, nextTick, ref } from 'vue'
 
+import { useStatusStore } from '../../stores/status'
 import { useRefreshOnReturn } from '../refresh'
+
+beforeEach(() => setActivePinia(createPinia()))
 
 function makeChild(calls: { count: number }) {
   return defineComponent({
@@ -42,4 +46,16 @@ test('outside keep-alive: degrades to a plain onMounted load', async () => {
   mount(makeChild(calls))
   await nextTick()
   expect(calls.count).toBe(1)
+})
+
+test('an interrupted write that is settled moved links: what shows is read again', async () => {
+  const calls = { count: 0 }
+  mount(makeChild(calls))
+  const status = useStatusStore()
+  status.recoveryPending = true
+  await nextTick()
+  expect(calls.count).toBe(1)
+  status.recoveryPending = false
+  await nextTick()
+  expect(calls.count).toBe(2)
 })

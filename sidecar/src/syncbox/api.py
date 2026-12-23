@@ -184,6 +184,10 @@ class Deps:
         # Latest read per target. Replacing the registry invalidates all reads.
         self.playlist_reads: dict[tuple[str, int], object] = {}
         self.performance_metadata_lock = threading.Lock()
+        # What the last check of an interrupted write found, for the UI: why it
+        # is still blocked, or how it ended, until the engine stops.
+        self.recovery_reason = None
+        self.recovery_result = None
         self._injected_cache = cache  # tests inject a fake snapshot cache
         self._cache = None
         self._cache_db = None
@@ -223,18 +227,50 @@ def recover_links(deps: Deps) -> str:
         # Workers reopen their handles and reclaim interrupted jobs on resume.
         deps.db_generation += 1
         deps.cache().invalidate()
+        operation = link_recovery.describe(deps.conn)
         try:
-            return link_recovery.recover(deps.conn, deps.db_path, deps.storage_root)
+            outcome, reason = link_recovery.recover(deps.conn, deps.db_path, deps.storage_root)
         except Exception as exc:  # noqa: BLE001 - keep explicit restore available if verification fails
             # A verifier failure must leave the restore endpoint reachable.
-            log.error("Could not verify interrupted links (%s)", type(exc).__name__)
-            return "blocked"
+            log.error("Could not verify interrupted links (%s)", link_recovery.where(exc))
+            outcome, reason = "blocked", "unreadable"
+        deps.recovery_reason = reason
+        if outcome != "blocked":
+            _settled(deps, outcome, operation)
+        return outcome
+
+
+def _settled(deps: Deps, state: str, operation: dict, **counts) -> None:
+    """Keep how an interrupted write ended for the UI, and in the log. There,
+    which one it was, without its name or its titles."""
+    deps.recovery_reason = None
+    deps.recovery_result = {"state": state, "reason": None, **counts, **operation}
+    log.info(
+        "Interrupted write settled state=%s kind=%s event_id=%s at=%s tracks=%d%s",
+        state, operation["kind"], operation["event_id"], operation["at"], operation["tracks"],
+        "".join(f" {key}={n}" for key, n in counts.items()),
+    )
+
+
+def _recovery_status(deps: Deps) -> dict:
+    """The interrupted write the UI has to explain, still open or just settled."""
+    if link_recovery.pending(deps.conn):
+        reason = deps.recovery_reason
+        return {
+            "link_recovery_pending": True,
+            "link_recovery": {
+                "state": "blocked" if reason else "pending",  # pending = not checked yet
+                "reason": reason,
+                **link_recovery.describe(deps.conn),
+            },
+        }
+    return {"link_recovery": deps.recovery_result} if deps.recovery_result else {}
 
 
 def _require_recovered_links(deps: Deps) -> None:
     if recover_links(deps) == "blocked":
         raise link_recovery.LinkRecoveryRequired(
-            "Close Rekordbox, reconnect the original drive and restart Syncbox. "
+            "Close Rekordbox, reconnect the original drive and check again. "
             "If the links still cannot be verified, review the paired backups in Settings."
         )
 
@@ -574,6 +610,16 @@ def _error_response(exc) -> JSONResponse | None:
 SLOW_REQUEST_SECONDS = 0.5
 
 
+def _refusal(response) -> str:
+    """The reason code of a refused request, for the log. A message that is not
+    a code stays out of it: it can quote a title or a path."""
+    if response.status_code < 400:
+        return ""
+    body = json.loads(response.body)
+    message = str(body.get("message"))
+    return f" {message if re.fullmatch('[a-z]+(_[a-z]+)+', message) else body.get('error')}"
+
+
 def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
     """Run the sync handler in the threadpool, acquiring the app-wide lock
     unless it owns its lock sections. Return JSON payload or (status, payload)."""
@@ -584,13 +630,15 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
         elapsed = time.monotonic() - started
         # The usage record: which actions run, how long, how they end. The
         # route PATTERN only - never a name, a title or a path of the user's.
-        if request.method != "GET" or elapsed >= SLOW_REQUEST_SECONDS:
+        refusal = _refusal(response)
+        if request.method != "GET" or refusal or elapsed >= SLOW_REQUEST_SECONDS:
             log.info(
-                "%s %s %d %d ms",
+                "%s %s %d %d ms%s",
                 request.method,
                 path,
                 response.status_code,
                 elapsed * 1000,
+                refusal,
             )
         return response
 
@@ -619,7 +667,8 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
             preview = handler in (events_delete, events_tracks_remove) and body.get("dry_run", True)
             writes = (
                 request.method not in ("GET", "HEAD")
-                and handler not in (doctor_links_recover, doctor_restore, settings_export, data_export)
+                and handler not in (
+                    doctor_links_recover, doctor_links_accept, doctor_restore, settings_export, data_export)
                 and not preview
             )
             if owns_lock:
@@ -627,23 +676,26 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False):
                     with deps.lock:
                         _require_recovered_links(deps)
                 return handler(deps, request, body)
+            sends = handler in (duplicates_resolve, library_apply, events_apply, events_reapply)
             with deps.lock:
+                told = deps.recovery_result
                 if writes:
                     _require_recovered_links(deps)
                 try:
-                    return handler(deps, request, body)
+                    result = handler(deps, request, body)
                 except Exception as exc:
                     # The collection commit may already be durable. Report
-                    # the pending verification instead of inviting a replay.
-                    if (
-                        handler in (duplicates_resolve, library_apply, events_apply, events_reapply)
-                        and link_recovery.pending(deps.conn)
-                    ):
-                        log.warning("Interrupted %s (%s)", path, type(exc).__name__)
-                        raise link_recovery.LinkRecoveryRequired(
-                            "The collection write was interrupted. Verify the pending links."
-                        ) from exc
+                    # the pending verification instead of inviting a replay:
+                    # the message is the code of "nobody knows yet", never of
+                    # "nothing was done".
+                    if sends and link_recovery.pending(deps.conn):
+                        log.warning("Interrupted %s (%s)", path, link_recovery.where(exc))
+                        raise link_recovery.LinkRecoveryRequired("link_write_interrupted") from exc
                     raise
+                # a later write makes an outcome told before it old news
+                if sends and deps.recovery_result is told:
+                    deps.recovery_result = None
+                return result
 
         try:
             result = await run_in_threadpool(work)
@@ -1127,7 +1179,7 @@ def status_get(deps, request, body):
         else {"pending": False, "result": None}
     )
     with deps.lock:
-        pending = link_recovery.pending(deps.conn)
+        recovery = _recovery_status(deps)
         paths = {key: deps.settings.get(key) for key in _PATH_SETTINGS}
     return {
         "rb_open": process_guard.is_rekordbox_running(),
@@ -1135,7 +1187,7 @@ def status_get(deps, request, body):
         "unavailable_paths": [
             key for key, path in paths.items() if path and _path_setting_error(key, path)
         ],
-        **({"link_recovery_pending": True} if pending else {}),
+        **recovery,
         "spotify_connected": connected,
         "spotify_authorization_pending": authorization["pending"],
         "spotify_authorization_result": authorization["result"],
@@ -1705,7 +1757,7 @@ def events_refresh(deps, request, body):
 
 def events_match(deps, request, body):
     event = _get_event(deps, request.path_params["event_id"])
-    _require_rekordbox(deps)
+    _require_paths(deps)
     tracks = events_service.match_event_tracks(
         deps.conn, event, deps.cache(), deps.storage_root
     )
@@ -1718,9 +1770,11 @@ def _try_match_event(deps, event):
     add, playlist import, claim — and (client-side) when the event opens or
     Rekordbox closes. Reads the cached snapshot only, so it runs with
     Rekordbox open too. Best-effort BY DESIGN: the mutation already
-    succeeded; a matcher failure (Rekordbox not configured yet, snapshot
-    error) leaves rows 'missing', re-attempted on the next trigger."""
+    succeeded; a matcher failure (Rekordbox not configured yet, drive
+    unplugged, snapshot error) leaves the rows as they are, re-attempted on
+    the next trigger."""
     try:
+        _require_paths(deps)
         return events_service.match_event_tracks(
             deps.conn, event, deps.cache(), deps.storage_root
         )
@@ -1771,25 +1825,44 @@ def events_unlisted(deps, request, body):
     }
 
 
+def _require_paths(deps: Deps) -> None:
+    """An unplugged drive says nothing about the tracks: stop before any of
+    them is taken for missing."""
+    _require_rekordbox(deps)
+    for key, code in (
+        ("storage_root", "storage_unavailable"), ("rekordbox_db_path", "database_unavailable")
+    ):
+        if _path_setting_error(key, deps.settings.get(key)):
+            raise ConflictError(code)
+
+
+def _require_collection(deps: Deps) -> None:
+    """To settle an interrupted write, only the collection has to be there. A
+    music folder lost for good must not close the only way out: its files are
+    shown as missing. The code differs: nothing is said of what was written."""
+    _require_rekordbox(deps)
+    if _path_setting_error("rekordbox_db_path", deps.db_path):
+        raise ConflictError("link_collection_unavailable")
+
+
 def _events_apply(deps, request, body, *, only_delta: bool):
     event = _get_event(deps, request.path_params["event_id"])
-    if "review" in body:
-        # The route holds deps.lock through apply_event. Check the full delta,
-        # including a changed recording or staged file at the same track ID.
-        current = {key: event[key] for key in ("name", "default_tag", "created_at")}
-        current["tracks"] = [
-            dict(row)
-            for row in deps.conn.execute(
-                "SELECT id, status, content_id, staging_file_path FROM event_tracks "
-                "WHERE event_id = ? AND status IN ('matched', 'ready') ORDER BY id",
-                (event["id"],),
-            )
-        ]
-        review = body["review"]
-        # Python considers True equal to 1, but a boolean is not a track ID.
-        if review != current or any(type(t["id"]) is not int for t in review["tracks"]):
-            raise StaleSnapshotError("the event or its tracks changed since review")
-    _require_rekordbox(deps)
+    _require_paths(deps)
+    # The route holds deps.lock through apply_event. Check the full delta,
+    # including a changed recording or staged file at the same track ID.
+    current = {key: event[key] for key in ("name", "default_tag", "created_at")}
+    current["tracks"] = [
+        dict(row)
+        for row in deps.conn.execute(
+            "SELECT id, status, content_id, staging_file_path FROM event_tracks "
+            "WHERE event_id = ? AND status IN ('matched', 'ready') ORDER BY id",
+            (event["id"],),
+        )
+    ]
+    review = body.get("review")
+    # Python considers True equal to 1, but a boolean is not a track ID.
+    if review != current or any(type(t["id"]) is not int for t in review["tracks"]):
+        raise StaleSnapshotError("the event or its tracks changed since review")
     with _Progress(deps.bus, "events.reapply" if only_delta else "events.apply") as progress:
         progress.publish(0, 1)
         result = events_service.apply_event(
@@ -3079,6 +3152,8 @@ def _replace_app_database(deps):
     finally:
         deps.conn = appdb.open_app_db(deps.app_db_path)
         deps.settings = Settings(deps.conn)
+        # what was found concerned the database that is gone
+        deps.recovery_reason = deps.recovery_result = None
         deps._cache = None
         deps._cache_db = None
 
@@ -3282,6 +3357,38 @@ def performances_export_playlist(deps, request, body):
 
 def doctor_links_recover(deps, request, body):
     return {"status": recover_links(deps)}
+
+
+def doctor_links_review(deps, request, body):
+    """The tracks of an interrupted write as Rekordbox holds them now. Reads
+    only, so it works with Rekordbox open: the user can look there too."""
+    _require_collection(deps)
+    if not link_recovery.pending(deps.conn):
+        raise StaleSnapshotError("the interrupted write is already settled")
+    try:
+        return link_recovery.review(deps.conn, deps.db_path, deps.storage_root)
+    except link_recovery.Blocked as exc:
+        raise ConflictError("link_journal_unreadable") from exc
+
+
+def doctor_links_accept(deps, request, body):
+    """Settle it on the word of the user, once no proof is possible:
+    {token, choices: {id: true if it is the right track, linked as sent}}."""
+    token, choices = _require(body, "token"), _require(body, "choices")
+    if not isinstance(choices, dict):
+        raise ValueError("field 'choices' must give an answer for each track")
+    _require_collection(deps)
+    status = recover_links(deps)
+    if status != "blocked":
+        return {"status": status}  # a proof is worth more than an opinion
+    operation = link_recovery.describe(deps.conn)
+    try:
+        kept, left = link_recovery.accept(
+            deps.conn, deps.db_path, deps.storage_root, token, choices)
+    except link_recovery.Blocked as exc:
+        raise ConflictError("link_journal_unreadable") from exc
+    _settled(deps, "accepted", operation, kept=kept, left=left)
+    return {"status": "accepted"}
 
 
 def doctor_backups(deps, request, body):
@@ -3620,6 +3727,8 @@ def routes(deps: Deps) -> list[Route]:
         r("/api/data/export", data_export, ["POST"]),
         r("/api/data/import", data_import, ["POST"]),
         r("/api/doctor/links/recover", doctor_links_recover, ["POST"]),
+        r("/api/doctor/links/review", doctor_links_review, ["GET"]),
+        r("/api/doctor/links/accept", doctor_links_accept, ["POST"]),
         r("/api/doctor/backups", doctor_backups, ["GET"]),
         r("/api/doctor/backups/{name}/restore", doctor_restore, ["POST"]),
         r("/api/doctor/logs", doctor_logs, ["GET"]),
