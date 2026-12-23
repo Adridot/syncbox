@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api, setMutationBlockedHook } from '../../api/client'
-import { DOWN_AFTER_FAILURES, RETRY_DELAY_MS, useStatusStore } from '../status'
+import { DOWN_AFTER_FAILURES, OPEN_POLL_INTERVAL_MS, RETRY_DELAY_MS, useStatusStore } from '../status'
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -83,6 +83,23 @@ test('a refusal because of an interrupted write pauses the writes at once', asyn
     url.endsWith('/status') ? new Promise(() => {}) : Response.json({ error: 'link_recovery_required', message: 'x' }, { status: 409 }))
   await expect(api.post('/api/library/apply')).rejects.toThrow()
   expect(status.recoveryPending).toBe(true)
+  setMutationBlockedHook(null)
+})
+
+test('the buttons come back seconds after Rekordbox quits, without a poll while it is closed', async () => {
+  let rb_open = true
+  const fetch = vi.fn(async () => Response.json({ rb_open }))
+  vi.stubGlobal('fetch', fetch)
+  const status = useStatusStore()
+  status.start()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(status.rbOpen).toBe(true)
+  rb_open = false
+  await vi.advanceTimersByTimeAsync(OPEN_POLL_INTERVAL_MS)
+  expect(status.rbOpen).toBe(false)
+  const asked = fetch.mock.calls.length
+  await vi.advanceTimersByTimeAsync(2 * OPEN_POLL_INTERVAL_MS)
+  expect(fetch).toHaveBeenCalledTimes(asked)
   setMutationBlockedHook(null)
 })
 

@@ -233,6 +233,11 @@ textarea {
 ::placeholder {
   color: var(--text-dim);
 }
+/* WebKit fills an empty date with today, in grey: it reads as a date that is
+   set. Hidden until one types in it; what is half typed stays in sight. */
+input[type='date'].unset:not(:focus-within, :invalid)::-webkit-datetime-edit {
+  opacity: 0;
+}
 .icon-field {
   position: relative;
 }
@@ -315,10 +320,10 @@ input[type='radio'] {
   .split {
     grid-template-columns: 236px minmax(0, 1fr);
   }
-  .split:has(.side-panel) {
+  .split.with-panel {
     grid-template-columns: minmax(0, 1fr);
   }
-  .split:has(.side-panel) > .split-list {
+  .split.with-panel > .split-list {
     display: none;
   }
 }

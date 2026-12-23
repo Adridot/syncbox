@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // What one looks at beside the list, without leaving it: nothing is covered,
 // the list stays usable. Only one is open at a time; Escape closes it.
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import Icon from './Icon.vue'
@@ -11,6 +12,16 @@ const emit = defineEmits<{ close: [] }>()
 const close = () => props.busy || emit('close')
 const { t } = useI18n()
 
+/* In a small window the list steps aside (base.css). Said by a class: WebKit
+   does not always look at a :has() again once the panel is gone. */
+const panel = ref<HTMLElement | null>(null)
+let split: Element | null | undefined
+onMounted(() => {
+  split = panel.value?.closest('.split')
+  split?.classList.add('with-panel')
+})
+onBeforeUnmount(() => split?.classList.remove('with-panel'))
+
 function onEscape(event: KeyboardEvent) {
   // a menu opened from here closes first
   if (!(event.target as Element).closest('[popover]')) close()
@@ -18,7 +29,7 @@ function onEscape(event: KeyboardEvent) {
 </script>
 
 <template>
-  <aside class="side-panel" tabindex="-1" :aria-label="title" @keydown.esc.stop="onEscape">
+  <aside ref="panel" class="side-panel" tabindex="-1" :aria-label="title" @keydown.esc.stop="onEscape">
     <header>
       <span class="cut">{{ title }}</span>
       <button

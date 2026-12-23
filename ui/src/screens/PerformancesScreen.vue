@@ -246,7 +246,13 @@ const marks = computed(
   <div class="split">
     <aside class="split-list" :aria-label="t('nav.performances')">
       <div class="split-head">
-        <select ref="size" v-model.number="atLeast" :aria-label="t('performances.filters')">
+        <!-- nothing is counted yet: "(0)" would be wrong, and its place is kept -->
+        <select
+          ref="size"
+          v-model.number="atLeast"
+          :style="{ visibility: performances ? undefined : 'hidden' }"
+          :aria-label="t('performances.filters')"
+        >
           <option v-for="least in SIZES" :key="least" :value="least">
             {{ t('performances.atLeast', { size: least, n: countOf(least) }) }}
           </option>
@@ -324,8 +330,12 @@ const marks = computed(
           {{ t('performances.usb') }}
           <label class="check">
             {{ t('performances.playedOn') }}
+            <!-- memo: the list is read again every 30 s, and would undo a date
+                 that is being typed -->
             <input
+              v-memo="[detail.id, detail.played_on]"
               type="date"
+              :class="{ unset: !detail.played_on }"
               :value="detail.played_on"
               min="2000-01-01"
               :max="detail.started_at.slice(0, 10)"

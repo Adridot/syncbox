@@ -9,7 +9,16 @@ import {
   observeElementRect,
   useVirtualizer,
 } from '@tanstack/vue-virtual'
-import { type ComponentPublicInstance, type Ref, computed, inject, onActivated, onDeactivated, ref } from 'vue'
+import {
+  type ComponentPublicInstance,
+  type Ref,
+  computed,
+  inject,
+  onActivated,
+  onDeactivated,
+  ref,
+  watch,
+} from 'vue'
 import { matchedRouteKey, onBeforeRouteLeave } from 'vue-router'
 
 /** The height of a one-line row, `--row` in tokens.css. */
@@ -88,6 +97,10 @@ export function useVirtualRows<T extends { id: number | string }>(
     if (el instanceof Element && el.getBoundingClientRect().height > 0)
       virtualizer.value.measureElement(el)
   }
+  /* The rows a list is born with get their ref before the list is in the
+     document, with no height yet: a panel that never renders again would keep
+     the estimate, and draw its taller rows over each other. */
+  watch(bodyEl, (el) => el?.querySelectorAll('[data-index]').forEach(measure), { flush: 'post' })
 
   /** Where the user is in the list: a row and how far it is from the top. An
       offset in pixels alone would be wrong once the list is filtered. */

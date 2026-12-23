@@ -42,7 +42,7 @@ def test_main_window_uses_native_dark_overlay_chrome():
     assert window["hiddenTitle"] is True
     assert window["theme"] == "Dark"
     assert window["backgroundColor"] == "#1a1b1f"
-    assert window["trafficLightPosition"] == {"x": 16, "y": 18}
+    assert window["trafficLightPosition"] == {"x": 16, "y": 28}
     assert window.get("transparent", False) is False
     assert configuration["app"].get("macOSPrivateApi", False) is False
 

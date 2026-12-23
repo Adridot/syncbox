@@ -215,7 +215,7 @@ const pickedEvents = computed(
 </template>
 
 <style scoped>
-.split:not(:has(.side-panel)) {
+.split:not(.with-panel) {
   grid-template-columns: 190px minmax(0, 1fr);
 }
 @media (min-width: 1101px) {

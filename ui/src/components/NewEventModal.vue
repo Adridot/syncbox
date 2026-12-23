@@ -90,6 +90,7 @@ async function save() {
           id="event-day"
           v-model="day"
           class="day"
+          :class="{ unset: !day }"
           type="date"
           aria-describedby="event-day-help"
         />

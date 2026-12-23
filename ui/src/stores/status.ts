@@ -1,6 +1,7 @@
 /* What the engine says of the outside world: is Rekordbox open, is Spotify
-   connected. Read every 30 s, when the window comes back to the front, and
-   after any refusal because Rekordbox is open. Every button that writes to
+   connected. Read every 30 s, every 5 s while Rekordbox is open (its buttons
+   wait for it to quit), when the window comes back to the front, and after any
+   refusal because Rekordbox is open. Every button that writes to
    Rekordbox reads it here. */
 
 import { defineStore } from 'pinia'
@@ -39,6 +40,7 @@ export interface Recovery {
 export type UnavailablePath = 'storage_root' | 'rekordbox_db_path'
 
 export const POLL_INTERVAL_MS = 30_000
+export const OPEN_POLL_INTERVAL_MS = 5_000
 /** The frozen sidecar measured 8.2 s on its first cold start. Quick retries
     give it a 12 s startup window; the shell event still reports exhausted
     restarts immediately. */
@@ -126,6 +128,9 @@ export const useStatusStore = defineStore('status', {
       onBackendDown((reason) => this.setBackendDown(true, reason))
       window.addEventListener('focus', () => void this.refresh())
       setInterval(() => void this.refresh(), POLL_INTERVAL_MS)
+      setInterval(() => {
+        if (this.rbOpen) void this.refresh()
+      }, OPEN_POLL_INTERVAL_MS)
       void this.refresh()
     },
     setBackendDown(down: boolean, reason: string | null = null) {

@@ -37,6 +37,6 @@
   --control: 28px;
   --row: 44px; /* ROW_HEIGHT in lib/virtualRows.ts */
   --top-chrome-height: 52px;
-  --traffic-light-clearance: 80px;
+  --traffic-light-clearance: 90px;
   --shadow: 0 10px 34px rgb(0 0 0 / 0.5);
 }

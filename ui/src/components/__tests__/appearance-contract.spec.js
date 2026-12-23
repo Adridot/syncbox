@@ -34,7 +34,7 @@ test('scrollbars keep the native behaviour, only their colour is ours', () => {
 
 test('the title bar leaves room for the buttons of the window', () => {
   expect(tokensCss).toMatch(/--top-chrome-height:\s*52px\s*;/)
-  expect(tokensCss).toMatch(/--traffic-light-clearance:\s*80px\s*;/)
+  expect(tokensCss).toMatch(/--traffic-light-clearance:\s*90px\s*;/)
   const bar = read('src/components/TitleBar.vue').match(/\.titlebar\s*\{([^}]*)\}/s)[1]
   expect(bar).toContain('height: var(--top-chrome-height);')
   expect(bar).toContain('var(--traffic-light-clearance)')
@@ -61,4 +61,9 @@ test('the arrow to Spotify never relies on :hover or opacity to hide', () => {
   expect(styles).not.toMatch(/\.hover-reveal:hover/)
   expect(attribution).not.toMatch(/opacity\s*:/)
   expect(attribution).toMatch(/<svg\s[^>]*v-if="shown"/s)
+})
+
+test('no layout waits for :has() to notice that a panel closed', () => {
+  // WKWebView keeps the old answer: the list stayed hidden in a small window
+  expect(styles).not.toMatch(/:has\(\.side-panel\)/)
 })

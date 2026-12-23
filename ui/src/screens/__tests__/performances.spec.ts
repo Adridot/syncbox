@@ -105,10 +105,18 @@ test('a star is one press away, and is said to assistive tools', async () => {
 })
 
 test('a gig copied from a USB stick says its date is unknown, and takes the real one', async () => {
-  const { wrapper, calls } = await open([gig(1, { bulk_import: 1, name: 'Village fair' })])
+  const copied = gig(1, { bulk_import: 1, name: 'Village fair' })
+  const { wrapper, calls } = await open([copied], {}, { 'PATCH /api/performances/1': { ...copied, favorite: 1 } })
   expect(wrapper.get('.split-item').text()).toContain('no date')
   expect(wrapper.get('.detail-head .soft').text()).toBe('80 tracks') // neither day nor hours
   const day = wrapper.get<HTMLInputElement>('input[type="date"]')
+  expect(day.classes()).toContain('unset') // WebKit would show today
+  // the screen changes around it, as it does every 30 s: what is typed stays
+  day.element.value = '2026-08-01'
+  await wrapper.get('[aria-label="Add to favorites"]').trigger('click')
+  await flushPromises()
+  expect(day.element.value).toBe('2026-08-01')
+  calls.length = 0
   // typing 2026 goes through the year 2, a date like any other
   day.element.value = '0002-08-01'
   await day.trigger('change')
@@ -119,6 +127,7 @@ test('a gig copied from a USB stick says its date is unknown, and takes the real
 
   const dated = await open([gig(1, { bulk_import: 1, played_on: '2026-08-01' })])
   expect(dated.wrapper.get('.split-item').text()).toContain('Saturday, August 1')
+  expect(dated.wrapper.get('input[type="date"]').classes()).not.toContain('unset')
 })
 
 test('the event played that night gives its name in one click', async () => {
@@ -191,12 +200,14 @@ test('the export says where, in which order and what stays out, then sends that 
   await panel.get('[aria-label="Close the panel"]').trigger('click')
   await wrapper.findAll('.split-item')[1].trigger('click')
   expect(wrapper.find('.side-panel').exists()).toBe(true)
+  expect(wrapper.get('.split').classes()).toContain('with-panel') // in a small window the list is aside
   expect(posts(calls).map((call) => call.body)).toEqual([{ plan: reviewed }])
   answer({ playlist: '2026-10-10 - Mine', folder: 'Historiques', tracks: 3 })
   await flushPromises()
   expect(wrapper.get('.notice').text()).toContain(
     'Playlist “2026-10-10 - Mine” created in the folder “Historiques”, with 3 tracks.')
   expect(wrapper.find('.side-panel').exists()).toBe(false)
+  expect(wrapper.get('.split').classes()).not.toContain('with-panel') // and it is back
   expect(wrapper.find('.mark').exists()).toBe(false)
   expect(wrapper.findAll('.split-item')[0].attributes('aria-current')).toBe('true')
 })

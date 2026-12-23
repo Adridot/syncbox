@@ -1041,7 +1041,7 @@ h1 {
   display: none;
 }
 @media (max-width: 1100px) {
-  .event:has(.side-panel) .switch {
+  .with-panel .switch {
     display: inline-flex;
   }
 }
