@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api, setMutationBlockedHook } from '../../api/client'
-import { DOWN_AFTER_FAILURES, useStatusStore } from '../status'
+import { DOWN_AFTER_FAILURES, RETRY_DELAY_MS, useStatusStore } from '../status'
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -39,6 +39,19 @@ test('startup grace: backend-down only after sustained failures, and one success
   expect(status.spotifyConnected).toBe(true)
   expect(status.spotifyAuthorizationPending).toBe(false)
   expect(status.spotifyAuthorizationResult).toBeNull()
+})
+
+test('several failures at once leave one retry, so the startup window keeps its length', async () => {
+  const fetch = vi.fn().mockRejectedValue(new TypeError('refused'))
+  vi.stubGlobal('fetch', fetch)
+  const status = useStatusStore()
+  // boot, the window coming to the front, a dialog that asks
+  await Promise.all([status.refresh(), status.refresh(), status.refresh()])
+  for (let retries = 1; retries <= 3; retries += 1) {
+    await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS)
+    expect(fetch).toHaveBeenCalledTimes(3 + retries)
+  }
+  expect(status.backendDown).toBe(false)
 })
 
 test('shell lifecycle reason is preserved for the backend-down overlay', () => {

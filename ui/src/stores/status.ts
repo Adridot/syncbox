@@ -47,6 +47,8 @@ export const RETRY_DELAY_MS = 800
 
 let asked = 0
 let answered = 0
+/** one for the app: failures that overlap must not each start their own */
+let retry: ReturnType<typeof setTimeout> | undefined
 
 export const useStatusStore = defineStore('status', {
   state: () => ({
@@ -95,7 +97,10 @@ export const useStatusStore = defineStore('status', {
             this.backendDownReason = 'unreachable'
           }
           // fast retry during the grace window (startup boot, blips)
-          else setTimeout(() => void this.refresh(), RETRY_DELAY_MS)
+          else {
+            clearTimeout(retry)
+            retry = setTimeout(() => void this.refresh(), RETRY_DELAY_MS)
+          }
         }
         /* ApiError: sidecar alive but unhappy — keep the last known status */
       }
