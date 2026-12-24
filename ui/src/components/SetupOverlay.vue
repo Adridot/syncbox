@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '../stores/settings'
 import FolderFields from './FolderFields.vue'
 import LanguageSelect from './LanguageSelect.vue'
+import Logo from './Logo.vue'
 import SpotifyAccount from './SpotifyAccount.vue'
 
 const { t } = useI18n()
@@ -17,7 +18,7 @@ const settings = useSettingsStore()
     <div class="drag" data-tauri-drag-region />
     <div class="page">
       <header>
-        <img src="../assets/logo.png" alt="" width="40" height="40" />
+        <Logo width="40" height="40" />
         <h1>{{ t('setup.title') }}</h1>
         <LanguageSelect />
       </header>

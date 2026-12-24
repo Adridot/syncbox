@@ -165,11 +165,6 @@ PROJECT_ASSET_SPECS = (
         "Contents/MacOS/syncbox-shell",
         "embedded-exact-bytes",
     ),
-    (
-        "ui/src/assets/logo.png",
-        "Contents/MacOS/syncbox-shell",
-        "embedded-exact-bytes",
-    ),
 )
 
 

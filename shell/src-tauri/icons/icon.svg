@@ -1,0 +1,16 @@
+<!-- Source of every icon in this folder: the bars of ui/src/components/Logo.vue
+     on the macOS icon grid. After a change, from this folder:
+       for s in 32 64 128; do rsvg-convert -w $s icon.svg -o ${s}x$s.png; done
+       rsvg-convert -w 256 icon.svg -o 128x128@2x.png
+       mkdir i.iconset; for s in 16 32 128 256 512; do
+         rsvg-convert -w $s icon.svg -o i.iconset/icon_${s}x$s.png
+         rsvg-convert -w $((s * 2)) icon.svg -o i.iconset/icon_${s}x$s@2x.png; done
+       iconutil -c icns -o icon.icns i.iconset; rm -r i.iconset -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <rect x="102" y="102" width="820" height="820" rx="184" fill="#1a1b1f" stroke="#35373e" stroke-width="4" />
+  <path
+    transform="translate(242 242) scale(18) skewX(-11) translate(2.8 0)"
+    d="M2.6 11v8M7.6 6.5v17M12.6 2.5v25M17.6 8v14M22.6 4.5v21M27.6 10v10"
+    fill="none" stroke="#88e7c7" stroke-width="3.2" stroke-linecap="round"
+  />
+</svg>

@@ -3,9 +3,10 @@ import { expect, test } from 'vitest'
 import nights from '../../../../sidecar/tests/demo/nights.json'
 import { event, eventTrack } from '../../__tests__/engine'
 import type { MissingEntry } from '../../api/types'
+import { i18n } from '../../i18n'
 import type { AcquisitionState } from '../acquisition'
 import { orderEvents } from '../eventList'
-import { type EventRow, type Work, nextAction, shownAs, visibleRows, workOf } from '../eventWork'
+import { type EventRow, type Work, nextAction, nextLabel, shownAs, visibleRows, workOf } from '../eventWork'
 
 const lead = (available: boolean) => ({ acquisition: { provider: 'deezer', available } }) as MissingEntry
 const work = (status: string, available = false, download?: AcquisitionState) =>
@@ -36,6 +37,26 @@ test('one next thing to do: what failed, what runs alone, what to choose, then t
   // choosing and finding are done one track at a time, a batch as a whole
   expect(nextAction(rows('choose', 'choose'))!.rows).toHaveLength(1)
   expect(nextAction(rows('ready', 'ready'))!.rows).toHaveLength(2)
+})
+
+test('the button counts what waits for the user, and still opens the first one', () => {
+  const says = (...works: Work[]) => {
+    const action = nextAction(rows(...works))!
+    expect(action.rows).toHaveLength(1)
+    return nextLabel(action, () => ({}) as MissingEntry)
+  }
+  const { locale } = i18n.global
+  const before = locale.value
+  locale.value = 'fr'
+  expect(says('find', 'applied')).toBe('Trouver 1 titre manquant')
+  expect(says('find', 'find', 'find')).toBe('Trouver 3 titres manquants')
+  expect(says('choose', 'find')).toBe('Choisir 1 version')
+  expect(says('choose', 'choose')).toBe('Choisir 2 versions')
+  locale.value = 'en'
+  expect(says('find')).toBe('Find 1 missing track')
+  expect(says('find', 'find')).toBe('Find 2 missing tracks')
+  expect(says('choose', 'choose')).toBe('Pick 2 versions')
+  locale.value = before
 })
 
 test('the demo night: Mirage is found by its title, its artist or its number', () => {

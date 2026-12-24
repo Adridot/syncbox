@@ -332,7 +332,6 @@ def test_project_assets_are_complete_and_source_hashed():
     assert {item["source_path"] for item in base} == {
         "shell/src-tauri/icons/icon.icns",
         "shell/src-tauri/icons/128x128@2x.png",
-        "ui/src/assets/logo.png",
     }
     for item in base:
         source = REPO / item["source_path"]

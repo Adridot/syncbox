@@ -5931,7 +5931,7 @@
         "embedding": "bundle-file",
         "license": "MIT",
         "provenance": "owner-confirmed original Syncbox project asset",
-        "sha256": "8ed06a3b22066a79363b4c468e25e4342bc50d72dd40294a48fa94764dd386e9",
+        "sha256": "180be746c09c0d96e3cdd8e85cd0b6978afa3e25019c65374679a2a6c4286d7c",
         "source": "https://github.com/Adridot/syncbox/blob/v0.2.2/shell/src-tauri/icons/icon.icns",
         "source_path": "shell/src-tauri/icons/icon.icns"
       },
@@ -5940,18 +5940,9 @@
         "embedding": "embedded-exact-bytes",
         "license": "MIT",
         "provenance": "owner-confirmed original Syncbox project asset",
-        "sha256": "d9473e29049286b8f3669887a07367afaf48e9b5084461c58c0aa65fa6308e72",
+        "sha256": "d44511110c73d1e940cccba84ef5844f2339f04a0128d4118fa955561b580ad6",
         "source": "https://github.com/Adridot/syncbox/blob/v0.2.2/shell/src-tauri/icons/128x128@2x.png",
         "source_path": "shell/src-tauri/icons/128x128@2x.png"
-      },
-      {
-        "artifact_path": "Contents/MacOS/syncbox-shell",
-        "embedding": "embedded-exact-bytes",
-        "license": "MIT",
-        "provenance": "owner-confirmed original Syncbox project asset",
-        "sha256": "d759086f68b22933562da4380ac7b27e91de4b3bec996dd070f7bd2d8e428672",
-        "source": "https://github.com/Adridot/syncbox/blob/v0.2.2/ui/src/assets/logo.png",
-        "source_path": "ui/src/assets/logo.png"
       }
     ],
     "license": "MIT",
