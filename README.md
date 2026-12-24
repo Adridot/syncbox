@@ -1,4 +1,3 @@
-<p align="center"><img alt="" src="shell/src-tauri/icons/128x128@2x.png" width="96" height="96"></p>
 <h1 align="center">Syncbox</h1>
 
 <p align="center">

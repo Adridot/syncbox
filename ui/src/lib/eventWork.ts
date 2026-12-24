@@ -108,8 +108,6 @@ export function visibleRows<Track extends Pick<EventTrack, 'title' | 'artist' | 
 
 export interface NextAction<Row = EventRow> {
   kind: 'failed' | 'get' | 'choose' | 'ready' | 'find'
-  /** how many wait for it, even when `rows` holds only the first one */
-  n: number
   rows: Row[]
 }
 export const NEXT_ICONS: Record<NextAction['kind'], IconName> = {
@@ -129,20 +127,20 @@ export function nextAction<Row extends { work: Work }>(rows: Row[]): NextAction<
     const waiting = of(kind)
     if (!waiting.length || (kind === 'get' && busy) || (kind === 'ready' && busy)) continue
     // one title at a time where the user has to look at it
-    return { kind, n: waiting.length, rows: kind === 'choose' || kind === 'find' ? [waiting[0]] : waiting }
+    return { kind, rows: kind === 'choose' || kind === 'find' ? [waiting[0]] : waiting }
   }
   return null
 }
 
 /** What the button of the next thing says. */
 export function nextLabel<Track extends { title: string | null }>(
-  { kind, n, rows }: NextAction<{ track: Track }>,
+  { kind, rows }: NextAction<{ track: Track }>,
   leadFor: (track: Track) => MissingEntry,
 ): string {
   const { t } = i18n.global
-  const named = { n, title: rows[0].track.title || t('track.untitled') }
+  const named = { n: rows.length, title: rows[0].track.title || t('track.untitled') }
   const deezer = kind === 'get' && rows.every(({ track }) => leadFor(track).acquisition?.provider === 'deezer')
-  return t(deezer ? 'next.getDeezer' : `next.${kind}`, named, n)
+  return t(deezer ? 'next.getDeezer' : `next.${kind}`, named, rows.length)
 }
 
 /** How many rows wait for each thing. */

@@ -144,7 +144,7 @@ export const en = {
     get: 'Download {n} track | Download {n} tracks',
     getDeezer: 'Download {n} track via Deezer | Download {n} tracks via Deezer',
     choose: 'Compare {title}',
-    find: 'Find {n} missing track | Find {n} missing tracks',
+    find: 'Find {title}',
     ready: 'Review {n} track to send | Review {n} tracks to send',
     busy: 'Downloading {n} track… | Downloading {n} tracks…',
   },
