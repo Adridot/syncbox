@@ -10,7 +10,7 @@ from syncbox import web_audio
 
 def archive(tmp_path, monkeypatch, *, protocol=1):
     path = tmp_path / 'fixture.zip'
-    check = {'result': 'ok', 'protocol_version': protocol, 'versions': {'yt-dlp': '2026.8.19', 'yt-dlp-ejs': '0.8.0'}, 'ffmpeg': 'ffmpeg version 9.0.1', 'deno': 'deno 2.9.5 (stable, release, aarch64-apple-darwin)'}
+    check = {'result': 'ok', 'protocol_version': protocol, 'versions': {'yt-dlp': '2026.12.12', 'yt-dlp-ejs': '0.8.0'}, 'ffmpeg': 'ffmpeg version 9.1', 'deno': 'deno 2.9.10 (stable, release, aarch64-apple-darwin)'}
     with zipfile.ZipFile(path, 'w') as zipped:
         item = zipfile.ZipInfo(f'{web_audio.NAME}/{web_audio.NAME}')
         item.external_attr = (stat.S_IFREG | 0o755) << 16

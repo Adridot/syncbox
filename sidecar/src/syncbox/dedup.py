@@ -5,7 +5,7 @@ Uses the D19 normalization pipeline from matching.py - never a local fork.
 """
 
 from bisect import bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import combinations
 
 from rapidfuzz import fuzz, process
@@ -28,7 +28,6 @@ class DuplicateGroup:
     confidence: int
     method: str  # isrc | fuzzy
     warning: bool = False  # incompatible evidence prevents resolution
-    reasons: dict = field(default_factory=dict)
 
 
 def _group_key(content_ids) -> str:

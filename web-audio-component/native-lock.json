@@ -1,8 +1,8 @@
 {
   "ffmpeg": {
-    "version": "9.0.1",
-    "url": "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz",
-    "sha256": "cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635",
+    "version": "9.1",
+    "url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+    "sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
     "license": "LGPL-2.1-or-later"
   },
   "lame": {
@@ -12,9 +12,9 @@
     "license": "LGPL-2.0-or-later"
   },
   "deno": {
-    "version": "2.9.5",
-    "url": "https://github.com/denoland/deno/releases/download/v2.9.5/deno-aarch64-apple-darwin.zip",
-    "sha256": "b796aadd131f6930560c1ee040cf0d6f53933fbb987464e9ff46bd7ea4830615",
+    "version": "2.9.10",
+    "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-aarch64-apple-darwin.zip",
+    "sha256": "ca251cc3a3e5372d6e3e45fe897f618b85b810996d23397d5c07c2581e7d0b85",
     "project_license": "MIT",
     "binary_license_inventory_required": true
   }

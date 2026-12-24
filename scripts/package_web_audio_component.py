@@ -106,6 +106,12 @@ def main():
     if not complete and not args.draft:
         raise SystemExit("Deno runtime/native license inventory is incomplete; use --draft for local tests only")
     materialize(licenses, inventories)
+    # MPL-2.0 3.2: the exact source of its crates ships with the binary.
+    for record in inventories[0]["packages"]:
+        if "MPL" in record["license"]:
+            crate = f"{record['name']}-{record['version']}.crate"
+            shutil.copy2(download(f"https://static.crates.io/crates/{record['name']}/{crate}",
+                                  crate, record["crate_checksum"]), ROOT / "vendor/sources" / crate)
     for inventory in inventories:
         records = inventory.get("packages", []) if "packages" in inventory else [inventory]
         for record in records:

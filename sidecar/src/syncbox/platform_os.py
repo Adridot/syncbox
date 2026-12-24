@@ -34,10 +34,6 @@ def app_data_dir() -> Path:
     return base / APP_NAME
 
 
-def app_db_path() -> Path:
-    return app_data_dir() / "syncbox.db"
-
-
 class PermanentDeleteConsentRequired(RuntimeError):
     """The OS trash failed for this path; deleting it is irreversible.
 

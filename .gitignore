@@ -24,6 +24,7 @@ web-audio-component/licenses/deno-native/**
 # Rust / Tauri
 shell/target/
 shell/src-tauri/target/
+shell/src-tauri/gen/
 shell/harness/build/
 shell/node_modules/
 
