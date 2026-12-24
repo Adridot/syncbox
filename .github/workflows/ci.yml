@@ -40,7 +40,7 @@ jobs:
         working-directory: sidecar
         run: PYTHONPATH=src uv run --locked --managed-python python tests/make_collection.py
       - working-directory: sidecar
-        run: uv run --locked --managed-python --with pytest-xdist==3.9.0 pytest -q -n auto --dist loadfile
+        run: uv run --locked --managed-python pytest -q -n auto --dist loadfile
       - run: uv run --project web-audio-component --locked --managed-python python -m pytest web-audio-component/tests -q
 
   shell:

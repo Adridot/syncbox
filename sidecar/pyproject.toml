@@ -26,7 +26,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["httpx2", "pyinstaller>=6.22", "pytest"]
+dev = ["httpx2", "pyinstaller>=6.22", "pytest", "pytest-xdist"]
 
 [tool.uv]
 # pyrekordbox asks for it, src/syncbox/__init__.py says why it is not there

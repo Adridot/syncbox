@@ -889,6 +889,23 @@
     {
       "distributed": false,
       "ecosystem": "python-build",
+      "license": "MIT",
+      "license_files": [
+        {
+          "path": "texts/python-build/execnet-2.1.2/00-LICENSE",
+          "sha256": "e89eed1074d3a943198ba139b80844f5b445b860bba74a8aeadc0610566164ea"
+        }
+      ],
+      "name": "execnet",
+      "scope": "base-build-only",
+      "source": "https://files.pythonhosted.org/packages/bf/89/780e11f9588d9e7128a3f87788354c7946a9cbb1401ad38a48c4db9a4f07/execnet-2.1.2.tar.gz",
+      "source_sha256": "63d83bfdd9a23e35b9c6a3261412324f964c2ec8dcd8d3c6916ee9373e0befcd",
+      "source_size": 166622,
+      "version": "2.1.2"
+    },
+    {
+      "distributed": false,
+      "ecosystem": "python-build",
       "license": "BSD-3-Clause",
       "license_files": [
         {
@@ -1042,6 +1059,23 @@
       "source_sha256": "97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b",
       "source_size": 1797555,
       "version": "9.2.0"
+    },
+    {
+      "distributed": false,
+      "ecosystem": "python-build",
+      "license": "MIT",
+      "license_files": [
+        {
+          "path": "texts/python-build/pytest-xdist-3.9.0/00-LICENSE",
+          "sha256": "36c15bf831b218a24d122e3b30256b3e1ca285716c24937fe6d8475074ee9032"
+        }
+      ],
+      "name": "pytest-xdist",
+      "scope": "base-build-only",
+      "source": "https://files.pythonhosted.org/packages/c4/b3/4ffa3bf16345aa32a161d0cc68de837fb9a01824e37d855d6bedbe5ee57c/pytest_xdist-3.9.0.tar.gz",
+      "source_sha256": "be6fc4abb8221993f209b7b10ff02a00c98c42b14cf891b917bd56910ac2d1c8",
+      "source_size": 95780,
+      "version": "3.9.0"
     },
     {
       "distributed": false,
@@ -5887,8 +5921,8 @@
   "inputs": {
     "cargo_lock_sha256": "83f854f18d43464c014a97946f050e6b249f9f415190f418cb5c1ae0f6ff38a6",
     "pnpm_lock_sha256": "a054b18bf60ec992e0f91bc19d2810483a9c2cf5a3101587e9437801aeee1736",
-    "python_lock_sha256": "1901532c995bfea2aec6ab542fad01f4d8cb95a7ee950735781641e24e6c5df7",
-    "release_build_sha256": "7237ccac7a924f1e2b5c8db04f3bee2eae8d2f041c66378f5787f620af0f347f"
+    "python_lock_sha256": "180d50e4eaf33d190f0d13aac0fd5bccca50cd075bd6d3d72008661f7e00c50c",
+    "release_build_sha256": "5772bffe8f214334ea3ee9baebd1fe29390a174a9544241c980ec08dfc086736"
   },
   "project": {
     "assets": [

@@ -115,9 +115,6 @@ jobs:
           cp "$BUNDLE/Syncbox-$VERSION-macos-arm64.dmg" "$OUT/"
           cp "optional-component/dist/syncbox-deezer-component-$VERSION-macos-arm64.zip" "$OUT/"
           cp "web-audio-component/dist/syncbox-web-audio-component-$VERSION-macos-arm64.zip" "$OUT/"
-          # The DMG is a convenience installer outside the reproducible
-          # contract; only the ZIPs are compared across roots.
-          (cd "$OUT" && shasum -a 256 *.zip > "REPRO-${{ matrix.root }}.sha256")
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -134,12 +131,13 @@ jobs:
         with:
           path: dist
 
+      # The DMG is a convenience installer outside the reproducible contract.
       - name: Verify both isolated roots built byte-identical ZIPs
         run: |
-          sed 's/^/primary  /' dist/syncbox-primary/REPRO-primary.sha256
-          sed 's/^/alt      /' dist/syncbox-alt/REPRO-alt.sha256
-          diff dist/syncbox-primary/REPRO-primary.sha256 \
-               dist/syncbox-alt/REPRO-alt.sha256
+          test "$(ls dist/syncbox-primary/*.zip | wc -l)" -eq 3
+          for ZIP in dist/syncbox-primary/*.zip; do
+            cmp "$ZIP" "dist/syncbox-alt/${ZIP##*/}"
+          done
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
