@@ -143,7 +143,7 @@ export const en = {
     failed: 'Retry {title} | Retry {n} tracks',
     get: 'Download {n} track | Download {n} tracks',
     getDeezer: 'Download {n} track via Deezer | Download {n} tracks via Deezer',
-    choose: 'Pick {n} version | Pick {n} versions',
+    choose: 'Pick a version for {n} track | Pick a version for {n} tracks',
     find: 'Find {n} missing track | Find {n} missing tracks',
     ready: 'Review {n} track to send | Review {n} tracks to send',
     busy: 'Downloading {n} track… | Downloading {n} tracks…',

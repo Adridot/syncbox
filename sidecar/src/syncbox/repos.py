@@ -238,20 +238,20 @@ def restore_track(conn, track_id: int) -> dict:
     return get_track(conn, track_id)
 
 
-def store_covers(conn, covers: dict) -> None:
-    """{spotify_track_id: artwork} on every row of it that has none. Nothing
-    else moves, updated_at neither: a picture is not a change to the music."""
+def store_covers(conn, covers: dict) -> int:
+    """{spotify_track_id: artwork} on every row of it that has none; how many
+    got theirs. Nothing else moves, updated_at neither: a picture is not a
+    change to the music."""
+    found = [(cover, track_id) for track_id, cover in covers.items() if cover]
     with transaction(conn):
-        for table in ("library_tracks", "event_tracks", "plays"):
-            wanting = conn.execute(
-                f"SELECT DISTINCT spotify_track_id FROM {table}"
-                " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL"
-            ).fetchall()
+        return sum(
             conn.executemany(
                 f"UPDATE {table} SET cover_url = ?"
                 " WHERE spotify_track_id = ? AND cover_url IS NULL",
-                [(covers[i], i) for (i,) in wanting if covers.get(i)],
-            )
+                found,
+            ).rowcount
+            for table in ("library_tracks", "event_tracks", "plays")
+        ) if found else 0
 
 
 # --- sync runs -------------------------------------------------------------------

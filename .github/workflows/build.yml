@@ -11,6 +11,7 @@ permissions:
 jobs:
   build:
     name: Build (${{ matrix.root }})
+    # Its SDK sets the height of the window buttons: see test_macos_window_chrome.py
     runs-on: macos-15
     timeout-minutes: 45
     strategy:

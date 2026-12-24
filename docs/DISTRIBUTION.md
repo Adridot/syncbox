@@ -24,7 +24,9 @@ them as trusted by Gatekeeper.
 ## Prerequisites
 
 - Apple Silicon Mac running macOS 14 or later;
-- Xcode Command Line Tools and Rust;
+- Xcode Command Line Tools and Rust. Releases are linked against the macOS 15
+  SDK, that of the `macos-15` runner: with SDK 26 or later the window buttons sit
+  4pt too high, and `trafficLightPosition.y` in `tauri.conf.json` must change;
 - Node.js, pnpm, and uv;
 - committed `pnpm-lock.yaml`, `shell/src-tauri/Cargo.lock`,
   `sidecar/uv.lock`, `optional-component/uv.lock`, and `web-audio-component/uv.lock` files.

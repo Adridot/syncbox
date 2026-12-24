@@ -33,6 +33,7 @@ Physical cleanup of event artifacts has a separate preview and consent flow.
 import hashlib
 import json
 import logging
+import random
 import re
 import shutil
 import sqlite3
@@ -41,7 +42,6 @@ import threading
 import time
 import traceback
 import urllib.error
-import urllib.parse
 import uuid as uuidlib
 from collections import deque
 from contextlib import contextmanager
@@ -125,6 +125,7 @@ from syncbox.spotify import (
     NotConnectedError,
     SpotifyApiError,
     cover_of,
+    get_track,
     resolve_track_meta,
 )
 from syncbox.staging import staged_file_ok
@@ -200,6 +201,9 @@ class Deps:
         self.playlist_reads: dict[tuple[str, int], object] = {}
         self.performance_metadata_lock = threading.Lock()
         self.covers_lock = threading.Lock()
+        self.covers_cut_short = False
+        # set once, when the engine stops
+        self.stopping = threading.Event()
         # one add-on at a time, while the rest of the app goes on
         self.install_lock = threading.Lock()
         # when Spotify was last asked for each track it did not know
@@ -1073,13 +1077,19 @@ def _playlist_guard(deps, targets=()):
     return guard
 
 
+# Between two requests of the cover fill. It shares the user's own Spotify limit:
+# in a burst, a long history would use it up and their next sync be refused.
+COVERS_PAUSE = 1.0
+
+
 def fill_covers(deps) -> None:
     """Artwork for the tracks stored before Syncbox kept it. A playlist that did
     not change is never read in full again, so nothing else would bring it.
     Covers only: no track comes, goes or changes status.
 
-    One playlist or track Spotify does not give is passed over. Signed out, over
-    the limit or offline, the rest would fail too: the next run will do.
+    A playlist Spotify does not give is passed over, and so is a track it does
+    not know (400, 404). Signed out, over the limit, offline or refused in any
+    other way, the rest would fail too: the run ends and keeps what it has.
 
     ponytail: what Spotify has no picture for is asked for again at each run;
     keep the date of the last try if that gets long.
@@ -1097,64 +1107,88 @@ def fill_covers(deps) -> None:
             " AND t.status NOT IN ('removed', 'removed_upstream')"
             " AND e.spotify_playlist_id NOT LIKE 'manual:%'"
         )]
-    read, unread = set(), 0
-    for playlist_id in playlists:
-        try:
-            fetched = library_service.fetch_playlist(client, playlist_id)
-        except (ConflictError, SpotifyApiError) as exc:
-            if getattr(exc, "status_code", None) in (401, 429):
-                raise
-            unread += 1
-            continue
-        read.update(t["spotify_track_id"] for t in fetched)
-        with guard():
-            repos.store_covers(conn, {t["spotify_track_id"]: t["cover_url"] for t in fetched})
-    # One by one, what no playlist just gave: streamed in Rekordbox, added to an
-    # event by link, gone from its playlist, or in one that could not be read.
-    with guard():
-        missing = [row[0] for row in conn.execute(
-            "SELECT spotify_track_id FROM event_tracks"
-            " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL AND status != 'removed'"
-            " UNION SELECT spotify_track_id FROM library_tracks"
-            " WHERE cover_url IS NULL AND status = 'removed_from_source' AND content_id IS NOT NULL"
-            " UNION SELECT spotify_track_id FROM plays"
-            " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL"
-        ) if row[0] not in read]
-    for start in range(0, len(missing), 50):
-        found = {}
-        try:
-            for track_id in missing[start:start + 50]:
-                try:
-                    track = client.get("/tracks/" + urllib.parse.quote(track_id, safe=""), retry=False)
-                except SpotifyApiError as exc:
-                    if exc.status_code not in (400, 404):
-                        raise
-                    continue  # this track only: removed or malformed
-                found[track_id] = cover_of(track.get("album"))
-        finally:  # what came before a refusal is kept, or the next run would not get further
+    started = time.monotonic()
+    read, unread, missing = set(), {}, []
+    playlists_asked = tracks_asked = stored = 0
+    try:
+        for playlist_id in playlists:
+            if deps.stopping.wait(COVERS_PAUSE):
+                return
+            playlists_asked += 1
+            try:
+                fetched = library_service.fetch_playlist(client, playlist_id)
+            except (ConflictError, SpotifyApiError) as exc:
+                status = getattr(exc, "status_code", None)
+                if status in (401, 429):
+                    raise
+                unread[playlist_id] = str(status or type(exc).__name__)
+                continue
+            read.update(t["spotify_track_id"] for t in fetched)
             with guard():
-                repos.store_covers(conn, found)
-    if playlists or missing:
-        log.info("covers: %d playlists read, %d not read, %d tracks asked for one by one",
-                 len(playlists) - unread, unread, len(missing))
+                stored += repos.store_covers(conn, {t["spotify_track_id"]: t["cover_url"] for t in fetched})
+        # One by one, what no playlist just gave: streamed in Rekordbox, added to
+        # an event by link, gone from its playlist, or in one that could not be read.
+        with guard():
+            missing = [row[0] for row in conn.execute(
+                "SELECT spotify_track_id FROM event_tracks"
+                " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL AND status != 'removed'"
+                " UNION SELECT spotify_track_id FROM library_tracks"
+                " WHERE cover_url IS NULL AND status = 'removed_from_source' AND content_id IS NOT NULL"
+                " UNION SELECT t.spotify_track_id FROM library_tracks t JOIN sources s ON s.id = t.source_id"
+                " WHERE t.cover_url IS NULL AND t.status != 'removed_from_source'"
+                " AND s.spotify_playlist_id IN (SELECT value FROM json_each(?))"
+                " UNION SELECT spotify_track_id FROM plays"
+                " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL",
+                (json.dumps(list(unread)),),
+            ) if row[0] not in read]
+        # In any order: what never gets a cover must not always come first, or a
+        # run that is cut short would never reach the others.
+        random.shuffle(missing)
+        for track_id in missing:
+            if deps.stopping.wait(COVERS_PAUSE):
+                return
+            tracks_asked += 1
+            track = get_track(client, track_id)
+            if track:
+                with guard():
+                    stored += repos.store_covers(conn, {track_id: cover_of(track.get("album"))})
+    finally:
+        if playlists or missing:
+            log.info(
+                "covers: %d stored, %d of %d playlists asked for (not read: %s), %d of %d tracks, %d ms",
+                stored, playlists_asked, len(playlists), ", ".join(sorted(unread.values())) or "none",
+                tracks_asked, len(missing), (time.monotonic() - started) * 1000,
+            )
 
 
 def start_filling_covers(deps) -> None:
     """Beside the app, which never waits for a picture nor stops for one. Called
-    whenever covers can be missing: at startup, once Spotify is connected and
-    after the database was replaced. One at a time: a run that lost its session
-    ends by itself, then the next one begins."""
+    whenever covers can be missing: at startup, once Spotify is connected, after
+    the database was replaced and after a sync if the last run was cut short. One
+    at a time: a run that lost its session ends by itself, then the next begins."""
+    deps.covers_cut_short = False
+
     def run():
         with deps.covers_lock:
+            if deps.stopping.is_set():
+                return
             try:
                 fill_covers(deps)
-            except _PlaylistSessionChanged:
-                log.info("covers: stopped, the account or the database changed")
+            except (_PlaylistSessionChanged, NotConnectedError):
+                deps.covers_cut_short = True
+                log.info("covers: stopped, the account, the database or a folder changed")
             except Exception as exc:  # noqa: BLE001 - the drawings stay until the next run
-                log.warning("covers not filled (%s, status %s)",
-                            link_recovery.where(exc), getattr(exc, "status_code", None))
+                deps.covers_cut_short = True
+                log.warning("covers: stopped early (%s, status %s, %s)", link_recovery.where(exc),
+                            getattr(exc, "status_code", None), getattr(exc, "error_code", None))
 
     threading.Thread(target=run, name="syncbox-covers", daemon=True).start()
+
+
+def _resume_covers(deps) -> None:
+    """Spotify just answered: what a refusal or a lost network left can go on."""
+    if deps.covers_cut_short:
+        start_filling_covers(deps)
 
 
 def _source_syncer(deps, sources):
@@ -1191,6 +1225,7 @@ def sources_sync_one(deps, request, body):
         result = sync(source)
         progress.publish(1, 1)
         progress.done(source_id=source["id"], **result["stats"])
+        _resume_covers(deps)
         return result
 
 
@@ -1248,6 +1283,8 @@ def sources_sync_all(deps, request, body):
         status = "completed" if synced == len(sources) else "partial" if synced else "failed"
         summary = {"total": len(sources), "synced": synced, "status": status, **counts}
         progress.done(**summary)
+        if synced:
+            _resume_covers(deps)
         payload = {"results": results, "summary": summary}
         # Preserve the HTTP error contract when no source could be committed.
         if stop and not synced:
@@ -3491,7 +3528,8 @@ def _replace_app_database(deps):
         deps._cache = None
         deps._cache_db = None
         performances._ingested.clear()  # the other database may not hold these sets
-    start_filling_covers(deps)  # an older one comes without its covers
+        # an older one comes without its covers, and a failed swap ended the run
+        start_filling_covers(deps)
 
 
 def _data_file(deps, body) -> Path:
@@ -3979,6 +4017,7 @@ def spotify_playlists(deps, request, body):
 def spotify_authorize(deps, request, body):
     if deps.spotify_auth is None or deps.oauth_listener is None:
         return 503, {"error": "oauth not configured"}
+
     def connect(params):
         result = deps.spotify_auth.handle_callback(params)
         if result.get("ok"):
@@ -4008,7 +4047,8 @@ def spotify_disconnect(deps, request, body):
     audio files are never opened by this endpoint.
 
     An interrupted write is verified against these very rows: until it is
-    settled, only the session goes, which is what cannot wait.
+    settled, only the session and the artwork go. The first cannot wait, and
+    the verification never reads the second.
     """
     if deps.spotify_auth is None:
         return 503, {"error": "oauth not configured"}
@@ -4016,6 +4056,11 @@ def spotify_disconnect(deps, request, body):
         deps.oauth_listener.stop()
     deps.playlist_reads = {}
     deps.spotify_auth.disconnect()
+    with repos.transaction(deps.conn):
+        deps.conn.execute("UPDATE library_tracks SET cover_url = NULL")
+        # by host: older rows do not say where they come from
+        deps.conn.execute("UPDATE event_tracks SET cover_url = NULL WHERE cover_url NOT LIKE 'https://%.dzcdn.net/%'")
+        deps.conn.execute("UPDATE plays SET cover_url = NULL")
     if recover_links(deps) == "blocked":
         return {"disconnected": True, "rekordbox_changed": False, "playlists_kept": True}
 
@@ -4053,9 +4098,6 @@ def spotify_disconnect(deps, request, body):
             "DELETE FROM acquisition_jobs WHERE scope = 'library' OR (scope = 'event' AND (source_selector IS NULL OR json_extract(source_selector, '$.kind') != 'exact'))"
         )
         deps.conn.execute("UPDATE event_tracks SET source_provider = NULL, source_item_id = NULL, source_url = NULL, source_import_id = NULL, source_position = NULL WHERE source_provider = 'spotify'")
-        # by host: older rows do not say where they come from
-        deps.conn.execute("UPDATE event_tracks SET cover_url = NULL WHERE cover_url NOT LIKE 'https://%.dzcdn.net/%'")
-        deps.conn.execute("UPDATE plays SET cover_url = NULL")
         deps.conn.execute("DELETE FROM event_link_imports WHERE source_provider = 'spotify'")
         deps.conn.execute("COMMIT")
     except BaseException:

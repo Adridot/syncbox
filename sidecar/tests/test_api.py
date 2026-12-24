@@ -2047,7 +2047,9 @@ def test_doctor_logs_tail(tmp_path):
 # --- spotify authorize -------------------------------------------------------------
 
 
-def test_spotify_authorize(tmp_path):
+def test_spotify_authorize(tmp_path, monkeypatch):
+    filled = []
+    monkeypatch.setattr(api, "start_filling_covers", filled.append)
     env = make_env(tmp_path)
     assert env.client.get("/api/spotify/authorize").status_code == 503
     listener = FakeOAuthListener()
@@ -2063,6 +2065,7 @@ def test_spotify_authorize(tmp_path):
     body = env2.client.get("/api/spotify/authorize").json()
     assert body["url"].startswith("https://accounts.spotify.com/authorize")
     assert listener.starts[0][0]({"code": "c"}) == {"ok": True}
+    assert filled == [env2.deps]
     assert listener.starts[0][1] is None
 
 

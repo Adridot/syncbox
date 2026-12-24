@@ -339,11 +339,15 @@ def test_the_accounts_leave_this_mac_even_with_a_write_unsettled(env):
     deps.spotify_auth, deps.oauth_listener, deps.secrets = Mock(), None, Mock()
     deps.secrets.get.return_value = None
     repos.add_source(env.conn, "A" * 22)
+    repos.replace_source_tracks(env.conn, 1, [
+        {"spotify_track_id": "t", "title": "T", "status": "matched", "cover_url": "https://i.scdn.co/image/t"}])
     interrupt(deps)
     result = env.client.delete("/api/spotify/session")
     assert result.status_code == 200 and result.json()["playlists_kept"] is True
     deps.spotify_auth.disconnect.assert_called_once_with()
     assert repos.list_sources(env.conn) and link_recovery.pending(env.conn)
+    # the verification never reads the artwork: it goes at once
+    assert [t["cover_url"] for t in repos.list_source_tracks(env.conn, 1)] == [None]
     assert env.client.delete("/api/acquisition/deezer/arl").status_code == 200
     deps.secrets.delete.assert_called_once()
 

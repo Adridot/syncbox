@@ -181,6 +181,7 @@ def _serve(app, api_socket) -> int:
         log.info("syncbox sidecar starting on http://%s:%s", server.HOST, server.PORT)
         asyncio.run(server.serve(app, sockets=[api_socket]))
     finally:
+        deps.stopping.set()  # first: the covers end while the workers do
         worker_stopped = (
             deps.acquisition_worker is None or deps.acquisition_worker.stop()
         )
@@ -189,15 +190,18 @@ def _serve(app, api_socket) -> int:
         )
         deps.oauth_listener.stop()
         deps.oauth_listener.wait_closed()
+        # Never given back: a run still waiting for its turn cannot begin.
+        covers_stopped = deps.covers_lock.acquire(timeout=1)
         # 6.6 handshake tail: SQLCipher secrets store and app DB closed
         # before the process exits, so a clean stop never needs the shell's
         # kill of last resort to reclaim them.
-        if worker_stopped and preview_stopped:
+        if worker_stopped and preview_stopped and covers_stopped:
             app.state.secrets.close()
-            deps.conn.close()
+            with deps.lock:  # closed under a thread that uses it, SQLite can crash
+                deps.conn.close()
         else:
             log.warning(
-                "acquisition worker is still stopping; process exit will close its resources"
+                "a background task is still stopping; process exit will close its resources"
             )
     log.info("syncbox sidecar stopped (intentional=%s)", app.state.shutdown.intentional)
     return 0

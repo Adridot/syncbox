@@ -440,7 +440,8 @@ def performance_tracks(conn, performance_id: int) -> list[dict]:
     """The artwork of a local file is the one of the track Syncbox linked to it,
     even once that track left its playlist: what was played does not change. A
     link still to be confirmed does not count. A followed track that left does
-    not say whether it was one, so a match by title ('fuzzy') is left out."""
+    not say whether it was one: only a match that is never a guess is kept, so
+    not one by title ('fuzzy')."""
     return [
         # checked again on the way out: a database can come from an import
         {**dict(row), "cover_url": artwork_url(row["cover_url"])}
@@ -452,8 +453,9 @@ def performance_tracks(conn, performance_id: int) -> list[dict]:
             "    IN ('applied', 'matched') AND t.cover_url IS NOT NULL"
             "   ORDER BY t.id DESC LIMIT 1),"
             "  (SELECT t.cover_url FROM library_tracks t WHERE t.content_id = plays.content_id"
-            "   AND (t.status IN ('imported', 'matched') OR (t.status = 'removed_from_source'"
-            "    AND COALESCE(t.match_method, '') != 'fuzzy')) AND t.cover_url IS NOT NULL"
+            "   AND (CASE t.status WHEN 'ignored' THEN t.prior_status ELSE t.status END"
+            "    IN ('imported', 'matched') OR (t.status = 'removed_from_source'"
+            "    AND (t.match_method IS NULL OR t.match_method IN ('isrc', 'manual')))) AND t.cover_url IS NOT NULL"
             "   ORDER BY t.id DESC LIMIT 1)) AS cover_url"
             " FROM plays WHERE performance_id = ?"
             " ORDER BY played_at, track_no",

@@ -5932,7 +5932,7 @@
         "license": "MIT",
         "provenance": "owner-confirmed original Syncbox project asset",
         "sha256": "180be746c09c0d96e3cdd8e85cd0b6978afa3e25019c65374679a2a6c4286d7c",
-        "source": "https://github.com/Adridot/syncbox/blob/v0.2.2/shell/src-tauri/icons/icon.icns",
+        "source": "https://github.com/Adridot/syncbox/blob/v0.11.1/shell/src-tauri/icons/icon.icns",
         "source_path": "shell/src-tauri/icons/icon.icns"
       },
       {
@@ -5941,7 +5941,7 @@
         "license": "MIT",
         "provenance": "owner-confirmed original Syncbox project asset",
         "sha256": "d44511110c73d1e940cccba84ef5844f2339f04a0128d4118fa955561b580ad6",
-        "source": "https://github.com/Adridot/syncbox/blob/v0.2.2/shell/src-tauri/icons/128x128@2x.png",
+        "source": "https://github.com/Adridot/syncbox/blob/v0.11.1/shell/src-tauri/icons/128x128@2x.png",
         "source_path": "shell/src-tauri/icons/128x128@2x.png"
       }
     ],

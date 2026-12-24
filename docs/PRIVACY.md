@@ -53,7 +53,7 @@ disconnect Spotify.
 
 ## Artwork
 
-For playlist, event and history tracks that come from Spotify or Deezer, Syncbox stores the address of the cover given with the track, not the image. The interface loads it directly from the image servers of Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address, as for any image. No other address is accepted, neither when it is stored nor when it is displayed. When Spotify is connected, Syncbox asks it for the addresses that are missing: at startup, after you connect the account, and after an import or a restore. Disconnecting Spotify removes the Spotify addresses.
+For playlist, event and history tracks that come from Spotify or Deezer, Syncbox stores the address of the cover given with the track, not the image. The interface loads it directly from the image servers of Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address, as for any image. No other address is accepted, neither when it is stored nor when it is displayed. When Spotify is connected, Syncbox asks it for the addresses that are missing: at startup, after you connect the account, after an import or a restore, and after a synchronization when the previous search was cut short. Disconnecting Spotify removes the Spotify addresses, even while the outcome of an interrupted write is unknown.
 
 ## Disconnect and deletion
 

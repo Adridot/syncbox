@@ -50,12 +50,12 @@ test('the button counts what waits for the user, and still opens the first one',
   locale.value = 'fr'
   expect(says('find', 'applied')).toBe('Trouver 1 titre manquant')
   expect(says('find', 'find', 'find')).toBe('Trouver 3 titres manquants')
-  expect(says('choose', 'find')).toBe('Choisir 1 version')
-  expect(says('choose', 'choose')).toBe('Choisir 2 versions')
+  expect(says('choose', 'find')).toBe('Choisir la version de 1 titre')
+  expect(says('choose', 'choose')).toBe('Choisir la version de 2 titres')
   locale.value = 'en'
   expect(says('find')).toBe('Find 1 missing track')
   expect(says('find', 'find')).toBe('Find 2 missing tracks')
-  expect(says('choose', 'choose')).toBe('Pick 2 versions')
+  expect(says('choose', 'choose')).toBe('Pick a version for 2 tracks')
   locale.value = before
 })
 
