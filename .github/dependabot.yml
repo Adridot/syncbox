@@ -11,6 +11,10 @@ updates:
     directory: /
     schedule: { interval: monthly }
     groups: { npm: { patterns: ["*"] } }
+    # vue-tsc does not run on TypeScript 7 yet. Remove once it does.
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: cargo
     directory: /shell/src-tauri
     schedule: { interval: monthly }
