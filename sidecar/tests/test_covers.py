@@ -1,12 +1,14 @@
 """The artwork of a track is the one of its own album, wherever it is shown."""
 
+import logging
+import threading
 from types import SimpleNamespace
 
 import pytest
 from test_api import make_env
 from test_library_service import item, playlist_payload
 
-from syncbox import api, events_service, library_service, performances, repos
+from syncbox import api, appdb, events_service, library_service, performances, repos, spotify
 from syncbox.spotify import SpotifyApiError
 
 FOLLOWED, PLAYED, PRIVATE = "A" * 22, "B" * 22, "C" * 22
@@ -23,14 +25,17 @@ def with_art(track_id):
 
 
 class Catalogue:
-    """Every track has the artwork named after it."""
+    """Every track has the artwork named after it. ``errors``: what is raised
+    for a playlist or a track, by its id."""
 
     def __init__(self, **playlists):
-        self.playlists, self.asked = playlists, []
+        self.playlists, self.asked, self.errors = playlists, [], {}
 
     def get(self, path, **_):
         self.asked.append(path)
         kind, wanted = path.strip("/").split("/")
+        if wanted in self.errors:
+            raise self.errors[wanted]
         if kind == "tracks":
             return with_art(wanted)["item"]
         if wanted not in self.playlists:
@@ -124,14 +129,179 @@ def test_nothing_is_asked_without_a_session(env):
     assert env.deps.spotify_client.asked == []
 
 
+def stream(conn, count):
+    """``count`` streamed plays, in the order their tracks are asked for."""
+    ids = [f"s{n:03}" for n in range(count)]
+    for n, track_id in enumerate(ids):
+        played(conn, str(n), spotify_track_id=track_id, played_at="2026-01-01 20:00:00")
+    return ids
+
+
+@pytest.mark.parametrize("status", [401, 429, 500])
+def test_a_refusal_ends_the_run_and_keeps_what_came_before(env, monkeypatch, status):
+    monkeypatch.setattr(spotify, "_default_transport", lambda *_, **__: pytest.fail("oEmbed has no artwork"))
+    ids = stream(env.conn, 120)
+    client = env.deps.spotify_client
+    client.errors = {ids[60]: SpotifyApiError(status, "no")}
+    with pytest.raises(SpotifyApiError):
+        api.fill_covers(env.deps)
+    assert client.asked == [f"/tracks/{i}" for i in ids[:61]]
+    assert {i for i, cover in covers(env.conn, "plays").items() if cover} == set(ids[:60])
+
+
+def test_tracks_gone_from_spotify_do_not_hide_the_next_ones(env):
+    ids = stream(env.conn, 51)
+    env.deps.spotify_client.errors = {i: SpotifyApiError(404, "gone") for i in ids[:50]}
+    api.fill_covers(env.deps)
+    assert covers(env.conn, "plays")[ids[50]] == art(ids[50])
+
+
+@pytest.mark.parametrize("error, stops", [
+    (library_service.ConflictError("spotify_playlist_unreadable"), False),
+    (SpotifyApiError(403, "private"), False),
+    (SpotifyApiError(500, "down"), False),
+    (SpotifyApiError(401, "signed out"), True),
+    (SpotifyApiError(429, "limit", "QUOTA_EXCEEDED"), True),
+])
+def test_one_playlist_that_fails_does_not_hold_back_the_others(env, error, stops):
+    for playlist, track_id in ((FOLLOWED, "t1"), (PLAYED, "e1")):
+        source = repos.add_source(env.conn, playlist)
+        repos.replace_source_tracks(env.conn, source["id"], [track(track_id)])
+    client = env.deps.spotify_client
+    client.errors = {FOLLOWED: error}
+    if stops:
+        with pytest.raises(SpotifyApiError):
+            api.fill_covers(env.deps)
+        assert client.asked == [f"/playlists/{FOLLOWED}"]
+    else:
+        api.fill_covers(env.deps)
+    assert covers(env.conn, "library_tracks") == {"t1": None, "e1": None if stops else art("e1")}
+
+
+def test_a_track_its_playlist_gave_without_artwork_is_not_asked_for_again(env, monkeypatch):
+    monkeypatch.setattr(library_service, "fetch_playlist", lambda *_: [track("e1", cover_url=None)])
+    event = events_service.create_event(env.conn, env.storage, "Night", spotify_playlist_id=PLAYED)
+    for track_id, status in (("e1", "matched"), ("out", "removed"), ("left", "removed_upstream")):
+        added = events_service.add_track(env.conn, event, spotify_track_id=track_id, origin="playlist",
+                                         resolver=lambda i: {"title": i, "artist": "Artist"})
+        env.conn.execute("UPDATE event_tracks SET status = ? WHERE id = ?", (status, added["id"]))
+    api.fill_covers(env.deps)
+    assert env.deps.spotify_client.asked == ["/tracks/left"]
+
+
+def test_an_answer_that_comes_after_a_disconnect_is_not_stored(env):
+    played(env.conn, "1", spotify_track_id="streamed")
+    env.deps.spotify_auth.session_generation = 0
+    answer = env.deps.spotify_client.get
+
+    def get(path, **_):
+        env.deps.spotify_auth.session_generation += 1  # what disconnecting does
+        assert env.client.delete("/api/spotify/session").status_code == 200
+        return answer(path)
+
+    env.deps.spotify_client.get = get
+    with pytest.raises(api._PlaylistSessionChanged):
+        api.fill_covers(env.deps)
+    assert covers(env.conn, "plays") == {"streamed": None}
+
+
+def settle():
+    for thread in threading.enumerate():
+        if thread.name == "syncbox-covers":
+            thread.join(5)
+
+
+def test_connecting_spotify_fills_the_covers(env):
+    played(env.conn, "1", spotify_track_id="streamed")
+    calls = []
+    env.deps.oauth_listener = SimpleNamespace(start=lambda callback, **_: calls.append(callback))
+    env.deps.spotify_auth.begin_authorization = lambda: "https://accounts.spotify.com/authorize"
+    env.deps.spotify_auth.handle_callback = lambda params: {"ok": "code" in params}
+    assert env.client.get("/api/spotify/authorize").status_code == 200
+    calls[0]({"error": "access_denied"})
+    settle()
+    assert env.deps.spotify_client.asked == []
+    calls[0]({"code": "c"})
+    settle()
+    assert covers(env.conn, "plays") == {"streamed": art("streamed")}
+
+
+def test_an_imported_database_gets_its_covers(env, tmp_path):
+    played(env.conn, "1", spotify_track_id="streamed")
+    exported = tmp_path / "all.db"
+    appdb.export_data(env.conn, exported)
+    assert env.client.post("/api/data/import", json={"path": str(exported)}).status_code == 200
+    settle()
+    assert covers(env.deps.conn, "plays") == {"streamed": art("streamed")}
+    env.deps.conn.close()
+
+
+def test_the_log_says_how_a_run_ended_without_naming_anything(env, caplog):
+    caplog.set_level(logging.INFO, "syncbox")
+    ids = stream(env.conn, 1)
+    api.fill_covers(env.deps)
+    assert "covers: 0 playlists read, 0 not read, 1 tracks asked for one by one" in caplog.text
+    env.conn.execute("UPDATE plays SET cover_url = NULL")
+    env.deps.spotify_client.errors = {ids[0]: SpotifyApiError(429, "limit")}
+    api.start_filling_covers(env.deps)
+    settle()
+    assert "covers not filled (SpotifyApiError" in caplog.text and "status 429" in caplog.text
+    assert ids[0] not in caplog.text
+
+
 def test_a_played_file_shows_the_artwork_of_the_track_it_is_linked_to(env):
     repos.add_source(env.conn, FOLLOWED)
+    followed = [  # the last word: is the link one to trust?
+        ("matched", "fuzzy", True),
+        ("imported", None, True),
+        ("conflict", "fuzzy", False),
+        ("removed_from_source", "isrc", True),
+        ("removed_from_source", "manual", True),
+        ("removed_from_source", None, True),  # sent to Rekordbox by Syncbox
+        ("removed_from_source", "fuzzy", False),  # a match or a guess: it does not say
+    ]
+    in_event = [
+        ("applied", None, True),
+        ("ambiguous", None, False),
+        ("removed_upstream", "applied", True),
+        ("removed_upstream", "ambiguous", False),
+    ]
     repos.replace_source_tracks(env.conn, 1, [
-        track("t1", content_id="10", cover_url=art("t1")),
-        track("t2", "conflict", content_id="20", cover_url=art("t2")),  # only a guess
+        track(f"t{n}", status, match_method=method, content_id=f"t{n}", cover_url=art(f"t{n}"))
+        for n, (status, method, _) in enumerate(followed)
     ])
-    played(env.conn, "1", content_id="10")
-    played(env.conn, "2", content_id="20")
-    played(env.conn, "3", content_id="30")
+    event = events_service.create_event(env.conn, env.storage, "Night")
+    for n, (status, prior, _) in enumerate(in_event):
+        added = events_service.add_track(env.conn, event, spotify_track_id=f"e{n}", origin="manual",
+                                         resolver=lambda i: {"title": i, "artist": "Artist"})
+        env.conn.execute(
+            "UPDATE event_tracks SET status = ?, prior_status = ?, content_id = ?, cover_url = ? WHERE id = ?",
+            (status, prior, f"e{n}", art(f"e{n}"), added["id"]))
+    expected = {f"t{n}": trusted for n, (*_, trusted) in enumerate(followed)}
+    expected |= {f"e{n}": trusted for n, (*_, trusted) in enumerate(in_event)}
+    expected["unknown"] = False
+    for n, content_id in enumerate(expected):
+        played(env.conn, str(n), content_id=content_id, played_at=f"2026-01-01 20:00:{n:02}")
     performances.rebuild(env.conn)
-    assert [t["cover_url"] for t in performances.live_status(env.conn)["tracks"]] == [art("t1"), None, None]
+    shown = {t["content_id"]: t["cover_url"] for t in performances.live_status(env.conn)["tracks"]}
+    assert shown == {i: art(i) if trusted else None for i, trusted in expected.items()}
+
+
+def test_a_track_that_left_its_playlist_still_gets_its_artwork(env):
+    repos.add_source(env.conn, FOLLOWED)
+    repos.replace_source_tracks(env.conn, 1, [
+        track("left", "removed_from_source", content_id="1", match_method="isrc"),
+        track("never", "removed_from_source"),  # no file: nothing shows it
+    ])
+    api.fill_covers(env.deps)
+    assert covers(env.conn, "library_tracks") == {"left": art("left"), "never": None}
+
+
+def test_the_history_does_not_read_every_track_for_each_play(env):
+    statements = []
+    env.conn.set_trace_callback(statements.append)
+    performances.performance_tracks(env.conn, 1)
+    env.conn.set_trace_callback(None)
+    [query] = [s for s in statements if "FROM plays" in s]
+    plan = [row["detail"] for row in env.conn.execute(f"EXPLAIN QUERY PLAN {query}")]
+    assert not [step for step in plan if step.startswith("SCAN")], plan

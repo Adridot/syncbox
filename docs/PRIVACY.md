@@ -13,9 +13,9 @@ Spotify Development Mode requires the application owner to maintain an active Sp
 
 ## Data used and local storage
 
-Syncbox requests playlists available to the authorized user and the track metadata needed for read-only library synchronization: Spotify playlist and track identifiers, playlist names and artwork, owner display names, track titles, artists, durations, and ISRCs. Syncbox stores followed playlists, their synchronization state, and selected event metadata in its local application database.
+Syncbox requests playlists available to the authorized user and the track metadata needed for read-only library synchronization: Spotify playlist and track identifiers, playlist names and artwork, owner display names, track titles, artists, artwork addresses, durations, and ISRCs. Syncbox stores followed playlists, their synchronization state, and selected event metadata in its local application database.
 
-The local performance history reads the play history already present in the local Rekordbox database. When that history contains tracks streamed from Spotify inside Rekordbox, Syncbox uses the Spotify track identifiers stored there by Rekordbox to request only those tracks' titles and artists from the Spotify Web API, and keeps them in the local application database. When no Spotify session is connected, Syncbox may instead query Spotify's public anonymous oEmbed endpoint with those track identifiers to obtain the track titles only; no account data is involved. Syncbox never reads Spotify listening activity from the Spotify account itself.
+The local performance history reads the play history already present in the local Rekordbox database. When that history contains tracks streamed from Spotify inside Rekordbox, Syncbox uses the Spotify track identifiers stored there by Rekordbox to request only those tracks' titles, artists and artwork addresses from the Spotify Web API, and keeps them in the local application database. When no Spotify session is connected, Syncbox may instead query Spotify's public anonymous oEmbed endpoint with those track identifiers to obtain the track titles only; no account data is involved. Syncbox never reads Spotify listening activity from the Spotify account itself.
 
 The optional Deezer acquisition component is separately installed, disabled by default, and uses its own one-shot local credential. When the user explicitly requests acquisition for a missing Spotify-derived track, Syncbox sends that track's ISRC to Deezer's public lookup endpoint and passes the resulting Deezer track identifier to the local optional component. Spotify access and refresh tokens are never sent to Deezer or to that component. The owner has chosen to retain this Spotify-to-Deezer matching workflow despite the documented Spotify Developer Policy risk; Syncbox does not claim that workflow is policy-compliant.
 
@@ -53,7 +53,7 @@ disconnect Spotify.
 
 ## Artwork
 
-For playlist, event and history tracks that come from Spotify or Deezer, Syncbox stores the address of the cover given with the track, not the image. The interface loads it directly from the image servers of Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address, as for any image. No other address is accepted, neither when it is stored nor when it is displayed. When Spotify is connected, Syncbox asks it at startup for the addresses that are missing. Disconnecting Spotify removes the Spotify addresses.
+For playlist, event and history tracks that come from Spotify or Deezer, Syncbox stores the address of the cover given with the track, not the image. The interface loads it directly from the image servers of Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address, as for any image. No other address is accepted, neither when it is stored nor when it is displayed. When Spotify is connected, Syncbox asks it for the addresses that are missing: at startup, after you connect the account, and after an import or a restore. Disconnecting Spotify removes the Spotify addresses.
 
 ## Disconnect and deletion
 
@@ -71,7 +71,7 @@ Syncbox writes a log on your Mac (`~/Library/Application Support/Syncbox/logs`),
 
 ## Network access
 
-When Spotify is connected, Syncbox communicates directly with Spotify's authorization and Web API HTTPS endpoints. The system browser may open Spotify, purchase-store, project-documentation, or optional-component links only after an explicit user action. Optional Deezer or web-audio network access occurs only after its feature is separately enabled and invoked. Deezer catalogue metadata for an explicitly submitted event link does not require acquisition enablement. Displaying an event loads its covers as described under Artwork.
+When Spotify is connected, Syncbox communicates directly with Spotify's authorization and Web API HTTPS endpoints. The system browser may open Spotify, purchase-store, project-documentation, or optional-component links only after an explicit user action. Optional Deezer or web-audio network access occurs only after its feature is separately enabled and invoked. Deezer catalogue metadata for an explicitly submitted event link does not require acquisition enablement. Displaying the library, an event or the history loads its covers as described under Artwork.
 
 ## Contact
 

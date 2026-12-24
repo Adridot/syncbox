@@ -143,7 +143,7 @@ export const fr: typeof en = {
     get: 'Télécharger {n} titre | Télécharger {n} titres',
     getDeezer: 'Télécharger {n} titre via Deezer | Télécharger {n} titres via Deezer',
     choose: 'Comparer {title}',
-    find: 'Trouver {title}',
+    find: 'Trouver {n} titre manquant | Trouver {n} titres manquants',
     ready: 'Revoir l’envoi de {n} titre | Revoir l’envoi de {n} titres',
     busy: 'Téléchargement de {n} titre… | Téléchargement de {n} titres…',
   },

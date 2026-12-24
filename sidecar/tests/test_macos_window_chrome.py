@@ -42,7 +42,9 @@ def test_main_window_uses_native_dark_overlay_chrome():
     assert window["hiddenTitle"] is True
     assert window["theme"] == "Dark"
     assert window["backgroundColor"] == "#1a1b1f"
-    assert window["trafficLightPosition"] == {"x": 16, "y": 28}
+    # Centred in the 52px bar when linked against SDK 15, as the released builds
+    # are (macos-15 runner). SDK 26+ draws them 4pt higher: 28 would be needed.
+    assert window["trafficLightPosition"] == {"x": 16, "y": 24}
     assert window.get("transparent", False) is False
     assert configuration["app"].get("macOSPrivateApi", False) is False
 

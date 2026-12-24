@@ -41,6 +41,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import uuid as uuidlib
 from collections import deque
 from contextlib import contextmanager
@@ -123,6 +124,7 @@ from syncbox.spotify import (
     SPOTIFY_TRACK_PREFIX,
     NotConnectedError,
     SpotifyApiError,
+    cover_of,
     resolve_track_meta,
 )
 from syncbox.staging import staged_file_ok
@@ -197,6 +199,7 @@ class Deps:
         # Latest read per target. Replacing the registry invalidates all reads.
         self.playlist_reads: dict[tuple[str, int], object] = {}
         self.performance_metadata_lock = threading.Lock()
+        self.covers_lock = threading.Lock()
         # one add-on at a time, while the rest of the app goes on
         self.install_lock = threading.Lock()
         # when Spotify was last asked for each track it did not know
@@ -1075,8 +1078,11 @@ def fill_covers(deps) -> None:
     not change is never read in full again, so nothing else would bring it.
     Covers only: no track comes, goes or changes status.
 
-    ponytail: once per start, and what Spotify has no picture for is asked for
-    again at the next one; keep the date of the last try if that gets long.
+    One playlist or track Spotify does not give is passed over. Signed out, over
+    the limit or offline, the rest would fail too: the next run will do.
+
+    ponytail: what Spotify has no picture for is asked for again at each run;
+    keep the date of the last try if that gets long.
     """
     with deps.lock:
         if deps.spotify_auth is None or not deps.spotify_auth.connected():
@@ -1091,40 +1097,62 @@ def fill_covers(deps) -> None:
             " AND t.status NOT IN ('removed', 'removed_upstream')"
             " AND e.spotify_playlist_id NOT LIKE 'manual:%'"
         )]
+    read, unread = set(), 0
     for playlist_id in playlists:
         try:
             fetched = library_service.fetch_playlist(client, playlist_id)
-        except ConflictError:
-            continue  # this playlist cannot be read, the others can
-        except SpotifyApiError as exc:
-            if exc.status_code not in (403, 404) or exc.error_code == "QUOTA_EXCEEDED":
-                raise  # signed out or over quota: the next start will do
-            continue  # private or gone
+        except (ConflictError, SpotifyApiError) as exc:
+            if getattr(exc, "status_code", None) in (401, 429):
+                raise
+            unread += 1
+            continue
+        read.update(t["spotify_track_id"] for t in fetched)
         with guard():
             repos.store_covers(conn, {t["spotify_track_id"]: t["cover_url"] for t in fetched})
-    # Out of any playlist: streamed in Rekordbox, or added to an event by link.
+    # One by one, what no playlist just gave: streamed in Rekordbox, added to an
+    # event by link, gone from its playlist, or in one that could not be read.
     with guard():
-        alone = [row[0] for row in conn.execute(
+        missing = [row[0] for row in conn.execute(
             "SELECT spotify_track_id FROM event_tracks"
-            " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL"
+            " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL AND status != 'removed'"
+            " UNION SELECT spotify_track_id FROM library_tracks"
+            " WHERE cover_url IS NULL AND status = 'removed_from_source' AND content_id IS NOT NULL"
             " UNION SELECT spotify_track_id FROM plays"
             " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL"
-        )]
-    for start in range(0, len(alone), 50):
-        meta = resolve_track_meta(alone[start:start + 50], client)
-        if not meta:
-            return
-        with guard():
-            repos.store_covers(conn, {i: fields.get("cover_url") for i, fields in meta.items()})
+        ) if row[0] not in read]
+    for start in range(0, len(missing), 50):
+        found = {}
+        try:
+            for track_id in missing[start:start + 50]:
+                try:
+                    track = client.get("/tracks/" + urllib.parse.quote(track_id, safe=""), retry=False)
+                except SpotifyApiError as exc:
+                    if exc.status_code not in (400, 404):
+                        raise
+                    continue  # this track only: removed or malformed
+                found[track_id] = cover_of(track.get("album"))
+        finally:  # what came before a refusal is kept, or the next run would not get further
+            with guard():
+                repos.store_covers(conn, found)
+    if playlists or missing:
+        log.info("covers: %d playlists read, %d not read, %d tracks asked for one by one",
+                 len(playlists) - unread, unread, len(missing))
 
 
 def start_filling_covers(deps) -> None:
-    """Beside the app, which never waits for a picture nor stops for one."""
+    """Beside the app, which never waits for a picture nor stops for one. Called
+    whenever covers can be missing: at startup, once Spotify is connected and
+    after the database was replaced. One at a time: a run that lost its session
+    ends by itself, then the next one begins."""
     def run():
-        try:
-            fill_covers(deps)
-        except Exception as exc:  # noqa: BLE001 - the drawings stay until the next start
-            log.warning("covers not filled (%s)", link_recovery.where(exc))
+        with deps.covers_lock:
+            try:
+                fill_covers(deps)
+            except _PlaylistSessionChanged:
+                log.info("covers: stopped, the account or the database changed")
+            except Exception as exc:  # noqa: BLE001 - the drawings stay until the next run
+                log.warning("covers not filled (%s, status %s)",
+                            link_recovery.where(exc), getattr(exc, "status_code", None))
 
     threading.Thread(target=run, name="syncbox-covers", daemon=True).start()
 
@@ -3463,6 +3491,7 @@ def _replace_app_database(deps):
         deps._cache = None
         deps._cache_db = None
         performances._ingested.clear()  # the other database may not hold these sets
+    start_filling_covers(deps)  # an older one comes without its covers
 
 
 def _data_file(deps, body) -> Path:
@@ -3950,8 +3979,14 @@ def spotify_playlists(deps, request, body):
 def spotify_authorize(deps, request, body):
     if deps.spotify_auth is None or deps.oauth_listener is None:
         return 503, {"error": "oauth not configured"}
+    def connect(params):
+        result = deps.spotify_auth.handle_callback(params)
+        if result.get("ok"):
+            start_filling_covers(deps)
+        return result
+
     created = deps.oauth_listener.start(
-        deps.spotify_auth.handle_callback,
+        connect,
         oauth_lock=None,
         timeout=AUTHORIZATION_TIMEOUT_SECONDS,
     )

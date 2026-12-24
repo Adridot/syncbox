@@ -9,6 +9,7 @@ import { useDownloadsStore } from '../stores/downloads'
 import { useJobsStore } from '../stores/jobs'
 import { useStatusStore } from '../stores/status'
 import Icon from './Icon.vue'
+import Logo from './Logo.vue'
 
 const { t } = useI18n()
 const status = useStatusStore()
@@ -30,13 +31,7 @@ const progress = computed(() => {
   <!-- "deep": the bar drags the window from anywhere but its controls -->
   <header class="titlebar" data-tauri-drag-region="deep">
     <span class="brand" aria-hidden="true">
-      <!-- the bars of the app's own icon -->
-      <svg viewBox="0 0 30 30" width="24" height="24">
-        <path
-          transform="skewX(-11) translate(4.5 0)"
-          d="M2.6 11v8M7.6 6.5v17M12.6 2.5v25M17.6 8v14M22.6 4.5v21M27.6 10v10"
-        />
-      </svg>
+      <Logo />
       Syncbox
     </span>
     <nav class="places" :aria-label="t('nav.label')">
@@ -88,12 +83,6 @@ const progress = computed(() => {
   font-size: 16px;
   font-weight: 650;
   letter-spacing: -0.03em;
-}
-.brand svg {
-  fill: none;
-  stroke: var(--play);
-  stroke-width: 3.2;
-  stroke-linecap: round;
 }
 .places {
   display: flex;

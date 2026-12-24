@@ -168,12 +168,13 @@ def test_spotify_titles_resolved_through_client(conn):
                         "id": "190jyVPHYjAqEaOGmMzdyk",
                         "name": "Le titre résolu",
                         "artists": [{"name": "A"}, {"name": "B"}],
+                        "album": {"images": [{"url": "https://i.scdn.co/image/a"}]},
             }
 
     assert resolve_spotify_titles(conn, FakeClient()) == 1
     assert resolve_spotify_titles(conn, FakeClient()) == 0  # nothing pending
-    row = conn.execute("SELECT title, artist FROM plays WHERE uuid = 'u1'").fetchone()
-    assert (row["title"], row["artist"]) == ("Le titre résolu", "A, B")
+    row = conn.execute("SELECT title, artist, cover_url FROM plays WHERE uuid = 'u1'").fetchone()
+    assert tuple(row) == ("Le titre résolu", "A, B", "https://i.scdn.co/image/a")
 
 
 def test_spotify_title_fallback_via_oembed_without_session(conn):

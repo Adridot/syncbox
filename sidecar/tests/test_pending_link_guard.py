@@ -165,10 +165,11 @@ def test_startup_attempts_repair_before_workers_and_still_serves_reads(
     monkeypatch.setattr(__main__.server, "serve", serve)
     for worker in (api.AcquisitionWorker, api.LinkImportWorker):
         monkeypatch.setattr(worker, "start", lambda self: order.append("worker"))
+    monkeypatch.setattr(api, "start_filling_covers", lambda deps: order.append("covers"))
     env.app.state.secrets = Mock()
     deps.oauth_listener = Mock()
     assert __main__._serve(env.app, Mock()) == 0
-    assert order == ["recover", "worker", "worker", "serve"]
+    assert order == ["recover", "worker", "worker", "covers", "serve"]
 
 
 def test_write_retries_a_verifiable_operation_before_proceeding(env, monkeypatch):

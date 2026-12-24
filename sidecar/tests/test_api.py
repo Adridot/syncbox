@@ -2062,7 +2062,7 @@ def test_spotify_authorize(tmp_path):
     )
     body = env2.client.get("/api/spotify/authorize").json()
     assert body["url"].startswith("https://accounts.spotify.com/authorize")
-    assert listener.starts[0][0] == auth.handle_callback
+    assert listener.starts[0][0]({"code": "c"}) == {"ok": True}
     assert listener.starts[0][1] is None
 
 

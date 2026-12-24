@@ -437,8 +437,10 @@ def played_event(conn, performance_id: int) -> dict | None:
 
 
 def performance_tracks(conn, performance_id: int) -> list[dict]:
-    """The artwork of a local file is the one of the track Syncbox linked to it;
-    a link still to be confirmed does not count."""
+    """The artwork of a local file is the one of the track Syncbox linked to it,
+    even once that track left its playlist: what was played does not change. A
+    link still to be confirmed does not count. A followed track that left does
+    not say whether it was one, so a match by title ('fuzzy') is left out."""
     return [
         # checked again on the way out: a database can come from an import
         {**dict(row), "cover_url": artwork_url(row["cover_url"])}
@@ -446,10 +448,12 @@ def performance_tracks(conn, performance_id: int) -> list[dict]:
             "SELECT uuid, content_id, title, artist, spotify_track_id,"
             " played_at, rb_history_name, COALESCE(cover_url,"
             "  (SELECT t.cover_url FROM event_tracks t WHERE t.content_id = plays.content_id"
-            "   AND t.status IN ('applied', 'matched') AND t.cover_url IS NOT NULL"
+            "   AND CASE t.status WHEN 'removed_upstream' THEN t.prior_status ELSE t.status END"
+            "    IN ('applied', 'matched') AND t.cover_url IS NOT NULL"
             "   ORDER BY t.id DESC LIMIT 1),"
             "  (SELECT t.cover_url FROM library_tracks t WHERE t.content_id = plays.content_id"
-            "   AND t.status IN ('imported', 'matched') AND t.cover_url IS NOT NULL"
+            "   AND (t.status IN ('imported', 'matched') OR (t.status = 'removed_from_source'"
+            "    AND COALESCE(t.match_method, '') != 'fuzzy')) AND t.cover_url IS NOT NULL"
             "   ORDER BY t.id DESC LIMIT 1)) AS cover_url"
             " FROM plays WHERE performance_id = ?"
             " ORDER BY played_at, track_no",
