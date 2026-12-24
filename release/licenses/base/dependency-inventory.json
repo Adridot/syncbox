@@ -1,6 +1,6 @@
 {
   "artifact": "base",
-  "artifact_version": "0.10.0",
+  "artifact_version": "0.11.0",
   "entries": [
     {
       "bundled_components": [
@@ -772,7 +772,7 @@
       ],
       "name": "sqlcipher3-wheels",
       "scope": "base-runtime",
-      "source": "https://github.com/Adridot/syncbox/tree/v0.10.0/sidecar/vendor/sqlcipher3-commoncrypto",
+      "source": "https://github.com/Adridot/syncbox/tree/v0.11.0/sidecar/vendor/sqlcipher3-commoncrypto",
       "source_path": "sidecar/vendor/sqlcipher3-commoncrypto",
       "source_tree_sha256": "345839c783718af1b1501bd7045ebe5d2b7d767b23ff8fde37f5964bd157ce4c",
       "upstream_source": "https://files.pythonhosted.org/packages/40/cf/5ea192a45c79e93a1a05fed799e502ceb1bd728479d3dfeb7bd5cc7a661c/sqlcipher3-0.7.0.tar.gz",
@@ -5885,10 +5885,10 @@
     }
   ],
   "inputs": {
-    "cargo_lock_sha256": "3a96780ac640723694e2168f0173e76678571182a3fca341b8877ea7eb122327",
+    "cargo_lock_sha256": "83f854f18d43464c014a97946f050e6b249f9f415190f418cb5c1ae0f6ff38a6",
     "pnpm_lock_sha256": "a054b18bf60ec992e0f91bc19d2810483a9c2cf5a3101587e9437801aeee1736",
-    "python_lock_sha256": "98b33272f791755667a9d77c11f6665e07716064a0a26afdfb97ec159d02e1c3",
-    "release_build_sha256": "9c750ef1958f2b2ba7c76d14f53bd3020017b138b1114668a7f379c1da5adc1c"
+    "python_lock_sha256": "1901532c995bfea2aec6ab542fad01f4d8cb95a7ee950735781641e24e6c5df7",
+    "release_build_sha256": "7237ccac7a924f1e2b5c8db04f3bee2eae8d2f041c66378f5787f620af0f347f"
   },
   "project": {
     "assets": [

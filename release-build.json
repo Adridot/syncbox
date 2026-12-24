@@ -33,11 +33,11 @@
   },
   "release": {
     "source_date_epoch_basis": "versioned-release-metadata",
-    "source_date_epoch_utc": "2026-10-09T00:00:00Z",
-    "version": "0.10.0"
+    "source_date_epoch_utc": "2026-12-24T00:00:00Z",
+    "version": "0.11.0"
   },
   "schema": 1,
-  "source_date_epoch": 1791504000,
+  "source_date_epoch": 1798070400,
   "toolchain": {
     "architecture": "arm64",
     "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",

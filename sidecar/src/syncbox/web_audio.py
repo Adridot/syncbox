@@ -12,7 +12,7 @@ import tempfile
 from syncbox import acquisition
 
 NAME = "syncbox-web-audio-component"
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 
 
 def component_root(data_dir):

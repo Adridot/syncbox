@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 import zipfile
 from pathlib import Path
@@ -118,7 +119,8 @@ def _fixture(root: Path, mtime: int) -> Path:
 
 
 def test_tree_archives_are_identical_across_roots_and_metadata(monkeypatch, tmp_path):
-    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1791504000")
+    epoch = json.loads((REPO / "release-build.json").read_text())["source_date_epoch"]
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", str(epoch))
     first_tree = _fixture(tmp_path / "first-root", 1_700_000_000)
     second_tree = _fixture(tmp_path / "second-root-with-a-longer-name", 1_750_000_000)
     first_archive = tmp_path / "first.zip"
@@ -140,7 +142,7 @@ def test_tree_archives_are_identical_across_roots_and_metadata(monkeypatch, tmp_
             "payload/empty/",
             "payload/link",
         ]
-        assert {info.date_time for info in infos} == {(2026, 10, 9, 0, 0, 0)}
+        assert {info.date_time for info in infos} == {time.gmtime(epoch)[:6]}
         modes = {
             info.filename: stat.S_IMODE(info.external_attr >> 16) for info in infos
         }

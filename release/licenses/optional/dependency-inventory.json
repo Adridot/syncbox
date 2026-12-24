@@ -1,6 +1,6 @@
 {
   "artifact": "optional",
-  "artifact_version": "0.10.0",
+  "artifact_version": "0.11.0",
   "entries": [
     {
       "ecosystem": "bundled-native",
@@ -1016,8 +1016,8 @@
   "inputs": {
     "cargo_lock_sha256": null,
     "pnpm_lock_sha256": null,
-    "python_lock_sha256": "8d168224375cae4cb4d41ad7c7bb201a26f6f6e02ade71a2a7a4790fc9ac35e4",
-    "release_build_sha256": "9c750ef1958f2b2ba7c76d14f53bd3020017b138b1114668a7f379c1da5adc1c"
+    "python_lock_sha256": "bb22bc7bd9d4a10c2e262a3849bb579c5230a443496c3b171b04b27fa7c0a364",
+    "release_build_sha256": "7237ccac7a924f1e2b5c8db04f3bee2eae8d2f041c66378f5787f620af0f347f"
   },
   "project": {
     "assets": [],
