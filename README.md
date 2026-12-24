@@ -12,10 +12,10 @@
   <img alt="Platform" src="https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-000000?logo=apple&logoColor=white">
 </p>
 
-https://github.com/user-attachments/assets/4b2f23a7-0b5d-4ef5-9db7-7492ef37c65e
+[![57 tracks for the night, 3 still need you: watch the 22-second video](docs/assets/syncbox-launch.jpg)](docs/assets/syncbox-launch.mp4?raw=true)
 
-[Download the 22-second video](docs/assets/syncbox-launch.mp4?raw=true) · 1080p · Music, no narration.
-It shows an earlier interface, recreated from the source with illustrative data. [Video credits](docs/assets/launch-video-credits.md).
+[Watch the 22-second video](docs/assets/syncbox-launch.mp4?raw=true) · 1080p · Music, no narration.
+The real 0.11.0 interface, with made-up music. [Video credits](docs/assets/launch-video-credits.md).
 
 ## What is Syncbox?
 
