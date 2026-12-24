@@ -120,11 +120,11 @@ Three workflows, no hand-made file between them:
   behind the one required check, `ci`. The engine job makes an encrypted
   Rekordbox collection of its own (`sidecar/tests/make_collection.py`), so the
   tests that write in one run there too.
-- `release.yml` builds the application, both add-ons and the DMG in two
+- `build.yml` builds the application, both add-ons and the DMG in two
   isolated roots, runs the scanner, requires byte-identical ZIPs, and checks that
-  the packaged application holds the SHA-256 of both add-on archives. It runs
-  on each pull request that touches what is packaged, and by hand. Only a
-  `v*` tag publishes.
+  the packaged application holds the SHA-256 of both add-on archives. `ci`
+  waits for it on each pull request that touches what is packaged.
+- `release.yml` calls the same build, and publishes it for a `v*` tag.
 - Dependabot opens one grouped pull request a month per ecosystem; security
   updates come at once.
 
@@ -141,8 +141,8 @@ locally (`SYNCBOX_DEEZER_COMPONENT_ARCHIVE` and
 1. On a branch from the latest `master`, run
    `python3 scripts/set_version.py X.Y.Z`. It writes the version in every file
    that holds it, the date of the archives and the licence inventories.
-2. Open the pull request. `ci` and the two `Build` jobs must pass: they are the
-   whole release, short of its publication. Merge.
+2. Open the pull request. `ci` must pass: here it holds the whole release, short
+   of its publication. Merge.
 3. Tag the merged commit. The message of the tag is what the release page says:
 
    ```sh

@@ -1,0 +1,120 @@
+name: Build
+
+# The whole package, built twice. Publishes nothing: ci.yml calls it for a pull
+# request that touches what is packaged, release.yml for a tag.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.root }})
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two isolated absolute source roots must produce byte-identical
+        # ZIPs; the release job blocks on that comparison.
+        root: [primary, alt]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # runner.temp is not an allowed context in job-level env (startup
+      # failure); the isolated root is exported per step instead.
+      - name: Define the isolated source root
+        run: echo "SRC=$RUNNER_TEMP/${{ matrix.root }}/syncbox" >> "$GITHUB_ENV"
+
+      - name: Check tag matches the versioned release metadata
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          UI_VERSION="$(jq -r .version ui/package.json)"
+          META_VERSION="$(jq -r .release.version release-build.json)"
+          test "$TAG_VERSION" = "$UI_VERSION" \
+            || { echo "tag $TAG_VERSION != ui/package.json $UI_VERSION"; exit 1; }
+          test "$TAG_VERSION" = "$META_VERSION" \
+            || { echo "tag $TAG_VERSION != release-build.json $META_VERSION"; exit 1; }
+
+      - name: Copy checkout to an isolated source root
+        run: |
+          mkdir -p "$(dirname "$SRC")"
+          cp -R "$GITHUB_WORKSPACE" "$SRC"
+
+      - uses: ./.github/actions/setup
+        with:
+          directory: ${{ env.SRC }}
+      - run: rustup toolchain install
+        working-directory: ${{ env.SRC }}
+
+      # A pull request runs them in ci.yml.
+      - name: Tests
+        if: matrix.root == 'primary' && startsWith(github.ref, 'refs/tags/')
+        working-directory: ${{ env.SRC }}
+        run: |
+          (cd sidecar && uv run --locked --exact --managed-python pytest -q)
+          pnpm --dir ui typecheck
+          pnpm --dir ui test
+
+      - name: Build the web-audio component from pinned sources
+        working-directory: ${{ env.SRC }}
+        run: |
+          export SOURCE_DATE_EPOCH="$(jq -r .source_date_epoch release-build.json)"
+          uv run --project web-audio-component --locked --managed-python python scripts/build_web_audio_native.py
+          uv run --project web-audio-component --locked --managed-python python -m pytest web-audio-component/tests -q
+          uv run --project web-audio-component --locked --managed-python python scripts/package_web_audio_component.py
+
+      - name: Build release artifacts
+        working-directory: ${{ env.SRC }}/shell
+        run: pnpm bundle:macos
+
+      # Each app holds the sha256 of the two add-ons it can download. The build
+      # writes them; what counts is that the app has those of these archives.
+      - name: Check that the app knows both add-ons
+        working-directory: ${{ env.SRC }}
+        run: |
+          APP="shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Syncbox.app"
+          EMBEDDED="$APP/Contents/Resources/sidecar/_internal/syncbox"
+          for PAIR in optional_component.json:optional-component web_audio_component.json:web-audio-component; do
+            jq -r '"\(.sha256)  \(.archive)"' "$EMBEDDED/${PAIR%%:*}" \
+              | (cd "${PAIR#*:}/dist" && shasum -a 256 -c -)
+          done
+
+      - name: Collect artifacts
+        working-directory: ${{ env.SRC }}
+        run: |
+          VERSION="$(jq -r .version ui/package.json)"
+          BUNDLE="shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
+          OUT="$RUNNER_TEMP/out"
+          mkdir -p "$OUT"
+          cp "$BUNDLE/Syncbox-$VERSION-macos-arm64.zip" "$OUT/"
+          cp "$BUNDLE/Syncbox-$VERSION-macos-arm64.dmg" "$OUT/"
+          cp "optional-component/dist/syncbox-deezer-component-$VERSION-macos-arm64.zip" "$OUT/"
+          cp "web-audio-component/dist/syncbox-web-audio-component-$VERSION-macos-arm64.zip" "$OUT/"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: syncbox-${{ matrix.root }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+
+      # The DMG is a convenience installer outside the reproducible contract.
+      - name: Verify both isolated roots built byte-identical ZIPs
+        run: |
+          test "$(ls dist/syncbox-primary/*.zip | wc -l)" -eq 3
+          for ZIP in dist/syncbox-primary/*.zip; do
+            cmp "$ZIP" "dist/syncbox-alt/${ZIP##*/}"
+          done

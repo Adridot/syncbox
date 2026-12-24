@@ -60,12 +60,41 @@ jobs:
           mkdir -p sidecar/dist/syncbox-sidecar
           cargo check --locked --manifest-path shell/src-tauri/Cargo.toml
 
+  # Ten minutes, so only for a pull request that touches what is packaged.
+  touched:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      package: ${{ steps.files.outputs.package }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          gh api --paginate "$FILES" -q '.[].filename' > files.txt
+          PACKAGED='^(\.github/(actions/|workflows/(build|release)\.yml)|(optional|web-audio)-component/|release/|release-build\.json|rust-toolchain\.toml|package\.json|pnpm-|scripts/|shell/(src-tauri/|package\.json)|sidecar/(pyproject\.toml|sidecar\.spec|uv\.lock|vendor/))'
+          if grep -qE "$PACKAGED" files.txt; then echo package=true; else echo package=false; fi >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: touched
+    if: needs.touched.outputs.package == 'true'
+    uses: ./.github/workflows/build.yml
+
   # The one check the default branch requires.
   ci:
     if: always()
-    needs: [ui, engine, shell]
+    needs: [ui, engine, shell, touched, package]
     runs-on: ubuntu-latest
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: test "$RESULTS" = "success success success"
+          ALWAYS: ${{ needs.ui.result }} ${{ needs.engine.result }} ${{ needs.shell.result }}
+          PACKAGE: ${{ github.event_name }} ${{ needs.touched.result }} ${{ needs.touched.outputs.package }} ${{ needs.package.result }}
+        run: |
+          test "$ALWAYS" = "success success success"
+          case "$PACKAGE" in
+            "pull_request success true success" | "pull_request success false skipped" | "push skipped  skipped") ;;
+            *) echo "package: $PACKAGE"; exit 1 ;;
+          esac

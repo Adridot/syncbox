@@ -456,3 +456,26 @@ def test_every_native_artifact_maps_to_inventoried_license_owners(target):
             [*(root / path for path in paths), root / "unlicensed.dylib"],
             _inventory(target),
         )
+
+
+@pytest.mark.parametrize("target, project", [("base", "sidecar"), ("optional", "optional-component")])
+def test_the_native_artifacts_of_the_map_are_those_of_the_locked_libraries(target, project):
+    """A library that renames its modules fails here, and not in the release build."""
+    packages = next((REPO / project).glob(".venv/lib/python3*/site-packages"), None)
+    if packages is None:
+        pytest.skip(f"{project} is not installed")
+    mapped = {
+        path.split("_internal/")[1]
+        for path in _load_scanner().NATIVE_ARTIFACT_LICENSE_OWNERS[target]
+        if path.endswith(".so")
+    }
+    assert mapped
+    assert not {path for path in mapped if not (packages / path).is_file()}
+
+
+def test_no_source_holds_a_secret_or_a_personal_path(tmp_path, monkeypatch):
+    """The files git knows, without what else lies in the folder."""
+    subprocess.run(["git", "checkout-index", "-a", f"--prefix={tmp_path}/"], cwd=REPO, check=True)
+    scanner = _load_scanner()
+    monkeypatch.setattr(scanner, "REPO", tmp_path)
+    assert scanner.validate_source_secrets() > 100

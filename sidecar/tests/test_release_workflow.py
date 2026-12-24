@@ -8,16 +8,23 @@ compares what the packaged app holds with the archives it publishes.
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-WORKFLOW = (REPO / ".github/workflows/release.yml").read_text()
+BUILD, RELEASE, CI = (
+    (REPO / f".github/workflows/{name}.yml").read_text() for name in ("build", "release", "ci")
+)
 
 
 def test_the_packaged_app_must_hold_the_sha256_of_both_add_ons():
-    assert "Contents/Resources/sidecar/_internal/syncbox" in WORKFLOW
+    assert "Contents/Resources/sidecar/_internal/syncbox" in BUILD
     for manifest in ("optional_component.json", "web_audio_component.json"):
-        assert manifest in WORKFLOW
+        assert manifest in BUILD
 
 
 def test_every_build_is_compared_and_only_tags_publish():
-    assert "release:\n    if: startsWith(github.ref, 'refs/tags/v')" in WORKFLOW
-    assert "verify:\n    needs: build" in WORKFLOW
-    assert "    needs: verify" in WORKFLOW
+    assert "verify:\n    needs: build" in BUILD
+    assert "gh release" not in BUILD + CI
+    assert "release:\n    if: startsWith(github.ref, 'refs/tags/v')\n    needs: build" in RELEASE
+
+
+def test_a_pull_request_that_breaks_the_package_cannot_be_merged():
+    assert "uses: ./.github/workflows/build.yml" in CI
+    assert "needs: [ui, engine, shell, touched, package]" in CI

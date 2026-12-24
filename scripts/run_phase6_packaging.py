@@ -215,17 +215,23 @@ NATIVE_ARTIFACT_LICENSE_OWNERS = {
             "rapidfuzz",
         ),
         **{
-            f"Contents/Resources/sidecar/_internal/sqlalchemy/cyextension/{name}.cpython-314-darwin.so": (
+            f"Contents/Resources/sidecar/_internal/sqlalchemy/{name}.cpython-314-darwin.so": (
                 "sqlalchemy",
             )
-            for name in ("util", "processors", "collections", "resultproxy", "immutabledict")
+            for name in (
+                "engine/_processors_cy",
+                "engine/_result_cy",
+                "engine/_row_cy",
+                "engine/_util_cy",
+                "sql/_cache_key_cy",
+                "sql/_util_cy",
+                "util/_collections_cy",
+                "util/_immutabledict_cy",
+            )
         },
     },
     "optional": {
         "syncbox-deezer-component": ("pyinstaller-bootloader",),
-        "_internal/ada92cb5d92a588d1b93__mypyc.cpython-313-darwin.so": (
-            "charset-normalizer",
-        ),
         "_internal/libpython3.13.dylib": ("python-build-standalone-cpython",),
         "_internal/_cffi_backend.cpython-313-darwin.so": ("cffi",),
         "_internal/aiohttp/_http_writer.cpython-313-darwin.so": (
@@ -857,7 +863,7 @@ def validate_source_secrets() -> int:
         assert not ARL_SHAPED.search(raw), f"ARL-shaped value in source file {path}"
         assert not ARL_ASSIGNMENT.search(raw), f"ARL value in source file {path}"
         assert str(Path.home()).encode() not in raw, f"local home path in source file {path}"
-        if "tests" not in relative.parts:
+        if not {"tests", "__tests__"}.intersection(relative.parts):
             assert not PERSONAL_HOME_PATH.search(raw), (
                 f"personal macOS home path in source file {path}"
             )

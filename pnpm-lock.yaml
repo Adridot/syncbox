@@ -6,6 +6,8 @@ settings:
 
 importers:
 
+  .: {}
+
   shell:
     devDependencies:
       '@tauri-apps/cli':
