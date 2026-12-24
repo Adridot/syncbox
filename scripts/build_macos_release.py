@@ -192,7 +192,8 @@ def _verify_toolchain(environment: dict[str, str]) -> None:
         "tauri_cli": _output(
             ["pnpm", "exec", "tauri", "--version"], SHELL, environment
         ),
-        "uv": _output(["uv", "--version"], REPO, environment),
+        # Homebrew's and Astral's builds of a version print different details after it.
+        "uv": " ".join(_output(["uv", "--version"], REPO, environment).split()[:2]),
     }
     python_probe = """\
 import importlib.metadata
