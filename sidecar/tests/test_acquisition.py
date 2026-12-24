@@ -44,6 +44,23 @@ class FakeCache:
         pass
 
 
+@pytest.fixture(autouse=True)
+def packaged_manifest(tmp_path_factory, monkeypatch):
+    """What packaging the add-on writes beside acquisition.py."""
+    beside = tmp_path_factory.mktemp("packaged")
+    name = acquisition.COMPONENT_NAME
+    archive = f"{name}-1.2.3-macos-arm64.zip"
+    (beside / "optional_component.json").write_text(json.dumps({
+        "schema": 1, "component": name, "component_version": "1.2.3",
+        "platform": "macos", "architecture": "arm64", "archive": archive,
+        "root": name, "executable": name, "size": 1, "sha256": "0" * 64,
+        "download_url": f"https://github.com/Adridot/syncbox/releases/download/v1.2.3/{archive}",
+        "streamrip_version": acquisition.STREAMRIP_VERSION,
+        "streamrip_commit": acquisition.STREAMRIP_COMMIT,
+    }))
+    monkeypatch.setattr(acquisition, "__file__", str(beside / "acquisition.py"))
+
+
 def _install_marker(data_dir):
     executable = acquisition.component_executable(data_dir)
     executable.parent.mkdir(parents=True, exist_ok=True)

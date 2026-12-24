@@ -1,17 +1,39 @@
 name: Release
 
+# A pull request that touches what is packaged gets the whole build, without
+# the publication: the tag that follows repeats what already passed.
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/actions/**"
+      - ".github/workflows/release.yml"
+      - "optional-component/**"
+      - "web-audio-component/**"
+      - "release/**"
+      - "release-build.json"
+      - "rust-toolchain.toml"
+      - "scripts/**"
+      - "shell/src-tauri/**"
+      - "sidecar/pyproject.toml"
+      - "sidecar/sidecar.spec"
+      - "sidecar/uv.lock"
+      - "sidecar/vendor/**"
   push:
     tags: ["v*"]
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Build (${{ matrix.root }})
     runs-on: macos-15
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -19,7 +41,7 @@ jobs:
         # ZIPs; the release job blocks on that comparison.
         root: [primary, alt]
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -39,45 +61,16 @@ jobs:
           test "$TAG_VERSION" = "$META_VERSION" \
             || { echo "tag $TAG_VERSION != release-build.json $META_VERSION"; exit 1; }
 
-      - name: Read toolchain pins from release-build.json
-        id: pins
-        run: |
-          {
-            echo "node=$(jq -r .toolchain.node release-build.json | sed 's/^v//')"
-            echo "pnpm=$(jq -r .toolchain.pnpm release-build.json)"
-            echo "uv=$(jq -r .toolchain.uv release-build.json | awk '{print $2}')"
-          } >> "$GITHUB_OUTPUT"
-
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
-        with:
-          version: ${{ steps.pins.outputs.pnpm }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ steps.pins.outputs.node }}
-      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
-        with:
-          version: ${{ steps.pins.outputs.uv }}
-
       - name: Copy checkout to an isolated source root
         run: |
           mkdir -p "$(dirname "$SRC")"
           cp -R "$GITHUB_WORKSPACE" "$SRC"
 
-      - name: Install locked dependencies
+      - uses: ./.github/actions/setup
+        with:
+          directory: ${{ env.SRC }}
+      - run: rustup toolchain install
         working-directory: ${{ env.SRC }}
-        run: |
-          rustup toolchain install
-          rustup show
-          pnpm install --frozen-lockfile
-          (cd sidecar && uv lock --check && uv sync --locked --managed-python)
-          (cd optional-component && uv lock --check && uv sync --locked --managed-python)
-          (cd web-audio-component && uv lock --check && uv sync --locked --managed-python)
-          # Building the local sqlcipher3 wheel drops setuptools byproducts
-          # into the vendor tree; remove them so the license inventory hash
-          # sees the pristine sources (same LOCAL_BUILD_PRODUCTS cleanup as
-          # scripts/build_macos_release.py).
-          rm -rf sidecar/vendor/sqlcipher3-commoncrypto/build \
-                 sidecar/vendor/sqlcipher3-commoncrypto/sqlcipher3_wheels.egg-info
 
       - name: Tests
         if: matrix.root == 'primary'
@@ -95,32 +88,20 @@ jobs:
           uv run --project web-audio-component --locked --managed-python python -m pytest web-audio-component/tests -q
           uv run --project web-audio-component --locked --managed-python python scripts/package_web_audio_component.py
 
-      # Retain the rebuilt component even if a later pin/scanner gate fails.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: web-audio-component-${{ matrix.root }}
-          path: ${{ env.SRC }}/web-audio-component/dist/*.zip
-          if-no-files-found: error
-          retention-days: 7
-
       - name: Build release artifacts
         working-directory: ${{ env.SRC }}/shell
         run: pnpm bundle:macos
 
-      # The build regenerates the manifest from the archive it just froze;
-      # the workspace still holds the tagged source. Any drift means the
-      # committed pin does not describe the archive this release publishes.
-      - name: Check the committed component pin matches the rebuilt archive
+      # Each app holds the sha256 of the two add-ons it can download. The build
+      # writes them; what counts is that the app has those of these archives.
+      - name: Check that the app knows both add-ons
+        working-directory: ${{ env.SRC }}
         run: |
-          for MANIFEST in optional_component.json web_audio_component.json; do
-            diff "$GITHUB_WORKSPACE/sidecar/src/syncbox/$MANIFEST" \
-                 "$SRC/sidecar/src/syncbox/$MANIFEST" || {
-              echo "The tagged $MANIFEST does not match the rebuilt archive."
-              echo "Run the Release Pin workflow on the release branch, download and"
-              echo "commit its component manifest artifacts before tagging."
-              echo "Do not move or replace a release tag to refresh this pin."
-              exit 1
-            }
+          APP="shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Syncbox.app"
+          EMBEDDED="$APP/Contents/Resources/sidecar/_internal/syncbox"
+          for PAIR in optional_component.json:optional-component web_audio_component.json:web-audio-component; do
+            jq -r '"\(.sha256)  \(.archive)"' "$EMBEDDED/${PAIR%%:*}" \
+              | (cd "${PAIR#*:}/dist" && shasum -a 256 -c -)
           done
 
       - name: Collect artifacts
@@ -138,17 +119,18 @@ jobs:
           # contract; only the ZIPs are compared across roots.
           (cd "$OUT" && shasum -a 256 *.zip > "REPRO-${{ matrix.root }}.sha256")
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: syncbox-${{ matrix.root }}
           path: ${{ runner.temp }}/out
           if-no-files-found: error
+          retention-days: 7
 
   verify:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
 
@@ -166,7 +148,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: syncbox-primary
           path: dist/syncbox-primary
@@ -177,11 +159,15 @@ jobs:
         working-directory: dist/syncbox-primary
         run: |
           sha256sum *.zip *.dmg > SHA256SUMS.txt
+          # The notes are the message of the annotated tag.
+          TAG="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" -q .object.sha)"
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$TAG" -q .message > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --draft \
             --title "Syncbox ${GITHUB_REF_NAME#v}" \
             --verify-tag \
+            --notes-file "$RUNNER_TEMP/notes.md" \
             --generate-notes \
             *.zip *.dmg SHA256SUMS.txt
           gh release edit "$GITHUB_REF_NAME" \

@@ -114,78 +114,46 @@ Build artifacts are ignored and must not be committed.
 
 ## Automated release (GitHub Actions)
 
-`.github/workflows/release-pin.yml` is the authoritative preparation step for
-both optional-component manifests. It runs on the same `macos-15` class as the
-release, exports `optional-component-manifest` and `web-audio-component-manifest`,
-and blocks a release PR when either committed manifest differs. A manual preparation run reports drift but
-stays successful so its artifact can be downloaded and committed.
+Three workflows, no hand-made file between them:
 
-Do not use a local component build as the release pin. The archive contains
-Mach-O binaries whose bytes depend on the Apple host image. GitHub-hosted
-runner images and a developer Mac can therefore produce different valid
-archives even with identical application, Python, Rust, Node, pnpm, uv, and
-dependency pins. The Apple tools of the
-runner are logged for provenance; every pin of `release-build.json` is enforced.
+- `ci.yml` checks every pull request: interface, engine and shell in parallel,
+  behind the one required check, `ci`. The engine job makes an encrypted
+  Rekordbox collection of its own (`sidecar/tests/make_collection.py`), so the
+  tests that write in one run there too.
+- `release.yml` builds the application, both add-ons and the DMG in two
+  isolated roots, runs the scanner, requires byte-identical ZIPs, and checks that
+  the packaged application holds the SHA-256 of both add-on archives. It runs
+  on each pull request that touches what is packaged, and by hand. Only a
+  `v*` tag publishes.
+- Dependabot opens one grouped pull request a month per ecosystem; security
+  updates come at once.
+
+`sidecar/src/syncbox/optional_component.json` and `web_audio_component.json`
+are written while packaging and ignored by git. The archives contain Mach-O
+binaries whose bytes depend on the Apple host image, so only the build that
+makes an add-on can say its hash. An application run from its sources has no
+such file and says that the add-on is not available, until it is packaged
+locally (`SYNCBOX_DEEZER_COMPONENT_ARCHIVE` and
+`SYNCBOX_WEB_AUDIO_COMPONENT_ARCHIVE` then install the local archive).
 
 ### Release checklist
 
-1. Create a release branch from the latest `master`. Confirm that the target
-   `vX.Y.Z` tag and GitHub Release do not already exist.
-2. Update the canonical version in `ui/package.json`, then align
-   `sidecar/pyproject.toml`, `sidecar/uv.lock`,
-   `optional-component/pyproject.toml`, `optional-component/uv.lock`,
-   `web-audio-component/pyproject.toml`, `web-audio-component/uv.lock`,
-   `web-audio-component/web_audio.py` (`VERSION`),
-   `shell/package.json`, `shell/src-tauri/Cargo.toml`,
-   `shell/src-tauri/Cargo.lock`, `release-build.json`, the README release
-   links, and versioned reproducibility expectations. Regenerate the release
-   license inventories (`release/licenses/*/texts/` is generated material,
-   not committed: `generate_release_licenses.py --check` verifies the committed
-   inventory and writes the texts the PyInstaller specs bundle). Do not edit any field in
-   `sidecar/src/syncbox/optional_component.json` or `web_audio_component.json`;
-   the hosted workflow replaces both whole files in step 4. Dependency versions
-   remain independently pinned; they do not inherit the application version.
-3. Run the dependency lock checks, release-license check, Cargo metadata
-   check, and `git diff --check`. Commit and push this initial release
-   preparation. The full sidecar suite is expected to fail its version guard
-   until the hosted manifest is committed.
-4. Before opening or merging the release PR, generate the hosted-runner pin:
+1. On a branch from the latest `master`, run
+   `python3 scripts/set_version.py X.Y.Z`. It writes the version in every file
+   that holds it, the date of the archives and the licence inventories.
+2. Open the pull request. `ci` and the two `Build` jobs must pass: they are the
+   whole release, short of its publication. Merge.
+3. Tag the merged commit. The message of the tag is what the release page says:
 
    ```sh
-   release_branch="$(git branch --show-current)"
-   gh workflow run release-pin.yml --ref "$release_branch"
-   gh run list --workflow release-pin.yml --branch "$release_branch" --limit 1
-   gh run watch RUN_ID --exit-status
-   release_pin_dir="$(mktemp -d)"
-   gh run download RUN_ID -n optional-component-manifest -D "$release_pin_dir"
-   gh run download RUN_ID -n web-audio-component-manifest -D "$release_pin_dir"
-   cp "$release_pin_dir/optional_component.json" \
-      sidecar/src/syncbox/optional_component.json
-   cp "$release_pin_dir/web_audio_component.json" \
-      sidecar/src/syncbox/web_audio_component.json
+   git switch master && git pull
+   git tag -a vX.Y.Z --cleanup=whitespace -F notes.md
+   git push origin vX.Y.Z
    ```
 
-5. Review the manifest diffs and commit them with the release branch. Run the
-   complete locked sidecar suite, UI typecheck/tests, release-license check,
-   Cargo metadata check, and `git diff --check`, then push. Open or update the
-   PR. Do not merge until CI, CodeQL, and
-   `Release Pin / component manifest` are green. If the hosted runner image
-   changed, repeat step 4 on the same branch; never solve pin drift by creating
-   a tag first. Run `gh workflow run release.yml --ref "$release_branch"` for
-   a complete build-only preflight: both roots and their ZIP comparison must
-   pass. Manual dispatch never publishes a release.
-6. Review and merge the PR. Fetch `master`, recheck every version from the
-   merged commit, then create and push one annotated `vX.Y.Z` tag on that exact
-   commit. Never move or replace a published release tag.
-7. Watch `.github/workflows/release.yml` through completion. It rebuilds two
-   isolated absolute source roots, checks both manifests against the tagged
-   source, requires byte-identical ZIPs, and publishes the GitHub Release with
-   the application ZIP, convenience DMG, both optional components, and
-   `SHA256SUMS.txt`.
-8. Verify that the Release is public, non-draft, non-prerelease, points to the
-   merged commit, and exposes uploaded assets whose size and SHA-256 match the
-   committed manifests and `SHA256SUMS.txt`. Download the public assets and
-   independently verify their hashes; do not rely only on the upload response.
+4. When `release.yml` ends, download the public assets and check them against
+   `SHA256SUMS.txt`. Never move a published tag nor replace an asset: a different
+   archive needs a new version.
 
 ## Verification
 

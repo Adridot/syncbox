@@ -55,8 +55,8 @@ refuses an incomplete inventory; only a complete reviewed inventory permits
 generation of `sidecar/src/syncbox/web_audio_component.json`. Draft archives are never accepted
 as proof that the distribution gate passed. Release URLs and versions follow
 the existing application release flow; do not replace an already published
-asset under an existing checksum. The hosted Release Pin workflow generates the
-manifest committed before tagging; local archives are for local verification.
+asset under an existing checksum. The release workflow writes
+the manifest its application embeds; local archives are for local verification.
 
 The wrapper accepts bounded JSON on stdin: `check`, `metadata`, or `download`.
 Downloads require a canonical single-item URL, its provider item ID and an empty,

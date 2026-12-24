@@ -1,0 +1,43 @@
+name: Set up the pinned toolchain
+description: Node, pnpm and uv at the versions of release-build.json, and the locked dependencies.
+inputs:
+  python-projects:
+    description: The uv projects to install.
+    default: sidecar optional-component web-audio-component
+  directory:
+    description: The checkout to install in.
+    default: ${{ github.workspace }}
+runs:
+  using: composite
+  steps:
+    - id: pins
+      shell: bash
+      run: |
+        {
+          echo "node=$(jq -r .toolchain.node release-build.json | sed 's/^v//')"
+          echo "pnpm=$(jq -r .toolchain.pnpm release-build.json)"
+          echo "uv=$(jq -r .toolchain.uv release-build.json | awk '{print $2}')"
+        } >> "$GITHUB_OUTPUT"
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        version: ${{ steps.pins.outputs.pnpm }}
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ steps.pins.outputs.node }}
+        cache: pnpm
+        cache-dependency-path: pnpm-lock.yaml
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: ${{ steps.pins.outputs.uv }}
+    - shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        PROJECTS: ${{ inputs.python-projects }}
+      run: |
+        pnpm install --frozen-lockfile
+        for project in $PROJECTS; do
+          (cd "$project" && uv lock --check && uv sync --locked --managed-python)
+        done
+        # What building the SQLCipher wheel leaves in its sources, which the
+        # licence inventory reads.
+        rm -rf sidecar/vendor/sqlcipher3-commoncrypto/{build,sqlcipher3_wheels.egg-info}

@@ -207,21 +207,8 @@ def test_release_environment_uses_stable_source_metadata(monkeypatch):
     for name, value in poisoned.items():
         monkeypatch.setenv(name, value)
     metadata = json.loads((REPO / "release-build.json").read_text())
-    assert metadata["schema"] == 1
-    assert metadata["source_date_epoch"] == 1791504000
-    assert metadata["release"] == {
-        "source_date_epoch_basis": "versioned-release-metadata",
-        "source_date_epoch_utc": "2026-10-09T00:00:00Z",
-        "version": "0.10.0",
-    }
-    assert metadata["toolchain"]["rustc"].startswith("rustc 1.100.1 ")
-    assert metadata["toolchain"]["node"] == "v24.24.0"
-    assert metadata["base_python"]["distribution"] == (
-        "cpython-3.14.10-macos-aarch64-none"
-    )
-
     environment = _load_release_builder()._release_environment()
-    assert environment["SOURCE_DATE_EPOCH"] == "1791504000"
+    assert environment["SOURCE_DATE_EPOCH"] == str(metadata["source_date_epoch"])
     assert environment["PYTHONDONTWRITEBYTECODE"] == "1"
     assert environment["PYTHONHASHSEED"] == "0"
     assert environment["PYTHONNOUSERSITE"] == "1"

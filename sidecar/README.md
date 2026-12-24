@@ -53,5 +53,7 @@ The release scanner in `scripts/run_phase6_packaging.py`
 performs the complementary app-tree, lock, license, architecture, signature,
 secret, and archive checks.
 
-Rekordbox-integration tests skip unless `sidecar/tests/testdata/master.db` exists
-(a real Rekordbox 7 database, not committed).
+The tests that write in an encrypted Rekordbox database skip unless
+`sidecar/tests/testdata/master.db` exists. Make one of made-up tracks, as CI does:
+`PYTHONPATH=src uv run python tests/make_collection.py`. A copy of a real one
+works too ([guide](tests/testdata/README.md)).

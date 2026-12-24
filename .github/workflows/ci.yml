@@ -13,50 +13,56 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: ci
-    runs-on: macos-15
-    timeout-minutes: 30
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Read toolchain pins
-        id: pins
-        run: |
-          {
-            echo "node=$(jq -r .toolchain.node release-build.json | sed 's/^v//')"
-            echo "pnpm=$(jq -r .toolchain.pnpm release-build.json)"
-            echo "uv=$(jq -r .toolchain.uv release-build.json | awk '{print $2}')"
-          } >> "$GITHUB_OUTPUT"
-
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+      - uses: ./.github/actions/setup
         with:
-          version: ${{ steps.pins.outputs.pnpm }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ steps.pins.outputs.node }}
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
-        with:
-          version: ${{ steps.pins.outputs.uv }}
+          python-projects: ""
+      - run: pnpm --dir ui typecheck
+      - run: pnpm --dir ui test
+      - name: Unused and undefined Python names
+        run: uvx ruff@0.17.8 check --isolated --select F --exclude sidecar/vendor .
 
-      - name: Install locked dependencies
-        run: |
-          pnpm install --frozen-lockfile
-          (cd sidecar && uv lock --check && uv sync --locked --managed-python)
-          (cd optional-component && uv lock --check && uv sync --locked --managed-python)
-          (cd web-audio-component && uv lock --check && uv sync --locked --managed-python)
-          rm -rf sidecar/vendor/sqlcipher3-commoncrypto/build \
-                 sidecar/vendor/sqlcipher3-commoncrypto/sqlcipher3_wheels.egg-info
+  engine:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Make an encrypted Rekordbox collection for the tests that write in one
+        working-directory: sidecar
+        run: PYTHONPATH=src uv run --locked --managed-python python tests/make_collection.py
+      - working-directory: sidecar
+        run: uv run --locked --managed-python --with pytest-xdist==3.9.0 pytest -q -n auto --dist loadfile
+      - run: uv run --project web-audio-component --locked --managed-python python -m pytest web-audio-component/tests -q
 
-      - name: Test
-        run: |
-          (cd sidecar && uv run --locked --exact --managed-python pytest -q)
-          uv run --project web-audio-component --locked --managed-python python -m pytest web-audio-component/tests -q
-          pnpm --dir ui typecheck
-          pnpm --dir ui test
+  shell:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: shell/src-tauri
+      - run: |
           mkdir -p sidecar/dist/syncbox-sidecar
           cargo check --locked --manifest-path shell/src-tauri/Cargo.toml
+
+  # The one check the default branch requires.
+  ci:
+    if: always()
+    needs: [ui, engine, shell]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: test "$RESULTS" = "success success success"
