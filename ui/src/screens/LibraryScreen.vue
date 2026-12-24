@@ -1,1169 +1,966 @@
 <script setup lang="ts">
-// Bibliothèque (M4.7 — SPEC-DESIGN §2/§6, M4-PLAN §5): master list of the
-// followed Spotify sources + the review table, wired to the real REST/SSE.
-// Every user-triggered action surfaces its backend error (B1) — no silent
-// no-op click anywhere. The apply CTA is owner-arbitrated (2026-07-07):
-// selection-scoped, RB-guarded, exact-count label (B10 spirit).
-import { computed, reactive, ref, watch } from 'vue'
+// The Spotify playlists kept in step with Rekordbox: each one gives its tag to
+// its tracks. What matters is not that a track was recognised but that its
+// Rekordbox entry carries the tag. The clear additions are sent together; a tag
+// that looks wrong waits for the user.
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { ApiError, NetworkError, api } from '../api/client'
-import type { LibraryTrack, Source } from '../api/types'
-import AddSourceModal from '../components/AddSourceModal.vue'
-import BulkTagModal from '../components/BulkTagModal.vue'
-import EmptyState from '../components/EmptyState.vue'
-import ErrorState from '../components/ErrorState.vue'
-import JobRow from '../components/JobRow.vue'
-import LoadingState from '../components/LoadingState.vue'
-import ReMatchModal from '../components/ReMatchModal.vue'
-import SelectionBar from '../components/SelectionBar.vue'
+import { api, ApiError } from '../api/client'
+import type { LibraryTrack, MyTag, PlaylistSyncResult, Source } from '../api/types'
+import ChooseVersionModal from '../components/ChooseVersionModal.vue'
+import EditTagsModal from '../components/EditTagsModal.vue'
+import FollowPlaylistModal from '../components/FollowPlaylistModal.vue'
+import Icon from '../components/Icon.vue'
+import LibraryReviewPanel from '../components/LibraryReviewPanel.vue'
+import LibraryTrackPanel from '../components/LibraryTrackPanel.vue'
+import MenuButton from '../components/MenuButton.vue'
+import ModalShell from '../components/ModalShell.vue'
+import NoticeBar, { type Notice } from '../components/NoticeBar.vue'
 import SpotifyAttributionLink from '../components/SpotifyAttributionLink.vue'
-import StatusBadge from '../components/StatusBadge.vue'
+import TagPicker from '../components/TagPicker.vue'
+import TrackStatus from '../components/TrackStatus.vue'
+import TrackTitle from '../components/TrackTitle.vue'
+import WorkMeter from '../components/WorkMeter.vue'
+import { vArrowKeys } from '../lib/arrowKeys'
+import { acquisitionDetails, acquisitionError } from '../lib/acquisition'
+import { formatShort, fromUtc } from '../lib/dates'
+import { describeError, explain } from '../lib/errors'
 import {
-  FILTER_CHIPS,
-  type FilterChip,
-  confTone,
-  filterByChip,
-  isApplicable,
-  isRematchable,
-  isReview,
-} from '../lib/library'
+  NEXT_ICONS,
+  WORKS,
+  type WorkFilter,
+  inSet,
+  nextAction,
+  nextLabel,
+  stepTo,
+  tallyOf,
+  visibleRows,
+} from '../lib/eventWork'
+import { groupOf, libraryStatus } from '../lib/groups'
+import { useLeads } from '../lib/leads'
+import {
+  type Doubt,
+  type LibraryRow,
+  arranged,
+  doubtKey,
+  doubtText,
+  doubtsOf,
+  isPending,
+  libraryWorkOf,
+  pickable,
+  tagsToAdd,
+  unprovenOf,
+} from '../lib/libraryWork'
 import { useRefreshOnReturn } from '../lib/refresh'
-import { useVirtualRows } from '../lib/virtualRows'
-import { useSpotifyConnect } from '../lib/useSpotifyConnect'
-import { useHealthStore } from '../stores/health'
-import { useJobsStore } from '../stores/jobs'
-import { useSettingsStore } from '../stores/settings'
+import { namesake } from '../lib/tags'
+import { useTrackList } from '../lib/trackList'
+import { downloadItem, downloadKey, useDownloadsStore } from '../stores/downloads'
+import { usePlaceStore } from '../stores/place'
 import { useStatusStore } from '../stores/status'
 
 const { t } = useI18n()
 const status = useStatusStore()
-const jobs = useJobsStore()
-const health = useHealthStore()
-const settings = useSettingsStore()
-const spotify = useSpotifyConnect()
+const downloads = useDownloadsStore()
+const place = usePlaceStore()
+const { loadLeads, leadFor } = useLeads('library')
 
 const sources = ref<Source[] | null>(null)
-const tracksBySource = reactive<Record<number, LibraryTrack[]>>({})
-const selectedSource = ref<'all' | number>('all')
-const filter = ref<FilterChip>('all')
-const search = ref('')
-const selection = ref<Set<number>>(new Set())
-const loading = ref(true)
-const loadError = ref<string | null>(null)
-const banner = ref<{ tone: 'error' | 'success'; text: string; connect?: boolean } | null>(null)
-const restoredFlash = reactive<Record<number, string>>({})
-const modal = ref<null | 'add' | 'tags'>(null)
-const rematchTrack = ref<LibraryTrack | null>(null)
-const unfollowArmed = ref(false)
+// only ever replaced as a whole: thousands of them, with nothing to follow inside
+const tracks = shallowRef<LibraryTrack[]>([])
+const catalog = ref<MyTag[]>([])
+/** null = every playlist */
+const openId = ref<number | null>(null)
+const loadError = ref('')
+const notice = ref<Notice | null>(null)
+const syncing = ref(false)
+const dialog = ref<'follow' | 'unfollow' | null>(null)
+const choosing = ref<LibraryTrack | null>(null)
+const tagging = ref<LibraryTrack[] | null>(null)
 
-const threshold = computed(() => settings.values?.match_confidence_threshold ?? 82)
-
-function describe(cause: unknown): { text: string; connect?: boolean } {
-  if (cause instanceof ApiError) {
-    if (cause.code === 'spotify_not_connected')
-      return { text: t('library.add.notConnected'), connect: true }
-    if (cause.code === 'spotify_api_error' && cause.body.status_code === 404)
-      return { text: t('library.add.privatePlaylist'), connect: true }
-    return { text: cause.message }
-  }
-  if (cause instanceof NetworkError) return { text: t('common.networkError') }
-  return { text: String(cause) }
-}
+const say = (text: string) => (notice.value = { tone: 'success', text })
+const complain = (cause: unknown) => (notice.value = { tone: 'error', text: describeError(cause) })
 
 async function load() {
-  // skeleton on FIRST load only: refreshes (sync, apply, add-source) keep
-  // the grid mounted — no full-screen flash (owner feedback 15/07)
-  loading.value = sources.value === null
-  loadError.value = null
   try {
-    const list = (await api.get<{ sources: Source[] }>('/api/sources')).sources
-    const results = await Promise.all(
-      list.map((source) =>
-        api.get<{ tracks: LibraryTrack[] }>(`/api/sources/${source.id}/tracks`),
-      ),
-    )
-    const nextTracks: Record<number, LibraryTrack[]> = {}
-    list.forEach((source, index) => {
-      nextTracks[source.id] = results[index].tracks
-    })
-    // windowed table: swapping the refs re-patches only the ~viewport rows,
-    // keyed by stable ids — an identical payload causes zero DOM mutation,
-    // so no whole-payload compare is needed (design Decision 2)
-    sources.value = list
-    for (const key of Object.keys(tracksBySource))
-      if (!(key in nextTracks)) delete tracksBySource[key as unknown as number]
-    Object.assign(tracksBySource, nextTracks)
-    health.setLibraryReviewCount(allTracks.value.filter(isReview).length)
-    if (firstLoad) {
-      firstLoad = false
-      defaultFilter()
-    }
+    const [list, all] = await Promise.all([
+      api.get<{ sources: Source[] }>('/api/sources'),
+      api.get<{ tracks: LibraryTrack[] }>('/api/library/tracks'),
+    ])
+    const first = !sources.value
+    sources.value = list.sources.sort((a, b) => a.name.localeCompare(b.name))
+    tracks.value = all.tracks
+    if (openId.value !== null && !open.value) turnTo(null)
+    if (first) arrange()
+    if (all.tracks.some((track) => groupOf(track.status) === 'find')) await loadLeads()
+    loadError.value = ''
   } catch (cause) {
-    loadError.value = describe(cause).text
-  } finally {
-    loading.value = false
+    loadError.value = describeError(cause)
   }
 }
-let firstLoad = true
-// skeleton on first load only; keep-alive re-entries refresh silently
-useRefreshOnReturn(() => {
-  if (!settings.loaded) void settings.load().catch(() => {})
-  void load()
+/** A failed action always says why; the list follows either way. */
+async function act(request: () => Promise<unknown>) {
+  notice.value = null
+  await request().catch(complain)
+  await load()
+}
+
+// --- reading the playlists ---------------------------------------------------
+const DAY_MS = 24 * 3600 * 1000
+const lastRead = (source: Source) =>
+  source.last_synced_at ? fromUtc(source.last_synced_at).getTime() : 0
+/** the last time they were all read without being asked: one that Spotify
+    refuses would have them read again at each return */
+let tried = 0
+useRefreshOnReturn(async () => {
+  void api
+    .get<{ tags: MyTag[] }>('/api/mytags')
+    .then(({ tags }) => (catalog.value = tags))
+    .catch(() => {}) // no tag to offer, the list still works
+  await loadAndRead()
+})
+/** Read by itself once a day: a button nobody presses keeps nothing in step.
+    Not while a drive is away: it waits for its return. */
+async function loadAndRead() {
+  await load()
+  const oldest = Math.min(...(sources.value ?? []).filter((one) => one.enabled).map(lastRead))
+  if (status.spotifyConnected && !status.unavailablePaths.length
+    && sources.value?.length && Date.now() - Math.max(oldest, tried) > DAY_MS) {
+    await sync(undefined, false)
+  }
+}
+watch(
+  () => downloads.finished,
+  () => void load(),
+)
+// Rekordbox quits, or the drive is back: what could not be compared can be
+watch(
+  () => status.rbOpen || status.unavailablePaths.length > 0,
+  (blocked) => blocked || void loadAndRead(),
+)
+// the engine forgot the playlists: so does what is on screen, before anything
+// is worked out from it again
+watch(
+  () => place.spotifyLeft,
+  () => {
+    sources.value = null
+    tracks.value = []
+  },
+  { flush: 'sync' },
+)
+
+/** The playlists the last reading could not reach, until they are read. Each
+    one can be read alone: the others have nothing to do again. */
+const unread = ref(new Map<number, { tried: boolean; why: string }>())
+/** all of them were asked: how many answered means something */
+const counted = ref(false)
+const unreadSources = computed(() => (sources.value ?? []).filter((source) => unread.value.has(source.id)))
+const unreadText = computed(() => {
+  const named = (tried: boolean) =>
+    unreadSources.value.filter((source) => unread.value.get(source.id)!.tried === tried)
+      .map((source) => source.name || `#${source.id}`)
+  const [failed, skipped] = [named(true), named(false)]
+  const total = sources.value?.length ?? 0
+  return [
+    counted.value && t('library.syncCount', { synced: total - unreadSources.value.length, total }, total),
+    failed.length && t('library.unreadable', { names: failed.join(', ') }, failed.length),
+    skipped.length && t('library.skipped', { names: skipped.join(', ') }),
+    ...new Set(unreadSources.value.map((source) => unread.value.get(source.id)!.why)),
+  ].filter(Boolean).join(' ')
 })
 
-const allTracks = computed(() =>
-  (sources.value ?? []).flatMap((source) => tracksBySource[source.id] ?? []),
-)
-const scopedTracks = computed(() =>
-  selectedSource.value === 'all' ? allTracks.value : (tracksBySource[selectedSource.value] ?? []),
-)
-const visibleTracks = computed(() => filterByChip(scopedTracks.value, filter.value))
-
-// windowed table body: only ~viewport rows are in the DOM (ui-performance)
-const tableBodyEl = ref<HTMLElement | null>(null)
-const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(
-  () => visibleTracks.value,
-  tableBodyEl,
-)
-
-const reviewCounts = computed(() => {
-  const counts: Record<number, number> = {}
-  for (const source of sources.value ?? [])
-    counts[source.id] = (tracksBySource[source.id] ?? []).filter(isReview).length
-  return counts
-})
-const totalReview = computed(() => allTracks.value.filter(isReview).length)
-
-const visibleSources = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  const list = [...(sources.value ?? [])].sort((a, b) =>
-    (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }),
-  ) // alphabetical (owner feedback 07/07)
-  return q ? list.filter((source) => source.name.toLowerCase().includes(q)) : list
-})
-
-const currentSource = computed(() =>
-  selectedSource.value === 'all'
-    ? null
-    : (sources.value ?? []).find((source) => source.id === selectedSource.value) ?? null,
-)
-const contextSub = computed(() => {
-  if (currentSource.value)
-    return t('library.tracksFollowed', { n: (tracksBySource[currentSource.value.id] ?? []).length })
-  const list = sources.value ?? []
-  return t('library.allSub', { playlists: list.length, tracks: allTracks.value.length })
-})
-
-watch([selectedSource, filter], () => {
-  selection.value = new Set()
-  unfollowArmed.value = false
-})
-
-/** To-review first (owner feedback 07/07): entering a source — or the app —
-    lands on « À traiter » when there is review work, on « Tous » otherwise.
-    Manual chip picks are respected until the selection changes again. */
-function defaultFilter() {
-  filter.value = scopedTracks.value.some(isReview) ? 'review' : 'all'
+/** One reading at a time; that of a playlist just followed waits its turn. */
+let reading = Promise.resolve()
+function sync(only?: Source[], asked = true) {
+  if (only || !syncing.value) reading = reading.then(() => read(only, asked))
+  return reading
 }
-watch(selectedSource, defaultFilter)
-
-// --- selection (select-all over FILTERED rows only, M4-PLAN M4.7) ---------
-const allVisibleSelected = computed(
-  () =>
-    visibleTracks.value.length > 0 &&
-    visibleTracks.value.every((track) => selection.value.has(track.id)),
-)
-function toggleAll() {
-  const next = new Set(selection.value)
-  if (allVisibleSelected.value) visibleTracks.value.forEach((track) => next.delete(track.id))
-  else visibleTracks.value.forEach((track) => next.add(track.id))
-  selection.value = next
+const retryUnread = () =>
+  sync(unreadSources.value.length === sources.value?.length ? undefined : unreadSources.value)
+function note({ results = [] }: Partial<PlaylistSyncResult>) {
+  counted.value = true
+  unread.value = new Map(
+    results
+      .filter((row) => ['failed', 'not_attempted'].includes(row.outcome) || row.error)
+      .map((row) => [row.source_id, {
+        tried: row.outcome !== 'not_attempted',
+        why: row.error_code === 'QUOTA_EXCEEDED' ? t('library.quota') : (explain(row.error ?? '') ?? ''),
+      }]),
+  )
 }
-function toggleOne(id: number) {
-  const next = new Set(selection.value)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  selection.value = next
-}
-
-const selectedTracks = computed(() =>
-  scopedTracks.value.filter((track) => selection.value.has(track.id)),
-)
-const applicableSelected = computed(() => selectedTracks.value.filter(isApplicable))
-
-// --- actions (every one surfaces its error — B1) ---------------------------
-async function syncAll() {
-  banner.value = null
-  try {
-    const { results } = await api.post<{
-      results: Array<{ source_id: number; error?: string }>
-    }>('/api/sources/sync')
-    const failed = results.filter((result) => result.error)
-    banner.value = failed.length
-      ? {
-          tone: 'error',
-          text: t('library.syncPartial', { n: failed.length }) + ' — ' + failed.map((f) => f.error).join(' · '),
-        }
-      : { tone: 'success', text: t('library.syncDone', { n: results.length }) }
-    await load()
-  } catch (cause) {
-    banner.value = { tone: 'error', ...describe(cause) }
-  }
-}
-
-async function syncOne(source: Source) {
-  banner.value = null
-  try {
-    await api.post(`/api/sources/${source.id}/sync`)
-    banner.value = { tone: 'success', text: t('library.syncDone', { n: 1 }) }
-    await load()
-  } catch (cause) {
-    banner.value = { tone: 'error', ...describe(cause) }
-  }
-}
-
-async function unfollow(source: Source) {
-  banner.value = null
-  try {
-    await api.delete(`/api/sources/${source.id}`)
-    selectedSource.value = 'all'
-    await load()
-  } catch (cause) {
-    banner.value = { tone: 'error', ...describe(cause) }
-  } finally {
-    unfollowArmed.value = false
-  }
-}
-
-function replaceTrack(updated: LibraryTrack) {
-  const list = tracksBySource[updated.source_id]
-  const index = list?.findIndex((track) => track.id === updated.id) ?? -1
-  if (index >= 0) list[index] = updated
-  health.setLibraryReviewCount(allTracks.value.filter(isReview).length)
-}
-
-async function ignoreTrack(track: LibraryTrack) {
-  banner.value = null
-  try {
-    replaceTrack(await api.post<LibraryTrack>(`/api/library/tracks/${track.id}/ignore`))
-  } catch (cause) {
-    banner.value = { tone: 'error', ...describe(cause) }
-  }
-}
-
-async function restoreTrack(track: LibraryTrack) {
-  banner.value = null
-  try {
-    const updated = await api.post<LibraryTrack>(`/api/library/tracks/${track.id}/restore`)
-    replaceTrack(updated)
-    // D22 inline feedback: show WHERE the row went back to, no modal
-    restoredFlash[updated.id] = updated.status
-    setTimeout(() => delete restoredFlash[updated.id], 4000)
-  } catch (cause) {
-    banner.value = { tone: 'error', ...describe(cause) }
-  }
-}
-
-async function applySelection() {
-  banner.value = null
-  const bySource = new Map<number, number[]>()
-  for (const track of applicableSelected.value) {
-    const list = bySource.get(track.source_id) ?? []
-    list.push(track.id)
-    bySource.set(track.source_id, list)
-  }
-  const failures: string[] = []
-  let applied = 0
-  for (const [sourceId, trackIds] of bySource) {
+/** Asking for the next one is pointless when the network, the session or the
+    quota is what failed: the engine stops there too when it reads them all. */
+async function readEach(only: Source[]) {
+  for (const source of only) {
     try {
-      await api.post(`/api/sources/${sourceId}/apply`, { track_ids: trackIds })
-      applied += trackIds.length
+      await api.post(`/api/sources/${source.id}/sync`)
+      unread.value.delete(source.id)
     } catch (cause) {
-      failures.push(describe(cause).text)
+      if (!(cause instanceof ApiError)) throw cause
+      const { code, body } = cause
+      const quota = body.error_code === 'QUOTA_EXCEEDED'
+      if (!unread.value.has(source.id)) counted.value = false
+      unread.value.set(source.id, { tried: true, why: quota ? t('library.quota') : describeError(cause) })
+      if (code !== 'conflict' && (code !== 'spotify_api_error' || quota || body.status_code === 401)) return
     }
   }
-  banner.value = failures.length
-    ? { tone: 'error', text: failures.join(' · ') }
-    : { tone: 'success', text: t('library.applyDone', { n: applied }) }
-  selection.value = new Set()
+}
+
+async function read(only?: Source[], asked = true) {
+  syncing.value = true
+  notice.value = null
+  const known = tracks.value.length
+  try {
+    if (only) await readEach(only)
+    else {
+      note(await api.post<PlaylistSyncResult>('/api/sources/sync'))
+      tried = Date.now()
+    }
+    await load()
+    // asked for: the user expects the list to change
+    if (asked) arrange()
+    const added = tracks.value.length - known
+    if (added > 0) say(t('library.newTracks', added))
+  } catch (cause) {
+    // the daily reading is nobody's request: offline, it waits for the next time
+    if (!asked) return
+    if (cause instanceof ApiError && cause.body.results) note(cause.body)
+    else complain(cause)
+  } finally {
+    syncing.value = false
+  }
+}
+
+// --- the rows, and what each of them waits for -------------------------------
+const open = computed(() => sources.value?.find((source) => source.id === openId.value))
+const nameOf = (id: number) => sources.value?.find((source) => source.id === id)?.name || `#${id}`
+const stateOf = (track: LibraryTrack) => downloads.states[downloadKey('library', track.id)]
+const bySource = computed(() => {
+  const by = new Map<number, LibraryTrack[]>()
+  for (const track of tracks.value) {
+    const own = by.get(track.source_id)
+    if (own) own.push(track)
+    else by.set(track.source_id, [track])
+  }
+  return (sources.value ?? []).map((source) => ({ source, own: by.get(source.id) ?? [] }))
+})
+const doubts = computed(() =>
+  bySource.value.flatMap(({ source, own }) => doubtsOf(source, own, place.confirmed, place.doubted)))
+watch(doubts, (now) => {
+  for (const { source, tag, instead } of now) place.doubtTag(doubtKey(source, tag), instead)
+})
+const unproven = computed(
+  () => new Set(bySource.value.flatMap(({ source, own }) => unprovenOf(source, own, place.confirmed))),
+)
+const suspects = computed(() => new Set(doubts.value.flatMap((doubt) => doubt.ids)))
+/** sent when the engine stopped: neither ready nor applied until it is checked */
+const NONE = new Set<number>() // the same one: nothing to work out again
+const uncertain = computed(() => {
+  if (!status.recoveryPending || status.recovery?.kind !== 'library') return NONE
+  return new Set(status.recovery.track_ids)
+})
+const rows = computed<LibraryRow[]>(() =>
+  tracks.value.map((track) => {
+    const lead = groupOf(track.status) === 'find' ? leadFor(track) : undefined
+    const work = uncertain.value.has(track.id) ? 'unknown'
+      : suspects.value.has(track.id) ? 'suspect'
+      : unproven.value.has(track.id) ? 'unchecked'
+      : libraryWorkOf(track, lead, lead && stateOf(track))
+    return { id: track.id, track, work, n: null }
+  }),
+)
+/** Where each track is in the list. Worked out when the user opens a playlist
+    or a filter, settles a tag or asks for a reading, never when a download or a
+    write ends: no row moves by itself. */
+const order = ref(new Map<number, number>())
+const arrange = () => (order.value = arranged(rows.value))
+const scoped = computed(() => {
+  const last = order.value.size
+  const at = (row: LibraryRow) => order.value.get(row.id) ?? last
+  return rows.value
+    .filter((row) => openId.value === null || row.track.source_id === openId.value)
+    .sort((a, b) => at(a) - at(b))
+})
+const tally = computed(() => tallyOf(scoped.value))
+const size = computed(() => scoped.value.filter(inSet).length)
+const summary = computed(() => {
+  const at = open.value && lastRead(open.value)
+  return [t('events.tracks', size.value), at && t('library.lastRead', { day: formatShort(new Date(at)) })]
+    .filter(Boolean).join(', ')
+})
+
+/** What is left to do in each playlist, what needs most care first; nothing
+    for those that are up to date. */
+const works = computed(() => {
+  const by = new Map<number | null, LibraryRow[]>([[null, []]])
+  for (const row of rows.value) {
+    if (!isPending(row.work)) continue
+    by.get(null)!.push(row)
+    const own = by.get(row.track.source_id)
+    if (own) own.push(row)
+    else by.set(row.track.source_id, [row])
+  }
+  return new Map([...by].map(([id, list]) => {
+    const tally = tallyOf(list)
+    return [id, WORKS.filter((work) => tally[work]).map((work) => t(`work.count.${work}`, tally[work]!)).join(', ')]
+  }))
+})
+const everything = ref(false)
+const shownSources = computed(() =>
+  (sources.value ?? []).filter(
+    (source) =>
+      everything.value || works.value.get(source.id) || unread.value.has(source.id) ||
+      source.id === openId.value || !source.last_synced_at,
+  ),
+)
+const quiet = computed(() => (sources.value?.length ?? 0) - shownSources.value.length)
+
+const filter = ref<WorkFilter>('all')
+const query = ref('')
+const visible = computed(() => visibleRows(scoped.value, filter.value, query.value))
+function showAll() {
+  filter.value = 'all'
+  query.value = ''
+}
+// the last track of a group was dealt with: back to the whole list, as it was
+let emptied = false
+watch(tally, (now) => {
+  if (filter.value === 'all' || filter.value === 'changes' || now[filter.value]) return
+  emptied = true
+  filter.value = 'all'
+})
+function explained({ track, work }: LibraryRow): string {
+  if (groupOf(track.status) !== 'find') return acquisitionDetails(stateOf(track))
+  return work === 'busy' ? '' : acquisitionError(stateOf(track)?.error)
+}
+
+// --- where the user is -------------------------------------------------------
+const {
+  stage, body, activeId, reach, list,
+  focusRow, focusPanel, enterPanel, keepFocus, onSearchKey, isHidden, hiddenOf,
+} = useTrackList(() => visible.value, query)
+const { rowItems, totalSize, measure, rowStyle } = list
+const active = computed(() => rows.value.find((row) => row.id === activeId.value))
+
+const panel = ref<'track' | 'review' | null>(null)
+/** tags are on their way to Rekordbox: what they are about stays on screen */
+const writing = ref(false)
+/** the tracks under review, by their numbers */
+const reviewing = ref<number[]>([])
+
+/** `keyboard`: Return opens it and goes in; a click leaves the keyboard on the
+    list. */
+function openRow(row: LibraryRow, keyboard = true) {
+  if (writing.value) return
+  if (!visible.value.includes(row)) showAll()
+  activeId.value = row.id
+  panel.value = 'track'
+  if (keyboard) void enterPanel(row.id)
+}
+function closePanel() {
+  const inside = document.activeElement?.closest('.side-panel')
+  panel.value = null
+  // the review cannot do it once it is gone, and what it wrote is settled
+  writing.value = false
+  // Disabling the submit button during a write can move focus to the body.
+  if (inside || (document.activeElement === document.body && stage.value?.isConnected)) void focusRow()
+}
+watch(active, (row) => !row && panel.value === 'track' && closePanel())
+/** Nothing of a playlist follows to the next one: neither ticks, nor a filter,
+    nor what was about to be written. */
+function turnTo(id: number | null) {
+  if (writing.value || id === openId.value) return
+  openId.value = id
+  panel.value = null
+  activeId.value = null
+  picked.value.clear()
+  showAll()
+  arrange()
+  void nextTick(() => list.goTo(visible.value[0]?.id ?? 0))
+}
+watch([filter, query], async (_now, [before]) => {
+  if (filter.value !== before && !emptied) arrange()
+  emptied = false
+  await nextTick()
+  const el = body.value?.closest('.table-body')
+  if (el && (activeId.value === null || !list.goTo(activeId.value))) el.scrollTop = 0
+})
+
+function onListKey(event: KeyboardEvent) {
+  const to = stepTo(event, reach.value, visible.value.length - 1)
+  const row = visible.value[reach.value]
+  if (to !== undefined) {
+    event.preventDefault()
+    if (panel.value === 'track') panel.value = null
+    activeId.value = visible.value[to].id
+    void focusRow()
+  } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a') {
+    event.preventDefault()
+    pickShown()
+  } else if (event.metaKey || event.ctrlKey || event.altKey) {
+    return // not ours
+  } else if (event.key === 'Escape') {
+    if (panel.value) writing.value || closePanel()
+    else if (picked.value.size) picked.value.clear()
+    else if (query.value || filter.value !== 'all') {
+      showAll()
+      void focusRow()
+    }
+  } else if (row && !(event.target as Element).closest('button, input, a')) {
+    if (event.key === ' ') pick(row)
+    else if (event.key === 'Enter') openRow(row)
+    else return
+    event.preventDefault()
+  }
+}
+// --- several at once ---------------------------------------------------------
+/** the numbers ticked, kept whatever the filter and the search show */
+const picked = ref(new Set<number>())
+const pickedRows = computed(() => scoped.value.filter((row) => picked.value.has(row.id) && pickable(row)))
+const pickedReady = computed(() => pickedRows.value.filter((row) => row.work === 'ready'))
+const shownPickable = computed(() => visible.value.filter(pickable))
+const allPicked = computed(
+  () => shownPickable.value.length > 0 && shownPickable.value.every((row) => picked.value.has(row.id)),
+)
+const somePicked = computed(() => !allPicked.value && shownPickable.value.some((row) => picked.value.has(row.id)))
+function pick(row: LibraryRow) {
+  activeId.value = row.id
+  if (pickable(row) && !picked.value.delete(row.id)) picked.value.add(row.id)
+}
+function pickShown() {
+  const every = allPicked.value
+  for (const { id } of shownPickable.value) every ? picked.value.delete(id) : picked.value.add(id)
+}
+// --- the next thing to do ----------------------------------------------------
+const ready = computed(() => scoped.value.filter((row) => row.work === 'ready'))
+/** what else can be settled here, while the clear additions wait */
+const next = computed(() => nextAction(scoped.value.filter((row) => row.work !== 'ready')))
+const nextShown = computed(() =>
+  next.value && (!ready.value.length || ['get', 'failed'].includes(next.value.kind)) ? next.value : null,
+)
+/** What is written is a tag: it is what the button names, when there is one. */
+function reviewLabel(batch: LibraryRow[]) {
+  const tags = new Set(batch.flatMap((row) => tagsToAdd(row.track)))
+  const from = new Set(batch.map((row) => row.track.source_id))
+  const n = batch.length
+  return tags.size === 1 ? t('library.reviewTag', { n, tag: [...tags][0] }, n)
+    : from.size === 1 ? t('library.reviewFrom', { n, name: nameOf([...from][0]) }, n)
+    : t('library.review', n)
+}
+function review(batch: LibraryRow[]) {
+  notice.value = null
+  reviewing.value = batch.map((row) => row.id)
+  panel.value = 'review'
+  void focusPanel()
+}
+function doNext() {
+  if (!next.value) return
+  if (next.value.kind === 'get' || next.value.kind === 'failed') void download(next.value.rows)
+  else openRow(next.value.rows[0])
+}
+async function download(batch: LibraryRow[]) {
+  notice.value = null
+  const { ok, failed, refused } = await downloads.run(batch.map((row) => downloadItem(leadFor(row.track))))
+  if (failed) notice.value = { tone: 'error', text: refused ?? t('find.failed', { ok, failed }) }
+  else if (ok) say(t('find.downloaded', ok))
+}
+function onWritten() {
+  picked.value.clear()
+  void load()
+}
+
+// --- the playlists and their tags --------------------------------------------
+const patch = (source: Source, values: Partial<Source>) =>
+  act(() => api.patch(`/api/sources/${source.id}`, values))
+const doubtOf = (row: LibraryRow) => doubts.value.find((doubt) => doubt.ids.includes(row.id))
+const openDoubts = computed(() => doubts.value.filter((doubt) => doubt.source.id === openId.value))
+async function useInstead({ source, tag, instead }: Doubt) {
+  await patch(source, { tags: source.tags.map((one) => (one === tag ? instead : one)) })
+  arrange()
+  if (notice.value?.tone !== 'error') say(t('library.tagUsed', { tag: instead }))
+}
+function keepTag({ source, tag, ids }: Doubt) {
+  place.confirmTag(doubtKey(source, tag))
+  arrange()
+  say(t('library.tagKept', { n: ids.length, tag }, ids.length))
+}
+const decide = (batch: LibraryRow[], verb: 'ignore' | 'restore') =>
+  act(async () => {
+    for (const { id } of batch) await api.post(`/api/library/tracks/${id}/${verb}`)
+  })
+async function ignorePicked() {
+  const batch = pickedRows.value
+  picked.value.clear()
+  await decide(batch, 'ignore')
+}
+async function unfollow() {
+  dialog.value = null
+  const gone = open.value!
+  await act(() => api.delete(`/api/sources/${gone.id}`))
+  if (!sources.value?.some((source) => source.id === gone.id)) place.forgetTags(doubtKey(gone, ''))
+}
+async function onFollowed(source: Source) {
+  dialog.value = null
   await load()
+  turnTo(source.id)
+  await sync([source])
 }
-
-function onRematchUpdated(track: LibraryTrack) {
-  replaceTrack(track)
-  rematchTrack.value = null
-}
-
-function onTagsApplied(tracks: LibraryTrack[]) {
-  tracks.forEach(replaceTrack)
-  selection.value = new Set()
-  modal.value = null
-}
-
-async function onSourceAdded(source: Source) {
-  // a fresh source starts empty — sync it right away so it never sits at
-  // "0 tracks" (owner feedback 07/07); syncOne banners its own failure (B1)
-  modal.value = null
-  await load()
-  void syncOne(source)
+function onTagged() {
+  tagging.value = null
+  picked.value.clear()
+  void load()
 }
 </script>
 
 <template>
-  <main class="screen">
-    <header class="head">
-      <div>
-        <h1>{{ t('nav.library') }}</h1>
-        <p class="tagline">{{ t('library.tagline') }}</p>
+  <div class="split">
+    <aside class="split-list" :aria-label="t('nav.library')">
+      <div class="split-head">
+        <button class="btn-secondary" :disabled="writing" @click="dialog = 'follow'">
+          <Icon name="plus" />{{ t('library.follow') }}
+        </button>
+        <span class="spacer" />
+        <button
+          v-if="sources?.length"
+          class="btn-icon"
+          :disabled="syncing || writing"
+          :aria-label="t('library.readAll')"
+          :title="t('library.readAll')"
+          @click="sync()"
+        >
+          <Icon name="refresh" />
+        </button>
       </div>
-      <button class="btn-secondary" :disabled="jobs.jobRunning" @click="syncAll">
-        <span class="btn-icon">↻</span>{{ t('library.syncAll') }}
-      </button>
-    </header>
+      <ul v-if="sources?.length" v-arrow-keys class="split-items">
+        <li v-for="source in [null, ...shownSources]" :key="source?.id ?? 0">
+          <button
+            class="split-item"
+            :aria-current="(source?.id ?? null) === openId"
+            :disabled="writing && (source?.id ?? null) !== openId"
+            @click="turnTo(source?.id ?? null)"
+          >
+            <span class="name cut" :title="source?.name">{{ source ? source.name : t('library.all') }}</span>
+            <span v-if="source && unread.has(source.id)" class="state stop cut">{{ t('library.unread') }}</span>
+            <span
+              v-else
+              class="state cut"
+              :class="{ cue: works.get(source?.id ?? null) }"
+              :title="works.get(source?.id ?? null)"
+            >
+              {{ works.get(source?.id ?? null) || t(source && !source.last_synced_at ? 'library.unread' : 'library.upToDate') }}
+            </span>
+          </button>
+        </li>
+      </ul>
+      <div v-if="quiet || everything" class="split-foot">
+        <span class="dim cut">{{
+          everything ? t('library.sources', sources?.length ?? 0) : t('library.quiet', quiet)
+        }}</span>
+        <button class="btn-quiet" @click="everything = !everything">
+          {{ t(everything ? 'library.showLess' : 'performances.showAll') }}
+        </button>
+      </div>
+    </aside>
 
-    <LoadingState v-if="loading" :rows="5" />
-
-    <ErrorState v-else-if="loadError" :title="t('library.loadErrorTitle')" :body="loadError">
-      <button class="btn-secondary" @click="load">{{ t('common.retry') }}</button>
-    </ErrorState>
-
-    <EmptyState
-      v-else-if="!sources?.length"
-      icon="≡"
-      :title="t('library.emptyTitle')"
-      :body="t('library.emptyBody')"
-    >
-      <button class="btn-primary" @click="modal = 'add'">{{ t('library.addSource') }}</button>
-    </EmptyState>
-
-    <div v-else class="grid">
-      <!-- master list -->
-      <aside class="master">
-        <div class="master-head">
-          <div class="master-title-row">
-            <div class="master-title">
-              <span>{{ t('library.sourcesTitle') }}</span>
-              <span class="count mono">{{ sources.length }}</span>
+    <div ref="stage" class="library">
+      <section class="split-detail stage" :aria-label="open?.name ?? t('library.all')">
+        <div v-if="loadError" class="empty">
+          <p role="alert">{{ loadError }}</p>
+          <button class="btn-secondary" @click="load">{{ t('common.retry') }}</button>
+        </div>
+        <p v-else-if="!sources" class="empty" role="status">{{ t('common.loading') }}</p>
+        <div v-else-if="!sources.length" class="empty">
+          <h2>{{ t('library.noneTitle') }}</h2>
+          <p>{{ t('library.noneBody') }}</p>
+          <button class="btn-primary" @click="dialog = 'follow'">{{ t('library.follow') }}</button>
+        </div>
+        <template v-else>
+          <header class="detail-head">
+            <div>
+              <h1 class="cut" :title="open?.name">{{ open?.name ?? t('library.all') }}</h1>
+              <p class="soft cut">{{ summary }}</p>
             </div>
-            <button class="add-btn" :data-tip="t('library.addSource')" :aria-label="t('library.addSource')" @click="modal = 'add'">+</button>
+            <template v-if="open">
+              <SpotifyAttributionLink kind="playlist" :spotify-id="open.spotify_playlist_id" />
+              <MenuButton :label="t('common.more')">
+                <button role="menuitem" :disabled="syncing || writing" @click="sync([open])">
+                  {{ t('events.refresh') }}
+                </button>
+                <hr />
+                <button class="danger" role="menuitem" :disabled="writing" @click="dialog = 'unfollow'">
+                  {{ t('library.unfollow') }}
+                </button>
+              </MenuButton>
+            </template>
+          </header>
+
+          <div v-if="unreadSources.length" class="hint unread" role="alert">
+            <Icon name="alert" />
+            <span class="why">{{ unreadText }}</span>
+            <button class="btn-secondary" :disabled="syncing || writing" @click="keepFocus(retryUnread)">
+              {{ t('library.retry', { n: unreadSources.length, name: unreadSources[0].name }, unreadSources.length) }}
+            </button>
           </div>
-          <div class="search-row">
-            <span class="glyph">⌕</span>
-            <input v-model="search" type="text" :placeholder="t('library.searchPlaceholder')" />
+          <div v-if="open" class="hint">
+            {{ t('tags.ofPlaylist') }}
+            <TagPicker
+              :model-value="open.tags"
+              :catalog="catalog"
+              :label="t('tags.add')"
+              :suggestion="namesake(open.name, catalog)"
+              :inert="writing"
+              @update:model-value="(tags) => patch(open!, { tags })"
+            />
           </div>
-        </div>
-        <div class="master-rows">
-          <button
-            class="source-row"
-            :data-active="selectedSource === 'all'"
-            @click="selectedSource = 'all'"
-          >
-            <span class="cover neutral">≡</span>
-            <span class="source-text">
-              <span class="source-name">{{ t('library.allSources') }}</span>
-              <span class="source-meta mono">{{ t('library.toReview', { n: totalReview }) }}</span>
+          <div v-for="doubt in openDoubts" :key="doubt.tag" class="hint doubt">
+            <span>{{ doubtText(doubt) }}</span>
+            <span class="answers">
+              <button class="btn-secondary" :disabled="writing" @click="keepFocus(() => useInstead(doubt))">
+                {{ t('library.useTag', { tag: doubt.instead }) }}
+              </button>
+              <button class="btn-secondary" :disabled="writing" @click="keepFocus(() => keepTag(doubt))">
+                {{ t('library.keepTag', { tag: doubt.tag }) }}
+              </button>
             </span>
-          </button>
-          <div class="divider" />
-          <div
-            v-for="source in visibleSources"
-            :key="source.id"
-            class="source-entry hover-reveal"
-            :data-disabled="!source.enabled"
-          >
-            <button
-              class="source-row"
-              :data-active="selectedSource === source.id"
-              @click="selectedSource = source.id"
-            >
-              <img
-                v-if="source.cover_url"
-                class="cover art"
-                :src="source.cover_url"
-                alt=""
-                loading="lazy"
-              />
-              <span v-else class="cover" :data-pending="source.status === 'pending'">{{
-                (source.name || '?').replace(/[^A-Za-z0-9]/g, '').slice(0, 1).toUpperCase() || '?'
-              }}</span>
-              <span class="source-text">
-                <span class="source-name">{{ source.name || source.spotify_playlist_id }}</span>
-                <span class="source-meta mono">{{
-                  t('library.add.tracksUnit', { n: (tracksBySource[source.id] ?? []).length })
-                }}</span>
-              </span>
-              <span v-if="reviewCounts[source.id]" class="review-badge mono">{{
-                reviewCounts[source.id]
-              }}</span>
-            </button>
-            <SpotifyAttributionLink
-              kind="playlist"
-              :spotify-id="source.spotify_playlist_id"
-            />
           </div>
-        </div>
-      </aside>
 
-      <!-- review surface -->
-      <section class="review">
-        <div class="context hover-reveal">
-          <h2>{{ currentSource ? currentSource.name : t('library.allSources') }}</h2>
-          <span class="context-sub">{{ contextSub }}</span>
-          <span class="spacer" />
-          <template v-if="currentSource">
-            <SpotifyAttributionLink
-              kind="playlist"
-              :spotify-id="currentSource.spotify_playlist_id"
-            />
-            <button class="ghost" :disabled="jobs.jobRunning" @click="syncOne(currentSource)">
-              ↻ {{ t('library.syncOne') }}
-            </button>
-            <button v-if="!unfollowArmed" class="ghost" @click="unfollowArmed = true">
-              {{ t('library.unfollow') }}
-            </button>
-            <button v-else class="ghost danger" @click="unfollow(currentSource)">
-              {{ t('library.unfollowConfirm') }}
-            </button>
-            <button class="ghost" @click="selectedSource = 'all'">
-              ↩ {{ t('library.allSources') }}
-            </button>
-          </template>
-        </div>
-
-        <!-- B1 surface: sync/apply/action outcomes, never silent -->
-        <div v-if="banner" class="banner" :data-tone="banner.tone" role="status">
-          <span class="banner-text">{{ banner.text }}</span>
-          <button v-if="banner.connect" class="btn-secondary small" @click="spotify.connect">
-            {{ t('library.add.connectCta') }}
-          </button>
-          <button class="banner-close" @click="banner = null">✕</button>
-        </div>
-        <div v-if="spotify.error.value" class="banner" data-tone="error" role="status">
-          <span class="banner-text">{{ spotify.error.value }}</span>
-        </div>
-
-        <JobRow kind="sources.sync_all" :label="t('activity.job_sources_sync_all')" />
-        <JobRow kind="sources.sync" :label="t('activity.job_sources_sync')" />
-        <JobRow kind="sources.apply" :label="t('activity.job_sources_apply')" />
-
-        <div class="toolbar">
-          <button
-            v-for="chip in FILTER_CHIPS"
-            :key="chip"
-            class="chip"
-            :data-active="filter === chip"
-            @click="filter = chip"
-          >
-            {{ t(`library.filters.${chip}`) }}
-          </button>
-          <span class="spacer" />
-          <span class="sel-hint">{{ t('library.selection.hint') }}</span>
-        </div>
-
-        <div class="table">
-          <div class="table-head">
-            <span class="cell-check">
+          <div v-if="scoped.length" class="tools">
+            <WorkMeter v-model="filter" :tally="tally" :size="size" />
+            <span class="icon-field search">
+              <Icon name="search" />
               <input
-                type="checkbox"
-                :checked="allVisibleSelected"
-                :aria-label="t('library.selection.all')"
-                @change="toggleAll"
+                ref="search"
+                v-model="query"
+                type="search"
+                autocomplete="off"
+                :spellcheck="false"
+                :placeholder="t('events.search')"
+                :aria-label="t('library.searchLabel')"
+                aria-keyshortcuts="Meta+F"
+                @keydown="onSearchKey"
               />
             </span>
-            <span class="cell-title">{{ t('library.columns.title') }}</span>
-            <span>{{ t('library.columns.status') }}</span>
-            <span class="cell-actions" />
           </div>
-          <div ref="tableBodyEl" class="table-body">
-            <div v-if="visibleTracks.length" class="v-rows" :style="{ height: `${totalSize}px` }">
+
+          <div v-if="!scoped.length" class="empty">
+            <h2>{{ t('events.noTracks') }}</h2>
+          </div>
+          <div v-else class="table">
             <div
-              v-for="{ item, row: track } in rowItems"
-              :key="track.id"
-              :ref="measure"
-              :data-index="item.index"
-              class="row hover-reveal"
-              :data-selected="selection.has(track.id)"
-              :style="rowStyle(item)"
+              class="table-body"
+              role="grid"
+              :aria-label="t('events.tracksOf', { name: open?.name ?? t('library.all') })"
+              :aria-rowcount="visible.length + 1"
+              aria-multiselectable="true"
+              @keydown="onListKey"
             >
-              <span class="cell-check">
-                <input
-                  type="checkbox"
-                  :checked="selection.has(track.id)"
-                  :aria-label="track.title ?? ''"
-                  @change="toggleOne(track.id)"
-                />
-              </span>
-              <div class="cell-title">
-                <div class="row-title-line">
-                  <div class="row-title">{{ track.title }}</div>
-                  <SpotifyAttributionLink
-                    v-if="track.spotify_track_id"
-                    kind="track"
-                    :spotify-id="track.spotify_track_id"
+              <div class="table-head" role="row" aria-rowindex="1">
+                <span role="columnheader">
+                  <input
+                    type="checkbox"
+                    tabindex="-1"
+                    aria-keyshortcuts="Meta+A"
+                    :checked="allPicked"
+                    :indeterminate="somePicked"
+                    :disabled="!shownPickable.length"
+                    :aria-label="t('events.pickShown', shownPickable.length)"
+                    :title="t('events.pickShown', shownPickable.length)"
+                    @change="pickShown"
                   />
-                </div>
-                <div class="row-meta">
-                  <span class="artist">{{ track.artist }}</span>
-                  <template v-if="track.confidence">
-                    <span class="dot">·</span>
-                    <span class="mono conf" :data-tone="confTone(track.confidence, threshold)"
-                      >{{ track.confidence }}%</span
-                    >
-                  </template>
-                  <template v-if="track.bit_rate">
-                    <span class="dot">·</span>
-                    <span class="mono br">{{ track.bit_rate }}k</span>
-                  </template>
-                  <span v-if="restoredFlash[track.id]" class="restored-flash">
-                    {{ t('library.restoredTo', { status: t(`status.${restoredFlash[track.id]}`) }) }}
+                </span>
+                <span role="columnheader">{{ t('events.column.title') }}</span>
+                <span role="columnheader" class="artist">{{ t('events.column.artist') }}</span>
+                <span role="columnheader">{{ t('library.tag') }}</span>
+                <span role="columnheader" class="end">{{ t('trackPanel.state') }}</span>
+              </div>
+              <div ref="body" class="v-rows" role="rowgroup" :style="{ height: `${totalSize}px` }">
+                <div
+                  v-for="{ item, row } in rowItems"
+                  :key="row.id"
+                  :ref="measure"
+                  class="row hover-reveal"
+                  role="row"
+                  :tabindex="item.index === reach ? 0 : -1"
+                  :aria-rowindex="item.index + 2"
+                  :aria-selected="picked.has(row.id)"
+                  :data-index="item.index"
+                  :data-id="row.id"
+                  :data-selected="row.id === activeId"
+                  :style="rowStyle(item)"
+                  @click="openRow(row, false)"
+                >
+                  <!-- the whole cell ticks; from the keyboard Space does, and ⌘A for all -->
+                  <span role="gridcell" class="tick" @click.stop="pick(row)">
+                    <input
+                      type="checkbox"
+                      tabindex="-1"
+                      aria-hidden="true"
+                      :checked="picked.has(row.id)"
+                      :disabled="!pickable(row)"
+                    />
                   </span>
+                  <TrackTitle
+                    role="gridcell"
+                    :track="row.track"
+                    :unnamed="t('track.untitled')"
+                    :link-tab="item.index === reach ? 0 : -1"
+                  />
+                  <span role="gridcell" class="artist cut dim" :title="row.track.artist ?? ''">
+                    {{ row.track.artist }}
+                  </span>
+                  <span
+                    v-if="row.work === 'ready' || row.work === 'suspect'"
+                    role="gridcell"
+                    class="cut"
+                    :class="{ cue: row.work === 'suspect' }"
+                    :title="tagsToAdd(row.track).join(', ')"
+                  >
+                    + {{ tagsToAdd(row.track).join(', ') }}
+                  </span>
+                  <span v-else role="gridcell" class="cut dim" :title="row.track.tags.join(', ')">
+                    {{ row.track.tags.join(', ') }}
+                  </span>
+                  <span role="gridcell">
+                    <TrackStatus
+                      :work="row.work"
+                      :status="libraryStatus(row.track)"
+                      :download="stateOf(row.track)"
+                      :provider="leadFor(row.track).acquisition?.provider"
+                    />
+                  </span>
+                  <span v-if="explained(row)" role="gridcell" class="row-note">{{ explained(row) }}</span>
                 </div>
               </div>
-              <span class="cell-status"><StatusBadge :status="track.status" /></span>
-              <span class="cell-actions">
-                <router-link
-                  v-if="['missing', 'acquisition_failed'].includes(track.status)"
-                  class="action"
-                  to="/missing/library"
-                  :data-tip="t('library.actions.resolve')"
-                  :aria-label="t('library.actions.resolve')"
-                >
-                  <!-- inline SVG (not a glyph): renders pixel-identical to the
-                       other action buttons, immune to font fallback -->
-                  <svg
-                    class="ic"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 3v12" />
-                    <path d="m7 11 5 5 5-5" />
-                    <path d="M5 21h14" />
-                  </svg>
-                </router-link>
-                <button
-                  v-if="track.status === 'ignored'"
-                  class="action"
-                  :data-tip="t('library.actions.restore')"
-                  :aria-label="t('library.actions.restore')"
-                  @click="restoreTrack(track)"
-                >
-                  ↺
-                </button>
-                <button
-                  v-if="isRematchable(track)"
-                  class="action"
-                  :data-tip="t('library.actions.rematch')"
-                  :aria-label="t('library.actions.rematch')"
-                  @click="rematchTrack = track"
-                >
-                  ↻
-                </button>
-                <button
-                  v-if="isRematchable(track)"
-                  class="action"
-                  :data-tip="t('library.actions.ignore')"
-                  :aria-label="t('library.actions.ignore')"
-                  @click="ignoreTrack(track)"
-                >
-                  ✕
-                </button>
-              </span>
-            </div>
-            </div>
-            <div v-else class="table-empty">
-              <div class="empty-glyph">✓</div>
-              <div class="empty-title">{{ t('library.tableEmptyTitle') }}</div>
-              <p class="empty-body">{{ t('library.tableEmptyBody') }}</p>
+              <div v-if="!visible.length" class="empty none">
+                <h2>{{ t('events.noMatch') }}</h2>
+                <button class="btn-secondary" @click="showAll">{{ t('events.clearFilters') }}</button>
+              </div>
             </div>
           </div>
-        </div>
 
-        <!-- floating pill: the table never shifts when a selection starts -->
-        <div class="sel-float-anchor">
-          <SelectionBar :count="selection.size" @clear="selection = new Set()">
-            <button class="sel-action" @click="modal = 'tags'">
-              {{ t('library.selection.editTags') }}
-            </button>
+          <NoticeBar class="outcome" :notice="notice" @close="notice = null" />
+          <footer v-if="panel !== 'review' && pickedRows.length" class="next">
+            <span class="cut" role="status">
+              {{ t('events.picked', pickedRows.length) }}
+              <span v-if="hiddenOf(pickedRows)" class="cue">{{ t('events.pickedHidden', hiddenOf(pickedRows)) }}</span>
+            </span>
+            <span class="spacer" />
+            <button class="btn-quiet" @click="keepFocus(() => picked.clear())">{{ t('common.cancel') }}</button>
+            <MenuButton :label="t('library.pickedActions')">
+              <button role="menuitem" @click="tagging = pickedRows.map((row) => row.track)">
+                {{ t('tags.editPicked', pickedRows.length) }}
+              </button>
+              <button role="menuitem" @click="keepFocus(ignorePicked)">{{ t('library.ignorePicked', pickedRows.length) }}</button>
+            </MenuButton>
             <button
-              class="sel-action apply"
-              :disabled="status.rbOpen || jobs.jobRunning || !applicableSelected.length"
-              @click="applySelection"
+              v-if="pickedReady.length"
+              :class="panel ? 'btn-secondary' : 'btn-primary'"
+              :disabled="status.recoveryPending"
+              :title="reviewLabel(pickedReady)"
+              @click="review(pickedReady)"
             >
-              {{
-                status.rbOpen
-                  ? t('rbGuard.blocked')
-                  : t('library.selection.apply', { n: applicableSelected.length })
-              }}
+              <Icon name="review" /><span class="cut">{{ reviewLabel(pickedReady) }}</span>
             </button>
-          </SelectionBar>
-        </div>
+          </footer>
+          <footer v-else-if="panel !== 'review' && scoped.length" class="next">
+            <span class="dim cut" role="status">
+              {{ filter !== 'all' || query ? t('events.visible', visible.length) : t('events.tracks', size) }}
+            </span>
+            <span class="spacer" />
+            <template v-if="!status.recoveryPending">
+              <button
+                v-if="nextShown"
+                :class="panel || ready.length ? 'btn-secondary' : 'btn-primary'"
+                :title="nextLabel(nextShown, leadFor)"
+                @click="doNext"
+              >
+                <Icon :name="NEXT_ICONS[nextShown.kind]" /><span class="cut">{{ nextLabel(nextShown, leadFor) }}</span>
+              </button>
+              <span v-else-if="tally.busy" class="fetch" role="status">{{ t('next.busy', tally.busy) }}</span>
+              <template v-if="ready.length">
+                <span v-if="hiddenOf(ready)" class="cue">{{ t('next.hidden', hiddenOf(ready)) }}</span>
+                <button
+                  :class="panel ? 'btn-secondary' : 'btn-primary'"
+                  :title="reviewLabel(ready)"
+                  @click="review(ready)"
+                >
+                  <Icon name="review" /><span class="cut">{{ reviewLabel(ready) }}</span>
+                </button>
+              </template>
+            </template>
+          </footer>
+        </template>
       </section>
+
+      <LibraryReviewPanel
+        v-if="panel === 'review'"
+        v-model:writing="writing"
+        :rows="rows"
+        :ids="reviewing"
+        :is-hidden="isHidden"
+        :name-of="nameOf"
+        :unread="unreadSources.map((source) => source.name)"
+        :reload="() => load().then(() => !loadError)"
+        @close="closePanel"
+        @written="onWritten"
+      />
+      <LibraryTrackPanel
+        v-else-if="panel === 'track' && active"
+        :key="active.id"
+        :row="active"
+        :source="nameOf(active.track.source_id)"
+        :lead="leadFor(active.track)"
+        :download="stateOf(active.track)"
+        :note="explained(active)"
+        :doubt="doubtOf(active)"
+        :opened="active.track.source_id === openId"
+        @close="closePanel"
+        @changed="load"
+        @review="review([active])"
+        @version="choosing = active.track"
+        @tags="tagging = [active.track]"
+        @playlist="turnTo(active.track.source_id)"
+        @ignore="decide([active], 'ignore')"
+        @restore="decide([active], 'restore')"
+      />
     </div>
 
-    <AddSourceModal
-      v-if="modal === 'add'"
-      :followed-ids="(sources ?? []).map((s) => s.spotify_playlist_id)"
-      @close="modal = null"
-      @added="onSourceAdded"
+    <FollowPlaylistModal
+      v-if="dialog === 'follow'"
+      :followed="(sources ?? []).map((source) => source.spotify_playlist_id)"
+      :catalog="catalog"
+      @close="dialog = null"
+      @added="onFollowed"
     />
-    <BulkTagModal
-      v-if="modal === 'tags'"
-      :track-ids="[...selection]"
-      @close="modal = null"
-      @applied="onTagsApplied"
+    <ModalShell
+      v-if="dialog === 'unfollow' && open"
+      :title="t('library.unfollowTitle', { name: open.name })"
+      @close="dialog = null"
+    >
+      <p>{{ t('library.unfollowBody') }}</p>
+      <template #foot>
+        <button class="btn-secondary" @click="dialog = null">{{ t('common.cancel') }}</button>
+        <button class="btn-danger" @click="unfollow">{{ t('library.unfollowConfirm') }}</button>
+      </template>
+    </ModalShell>
+    <ChooseVersionModal
+      v-if="choosing"
+      :track="choosing"
+      :path="`/api/library/tracks/${choosing.id}`"
+      @close="choosing = null"
+      @chosen="((choosing = null), load())"
     />
-    <ReMatchModal
-      v-if="rematchTrack"
-      :track="rematchTrack"
-      @close="rematchTrack = null"
-      @updated="onRematchUpdated"
+    <EditTagsModal
+      v-if="tagging"
+      :tracks="tagging"
+      :catalog="catalog"
+      @close="tagging = null"
+      @saved="onTagged"
     />
-  </main>
+  </div>
 </template>
 
 <style scoped>
-.screen {
-  padding: var(--screen-padding);
-  max-width: var(--content-max-width);
-  margin: 0 auto;
-  height: 100%;
+.library {
   display: flex;
-  flex-direction: column;
+  min-width: 0;
   min-height: 0;
-  box-sizing: border-box;
 }
-.head {
+.split-foot {
+  justify-content: space-between;
+}
+.split-item .state.stop {
+  color: var(--stop);
+}
+.detail-head {
+  padding-bottom: 6px;
+}
+.unread,
+.doubt {
+  flex-wrap: nowrap;
+  margin: 0 20px 10px;
+  padding: 7px 8px 7px 12px;
+  border-left: 3px solid var(--cue);
+  background: var(--bg-raised);
+}
+.unread {
+  border-color: var(--stop);
+}
+.unread .icon {
+  color: var(--stop);
+}
+.why,
+.doubt > :first-child {
+  flex: 1;
+}
+.answers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+/* apart from the figures: one more of them does not push the list down */
+.tools {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 20px;
-  flex: none;
+  padding-right: 20px;
 }
-h1 {
-  font: var(--text-h1);
-  letter-spacing: -0.02em;
-  margin: 0;
-}
-.tagline {
-  color: var(--text-muted-bright);
-  font-size: 14px;
-  margin: 4px 0 0;
-}
-.grid {
-  display: grid;
-  grid-template-columns: 288px minmax(0, 1fr);
-  gap: 20px;
-  align-items: stretch;
-  flex: 1;
-  min-height: 0;
-}
-.master {
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  overflow: clip;
-}
-.master-head {
-  padding: 13px 14px 11px;
-  border-bottom: 1px solid var(--border-subtle-2);
-  flex: none;
-}
-.master-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-.master-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.count {
-  font-size: var(--size-meta);
-  color: var(--text-muted-bright);
-  background: #12151d;
-  border: 1px solid var(--border-2);
-  border-radius: 6px;
-  padding: 1px 7px;
-}
-.add-btn {
-  background: var(--accent-tint);
-  border: 1px solid var(--accent-border);
-  color: var(--accent-hover);
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  display: grid;
-  place-content: center;
-}
-.search-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--surface-raised);
-  border: 1px solid var(--border-2);
-  border-radius: 8px;
-  padding: 6px 10px;
-}
-.search-row .glyph {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.search-row input {
-  flex: 1;
-  min-width: 0;
-  background: transparent;
-  border: none;
-  outline: none;
-  color: var(--text-secondary-bright);
-  font: inherit;
-  font-size: 12.5px;
-}
-.master-rows {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.source-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  cursor: pointer;
-  background: transparent;
-  border: 1px solid transparent;
-  color: inherit;
-  text-align: left;
-  width: 100%;
-}
-.source-row:hover {
-  background: #141823;
-}
-.source-row[data-active='true'] {
-  background: var(--accent-tint);
-  border-color: var(--accent-border);
-}
-.source-row[data-disabled='true'] {
-  opacity: 0.6;
-}
-.source-entry {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.source-entry .source-row {
-  min-width: 0;
+.tools > .meter {
   flex: 1;
 }
-.source-entry[data-disabled='true'] {
-  opacity: 0.6;
+.search {
+  flex: 0 1 210px;
+  min-width: 120px;
 }
-.cover {
-  width: 30px;
-  height: 30px;
-  flex: none;
-  border-radius: 7px;
-  display: grid;
-  place-content: center;
-  font-size: 13px;
-  font-weight: 700;
-  color: rgba(255, 255, 255, 0.92);
-  background: linear-gradient(135deg, var(--accent), var(--teal));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+@container (max-width: 670px) {
+  .search {
+    flex-basis: 140px;
+  }
 }
-.cover[data-pending='true'] {
-  background: linear-gradient(135deg, var(--warning), var(--danger));
-}
-.cover.art {
-  object-fit: contain;
-  background: var(--surface-raised);
-}
-.cover.neutral {
-  background: #171c27;
-  border: 1px solid #232a38;
-  color: #8b97a9;
-  font-size: 14px;
-  font-weight: 400;
-}
-.source-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.source-name {
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.source-meta {
-  font-size: var(--size-meta);
-  color: var(--text-muted);
-}
-.review-badge {
-  flex: none;
-  font-size: var(--size-meta);
-  font-weight: 700;
-  color: var(--accent-hover);
-  background: var(--accent-tint);
-  border: 1px solid var(--accent-border);
-  border-radius: 6px;
-  padding: 1px 7px;
-}
-.divider {
-  height: 1px;
-  background: #161b26;
-  margin: 5px 2px;
-  flex: none;
-}
-.review {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  position: relative; /* anchors the floating selection pill */
-}
-.context {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 13px;
-  flex: none;
-  min-width: 0;
-}
-.context h2 {
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-  flex: 0 1 auto;
-}
-.context-sub {
-  font-size: 12px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  flex: none;
-}
-.spacer {
-  flex: 1;
-}
-.ghost {
-  background: transparent;
-  border: none;
-  color: var(--text-muted-bright);
-  font-size: 12px;
-  cursor: pointer;
-  white-space: nowrap;
-  flex: none;
-  padding: 0;
-}
-.ghost:hover {
-  color: var(--accent-hover);
-}
-.ghost.danger {
-  color: var(--danger-text);
-}
-.ghost:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border-radius: 9px;
-  padding: 9px 12px;
-  margin-bottom: 12px;
-  font-size: 12.5px;
-  flex: none;
-}
-.banner[data-tone='error'] {
-  background: var(--danger-tint);
-  border: 1px solid var(--danger-border);
-  color: var(--danger-text);
-}
-.banner[data-tone='success'] {
-  background: var(--success-tint);
-  border: 1px solid var(--success-border);
-  color: var(--success);
-}
-.banner-text {
-  flex: 1;
-  min-width: 0;
-}
-.banner-close {
-  background: transparent;
-  border: none;
-  color: inherit;
-  cursor: pointer;
-  padding: 0 2px;
-}
-.btn-secondary.small {
-  padding: 5px 10px;
-  font-size: 12px;
-}
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 14px;
-  flex-wrap: wrap;
-  flex: none;
-}
-.chip {
-  padding: 6px 12px;
-  border-radius: 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  color: #8b97a9;
-  background: #12151d;
-  border: 1px solid var(--border-2);
-}
-.chip[data-active='true'] {
-  color: var(--text-primary);
-  background: rgba(77, 163, 255, 0.14);
-  border-color: var(--accent-border);
-}
-.sel-float-anchor {
-  position: absolute;
-  bottom: 18px;
-  left: 0;
-  right: 0;
-  display: flex;
-  justify-content: center;
-  z-index: 6;
-  pointer-events: none;
-}
-.sel-float-anchor > * {
-  pointer-events: auto;
-}
-.sel-action {
-  background: rgba(77, 163, 255, 0.16);
-  color: var(--accent-hover);
-  border: 1px solid var(--accent-border);
-  padding: 4px 11px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.sel-action.apply {
-  background: var(--teal-tint);
-  color: var(--teal);
-  border-color: var(--teal-border);
-}
-.sel-action:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-.sel-hint {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-.table {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  overflow: clip;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.table-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 9px 18px;
-  border-bottom: 1px solid var(--border-subtle-2);
-  font-size: var(--size-meta);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
-  font-weight: 600;
-  flex: none;
+.table-head,
+.row {
+  grid-template-columns: 16px minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 0.8fr) 151px;
+  column-gap: 12px;
 }
 .table-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-/* windowing: rows are absolutely positioned inside a wrapper sized to the
-   full list — the row markup and classes themselves are untouched */
-.v-rows {
   position: relative;
-}
-.v-rows > .row {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-}
-.cell-check {
-  width: 26px;
-  display: flex;
-  align-items: center;
-  flex: none;
-  align-self: stretch; /* the whole cell height stays clickable */
-}
-.cell-title {
-  flex: 1;
-  min-width: 0;
-}
-.cell-status {
-  flex: none;
-}
-.cell-actions {
-  /* room for the 3 action buttons (28px each + 4px gaps) so they never get
-     squeezed narrower than tall — owner feedback 07/07 */
-  width: 96px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  justify-content: flex-end;
+  scroll-padding-top: 28px;
 }
 .row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: var(--row-padding-y) 18px;
-  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
 }
-.row:hover {
-  background: #0f131b;
+.row > [role='gridcell'] {
+  min-width: 0;
 }
 .row[data-selected='true'] {
-  background: rgba(77, 163, 255, 0.06);
+  box-shadow: inset 3px 0 var(--play);
 }
-.row-title {
-  font-size: 13.5px;
-  font-weight: 500;
-  line-height: 1.3;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+.row:focus-visible {
+  outline-offset: -2px;
 }
-.row-title-line {
+/* the edge of the row is part of it: easy to hit without opening the track */
+.tick {
   display: flex;
   align-items: center;
-  gap: 8px;
+  align-self: stretch;
+  margin: 0 -6px 0 -20px;
+  padding-left: 20px;
 }
-.row-title-line .row-title {
-  min-width: 0;
+.tick input {
+  pointer-events: none;
 }
-.row-meta {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 2px;
-  font-size: 11.5px;
-  min-width: 0;
+.row-note {
+  grid-column: 2 / -1;
+  padding-left: 40px; /* under the title, clear of the sleeve */
+  white-space: pre-line;
 }
-.artist {
-  color: var(--text-muted-bright);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+.none {
+  margin-top: 48px;
 }
-.dot {
-  color: #2a3140;
-  flex: none;
-}
-.conf[data-tone='success'] {
-  color: var(--success);
-}
-.conf[data-tone='accent'] {
-  color: var(--accent);
-}
-.conf[data-tone='warning'] {
-  color: var(--warning);
-}
-.br {
-  color: var(--text-muted-bright);
-  flex: none;
-}
-.restored-flash {
-  color: var(--success);
-  flex: none;
-}
-.mono {
-  font-family: var(--font-mono);
-}
-.action {
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: 1px solid #2a3140;
-  color: var(--text-secondary);
-  border-radius: 7px;
-  font-size: 15px;
-  line-height: 1;
-  padding: 0;
-  cursor: pointer;
-  text-decoration: none;
-}
-.action .ic {
-  width: 15px;
-  height: 15px;
-}
-.action:hover {
-  color: var(--accent-hover);
-  border-color: var(--accent-border);
-}
-.table-empty {
-  padding: 46px 18px;
-  text-align: center;
-}
-.empty-glyph {
-  font-size: 22px;
-  opacity: 0.4;
-  margin-bottom: 8px;
-}
-.empty-title {
-  font-size: 13.5px;
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-.empty-body {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-top: 4px;
+@container (max-width: 670px) {
+  .table-head,
+  .row {
+    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 104px) 136px;
+  }
 }
 </style>

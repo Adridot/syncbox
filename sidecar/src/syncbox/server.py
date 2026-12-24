@@ -19,6 +19,7 @@ Hard transport rules implemented here:
 import asyncio
 import errno
 import json
+import re
 import socket
 import threading
 
@@ -29,7 +30,7 @@ from starlette.background import BackgroundTask
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import MutableHeaders
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route
 
@@ -39,6 +40,7 @@ OAUTH_CALLBACK_PORT = 8765
 SERVICE_NAME = "syncbox-sidecar"
 PROTOCOL_VERSION = 1
 LOOPBACK_ORIGIN_REGEX = r"http://(127\.0\.0\.1|localhost):\d+"
+LOOPBACK_HOST_REGEX = r"(127\.0\.0\.1|localhost)(:\d+)?"
 WEBVIEW_ORIGINS = ["tauri://localhost", "http://tauri.localhost"]
 
 
@@ -55,6 +57,32 @@ class NoStoreMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_no_store)
+
+
+class LocalOnlyMiddleware:
+    """Refuse what a web page sends here. CORS only keeps it from reading the
+    answer: the request would still delete files. A page has its own origin, or
+    a name of its own made to point at this Mac."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            headers = Headers(scope=scope)
+            origin = headers.get("origin")
+            # an image or a link sends no origin, but says that it comes from a page
+            stranger = origin is None and headers.get("sec-fetch-site") == "cross-site"
+            if not re.fullmatch(LOOPBACK_HOST_REGEX, headers.get("host", "")) or stranger or not (
+                origin is None
+                or origin in WEBVIEW_ORIGINS
+                or re.fullmatch(LOOPBACK_ORIGIN_REGEX, origin)
+            ):
+                refusal = JSONResponse(
+                    {"error": "forbidden", "message": "local requests only"}, status_code=403
+                )
+                return await refusal(scope, receive, send)
+        await self.app(scope, receive, send)
 
 
 class JobBus:
@@ -151,6 +179,7 @@ def create_app(*, bus: JobBus | None = None, routes=()) -> Starlette:
         ],
         middleware=[
             Middleware(NoStoreMiddleware),
+            Middleware(LocalOnlyMiddleware),
             Middleware(
                 CORSMiddleware,
                 allow_origins=WEBVIEW_ORIGINS,

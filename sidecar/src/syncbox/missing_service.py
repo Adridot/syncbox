@@ -10,9 +10,8 @@ Scopes:
 Every entry carries purchase links (B2 gate: 'missing',
 'acquisition_failed', and 'purchase_link_unavailable' - removed_from_source
 never reaches this module because it is not a missing-family status) and LOCAL relink
-candidates discovered under <storage_root>/<SYNC_DIR_NAME>/inbox plus any
-user-chosen directories. ``ignored`` stores the prior missing-family status,
-and restore_missing puts it back rather than resetting it to ``new`` (D22).
+candidates discovered under <storage_root>/<SYNC_DIR_NAME>/inbox. ``ignored``
+stores the prior missing-family status (D22).
 
 relink_collection_file() is the ONE collection-scope write: FolderPath
 re-association inside safety.mutate(), stored in the 3.2 stored form, and
@@ -21,32 +20,30 @@ desynchronize - the ANLZ files are outside the backup guarantee, 3.1/5.5).
 """
 
 import json
+import os
 from pathlib import Path
 
 from syncbox.purchase_links import links_for_track
 from syncbox.rb import open_readonly
 from syncbox.rb_write import open_rekordbox, relink_content_path
-from syncbox.relink import find_candidates
+from syncbox.relink import find_candidates, read_files
 from syncbox.safety.mutate import mutate
-from syncbox.safety.paths import SYNC_DIR_NAME, stored_form, tcc_exists
+from syncbox.safety.paths import (
+    SYNC_DIR_NAME,
+    resolve_stored_path,
+    stored_form,
+    tcc_exists,
+    unmounted_volume,
+)
 
 MISSING_STATUSES = frozenset(
     {
         "missing",
         "acquisition_failed",
         "purchase_link_unavailable",
-        "manual_relink_needed",
     }
 )
-RESOLUTION_STATUSES = frozenset(
-    {
-        "purchase_linked",
-        "relinked",
-        "ignored",
-        "purchase_link_unavailable",
-        "manual_relink_needed",
-    }
-)
+RESOLUTION_STATUSES = frozenset({"relinked", "ignored", "purchase_link_unavailable"})
 
 _SCOPE_TABLES = {"library": "library_tracks", "event": "event_tracks"}
 
@@ -59,45 +56,72 @@ class AnlzConsentRequired(RuntimeError):
     """
 
 
-def relink_roots(storage_root, user_roots=()) -> list[Path]:
-    """Search roots: inbox, retained acquisition outputs, then user dirs."""
-    roots: list[Path] = []
-    if storage_root:
-        sync_root = Path(storage_root) / SYNC_DIR_NAME
-        roots.extend((sync_root / "inbox", sync_root / "acquisition"))
-    roots.extend(Path(r) for r in user_roots)
-    return roots
+def relink_roots(storage_root) -> list[Path]:
+    """Search roots: inbox, then retained acquisition outputs."""
+    if not storage_root:
+        return []
+    sync_root = Path(storage_root) / SYNC_DIR_NAME
+    return [sync_root / "inbox", sync_root / "acquisition"]
 
 
-def _decorate(entry: dict, roots) -> dict:
-    entry["purchase_links"] = links_for_track(
-        entry["status"], entry["artist"], entry["title"]
-    )
-    entry["relink_candidates"] = (
-        find_candidates(
-            {
-                "title": entry["title"],
-                "artist": entry["artist"],
-                "isrc": entry["isrc"],
-            },
-            roots,
+def unreachable(row: dict, storage_root) -> dict | None:
+    """Why nothing can be said of a missing file, so that nothing may be removed
+    or downloaded for it: {reason, name}, the reason being also the code of the
+    refusal. None: its place answers, so the file is really gone."""
+    stored = row.get("file_path")
+    if not row.get("file_missing") or not stored:
+        return None
+    path = Path(row.get("resolved_path") or resolve_stored_path(stored, storage_root))
+    drive = unmounted_volume(path)
+    if drive:
+        return {"reason": "drive_unplugged", "name": drive}
+    root = Path(storage_root)
+    if not root.is_dir() and path.is_relative_to(root.resolve(strict=False)):
+        return {"reason": "storage_unavailable", "name": str(root)}
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
+    except OSError:  # a failing disk, a folder macOS keeps closed: it may be there
+        return {"reason": "file_unreadable", "name": path.name}
+    return None
+
+
+def away(content: dict | None, storage_root) -> dict | None:
+    """unreachable() for a file that could not be opened just now, whatever the
+    collection said of it when it was read."""
+    if not content:
+        return None
+    out = unreachable({**content, "file_missing": True}, storage_root)
+    if out or not content.get("file_path"):
+        return out
+    path = Path(content.get("resolved_path") or resolve_stored_path(content["file_path"], storage_root))
+    try:
+        with path.open("rb") as file:
+            file.read(1)
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError):
+        return None
+    except OSError:  # listed, and still not given: a cloud file offline, a refused access
+        return {"reason": "file_unreadable", "name": path.name}
+    return None
+
+
+def add_leads(entries: list[dict], storage_root) -> list[dict]:
+    """Where each one can be had again: the stores, and the local files. Opens
+    every file of the search roots, and no database: no lock is needed."""
+    lost = [entry for entry in entries if not entry.get("unreachable")]
+    files = read_files(relink_roots(storage_root)) if lost else []
+    for entry in entries:
+        gone = not entry.get("unreachable")
+        entry["purchase_links"] = (
+            links_for_track(entry["status"], entry["artist"], entry["title"]) if gone else []
         )
-        if roots
-        else []
-    )
-    return entry
+        entry["relink_candidates"] = find_candidates(entry, files) if gone else []
+    return entries
 
 
-def list_missing(
-    conn,
-    scope: str,
-    *,
-    cache=None,
-    storage_root=None,
-    user_roots=(),
-) -> list[dict]:
-    """Missing entries for one scope, each with purchase links + local
-    relink candidates. Collection scope reads the snapshot cache (requires
+def list_missing(conn, scope: str, *, cache=None, storage_root=None) -> list[dict]:
+    """Missing entries for one scope, that add_leads completes. Collection scope reads the snapshot cache (requires
     cache and storage_root); the app DB is never a mirror of master.db."""
     if scope == "collection":
         if cache is None or storage_root is None:
@@ -112,6 +136,7 @@ def list_missing(
                 "isrc": row["isrc"],
                 "status": "missing",
                 "file_path": row["file_path"],
+                "unreachable": unreachable(row, storage_root),
             }
             for row in cache.get(storage_root)
             if row["file_missing"]
@@ -140,15 +165,19 @@ def list_missing(
     else:
         raise ValueError(f"unknown missing scope {scope!r}")
 
-    roots = relink_roots(storage_root, user_roots)
-    return [_decorate(entry, roots) for entry in entries]
+    return entries
 
 
-def set_missing_status(conn, scope: str, row_id: int, status: str) -> dict:
+def set_missing_status(
+    conn, scope: str, row_id: int, status: str, *, path=None, sha256=None
+) -> dict:
     """5.5 transition: missing-family -> resolution/failure status.
 
     D22: entering 'ignored' stores prior_status exactly once. Collection
     scope has no app-DB row - resolving it IS relink_collection_file().
+
+    'relinked' is the request, 'ready' the state it leaves: the file the user
+    picked is what the next apply imports, exactly like a downloaded one.
     """
     if scope not in _SCOPE_TABLES:
         raise ValueError(
@@ -157,6 +186,8 @@ def set_missing_status(conn, scope: str, row_id: int, status: str) -> dict:
         )
     if status not in RESOLUTION_STATUSES:
         raise ValueError(f"invalid missing resolution status {status!r}")
+    if (status == "relinked") != (path is not None):
+        raise ValueError("a path goes with 'relinked', and only with it")
     table = _SCOPE_TABLES[scope]
     conn.execute("BEGIN")
     try:
@@ -170,40 +201,27 @@ def set_missing_status(conn, scope: str, row_id: int, status: str) -> dict:
                 f"cannot transition {row['status']!r} -> {status!r}: "
                 "not a missing-family status"
             )
+        fields = {"status": status}
         if status == "ignored":
-            conn.execute(
-                f"UPDATE {table} SET prior_status = ? WHERE id = ?",
-                (row["status"], row_id),
-            )
+            fields["prior_status"] = row["status"]
+        elif status == "relinked":
+            fields = {
+                "status": "ready",
+                "staging_file_path": str(path),
+                "selected_local_path": str(path),
+                "selected_local_sha256": sha256,
+                "content_id": None,
+                "confidence": 100,
+            }
+            if scope == "event":
+                fields["chosen_content_id"] = None
+            else:
+                fields["match_method"] = "manual"
+        assignments = ", ".join(f"{column} = ?" for column in fields)
         conn.execute(
-            f"UPDATE {table} SET status = ?, updated_at = datetime('now') WHERE id = ?",
-            (status, row_id),
-        )
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    return _fetch(conn, table, row_id)
-
-
-def restore_missing(conn, scope: str, row_id: int) -> dict:
-    """D22 unignore: put prior_status back - NEVER reset to 'new'."""
-    if scope not in _SCOPE_TABLES:
-        raise ValueError(f"scope {scope!r} has no app-DB status to restore")
-    table = _SCOPE_TABLES[scope]
-    conn.execute("BEGIN")
-    try:
-        row = conn.execute(
-            f"SELECT prior_status FROM {table} WHERE id = ?", (row_id,)
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"{scope} track {row_id} not found")
-        if not row["prior_status"]:
-            raise ValueError(f"{scope} track {row_id} has no prior status to restore")
-        conn.execute(
-            f"UPDATE {table} SET status = prior_status, prior_status = NULL, "
-            "updated_at = datetime('now') WHERE id = ?",
-            (row_id,),
+            f"UPDATE {table} SET {assignments}, updated_at = datetime('now') "
+            "WHERE id = ?",
+            (*fields.values(), row_id),
         )
         conn.execute("COMMIT")
     except BaseException:

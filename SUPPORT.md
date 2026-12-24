@@ -16,8 +16,9 @@ Open an [issue](https://github.com/Adridot/syncbox/issues/new) and include:
 - **Syncbox version** — shown in Settings;
 - **macOS version** and whether you are on Apple Silicon;
 - **what you expected** vs. what happened;
-- **the logs** — open **Collection Health → Backups & logs**, choose *Open the
-  logs folder*, and attach the relevant log file. Logs exclude Spotify tokens
+- **the logs** — open **Settings → General**, choose *Show the log* then *Open its
+  folder*, and attach the relevant log file. If Syncbox does not start, the file is
+  `~/Library/Application Support/Syncbox/logs/syncbox.log`. Logs exclude Spotify tokens
   and credentials by design (see [docs/PRIVACY.md](docs/PRIVACY.md)).
 
 If the problem involves a Rekordbox write, say whether Rekordbox was closed

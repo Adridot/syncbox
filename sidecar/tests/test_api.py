@@ -1,20 +1,22 @@
 """Tests for the REST API layer (api.py): route wiring over the real
-services, guard-error mapping (409/423/428, never a 500), and one live SSE
-progress stream with a fake slow job (F16 real pct)."""
+services, guard-error mapping (409/423/428, never a 500), and the job
+progress published on the bus (F16 real pct)."""
 
 import json
+import re
 import threading
-import time
+import wave
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
+from demo import server as demo
 from starlette.testclient import TestClient
 
-from syncbox import api, appdb, repos, spotify
+from syncbox import api, appdb, provider_http, repos, spotify
 from syncbox.platform_os import PermanentDeleteConsentRequired
-from syncbox.quality import QualityResult
 from syncbox.safety import backup, process_guard
 from syncbox.safety.mutate import StaleSnapshotError
 from syncbox.safety.process_guard import MutationBlockedError
@@ -87,7 +89,7 @@ def rb_row(content_id, **over):
         "analysed": 0,
         "cue_count": 0,
         "playlist_count": 0,
-        "tag_count": 0,
+        "tags": [],
     }
     row.update(over)
     return row
@@ -125,7 +127,7 @@ def make_env(
         deps=deps,
         cache=cache,
         app=app,
-        client=TestClient(app),
+        client=TestClient(app, base_url="http://127.0.0.1"),
         storage=storage,
         db_file=db_file,
     )
@@ -215,32 +217,86 @@ def test_sources_crud(tmp_path):
     assert env.client.delete(f"/api/sources/{source['id']}").status_code == 404
 
 
-def test_source_tracks_filters(tmp_path):
+def test_library_tracks_come_from_every_source_in_one_request(tmp_path):
     env = make_env(tmp_path)
-    source, _ = seed_source(
-        env.conn,
-        [
-            {
-                "spotify_track_id": "t1",
-                "title": "Alpha",
-                "artist": "A",
-                "status": "missing",
-            },
-            {
-                "spotify_track_id": "t2",
-                "title": "Beta",
-                "artist": "B",
-                "status": "matched",
-            },
+    seed_source(env.conn, [{"spotify_track_id": "t1", "title": "Alpha", "status": "missing"}])
+    other = repos.add_source(env.conn, "B" * 22, name="Other")
+    repos.replace_source_tracks(
+        env.conn, other["id"], [{"spotify_track_id": "t1", "title": "Beta", "status": "new"}]
+    )
+    tracks = env.client.get("/api/library/tracks").json()["tracks"]
+    assert [(t["title"], t["source_id"] == other["id"]) for t in tracks] == [
+        ("Alpha", False),
+        ("Beta", True),
+    ]
+
+
+def test_app_keeps_answering_while_spotify_is_slow(tmp_path):
+    """A sync used to hold the app-wide lock for 8-15 s: every screen froze."""
+    asked, release = threading.Event(), threading.Event()
+
+    def slow_get(path):
+        asked.set()
+        assert release.wait(5)
+        return {"snapshot_id": "s", "items": {"items": [], "next": None}}
+
+    env = make_env(tmp_path, spotify_client=SimpleNamespace(get=slow_get))
+    seed_source(env.conn, [])
+    with TestClient(env.app, base_url="http://127.0.0.1") as client:
+        sync = threading.Thread(target=client.post, args=("/api/sources/sync",))
+        sync.start()
+        try:
+            assert asked.wait(5)
+            assert env.deps.lock.acquire(timeout=1), "the sync holds the lock"
+            env.deps.lock.release()
+        finally:
+            release.set()
+            sync.join(5)
+
+
+def test_writes_are_logged_with_their_duration_and_no_user_data(tmp_path, caplog):
+    env = make_env(tmp_path)
+    with caplog.at_level("INFO", logger="syncbox.api"):
+        env.client.post("/api/events", json={"name": "Private Wedding", "manual": True})
+        env.client.get("/api/events")
+    lines = [r.getMessage() for r in caplog.records if r.name == "syncbox.api"]
+    assert len(lines) == 1  # a fast read leaves nothing
+    assert re.fullmatch(r"POST /api/events 201 \d+ ms", lines[0])
+
+
+def test_a_refusal_is_logged_with_its_code_and_never_its_message(tmp_path, caplog):
+    env = make_env(tmp_path)
+    env.client.post("/api/events", json={"name": "Private Wedding", "manual": True})
+    with caplog.at_level("INFO", logger="syncbox.api"):
+        env.client.post("/api/events", json={"name": "Private Wedding", "manual": True})
+        Path(env.deps.db_path).unlink()
+        env.client.get("/api/doctor/links/review")
+    lines = [r.getMessage() for r in caplog.records if r.name == "syncbox.api"]
+    assert re.fullmatch(r"POST /api/events 400 \d+ ms event_name_taken", lines[0])
+    # a code carried by the message says more than the class of the error
+    assert re.fullmatch(r"GET /api/doctor/links/review 409 \d+ ms link_collection_unavailable", lines[1])
+    assert "Private" not in caplog.text
+
+
+def test_collection_summary_counts_work_and_leaves_streaming_references_out(tmp_path):
+    same = {"title": "Song", "artist": "A", "isrc": "FRXXX2600001"}
+    env = make_env(
+        tmp_path,
+        rows=[
+            rb_row("1", tags=["Techno"], **same),
+            rb_row("2", tags=["Techno"], **same),
+            rb_row("3", title="Gone", file_missing=True, tags=["Techno"], duration_ms=90_000),
+            rb_row("4", title="Untagged (feat. Guest)"),
+            rb_row("5", title=None, artist=None, spotify_track_id="s" * 22),
         ],
     )
-    url = f"/api/sources/{source['id']}/tracks"
-    assert len(env.client.get(url).json()["tracks"]) == 2
-    only_missing = env.client.get(url, params={"status": "missing"}).json()["tracks"]
-    assert [t["title"] for t in only_missing] == ["Alpha"]
-    by_text = env.client.get(url, params={"q": "bet"}).json()["tracks"]
-    assert [t["title"] for t in by_text] == ["Beta"]
-    assert env.client.get("/api/sources/999/tracks").status_code == 404
+    assert env.client.get("/api/collection/summary").json() == {
+        "tracks": 4, "duplicates": 1, "missing": 1, "unreachable": 0, "untagged": 1, "metadata": 1,
+    }
+    # exported performance playlists are made of these references: listing
+    # them as junk offered to delete tracks out of those playlists
+    listed = env.client.get("/api/untagged").json()["tracks"]
+    assert [t["content_id"] for t in listed] == ["4"]
 
 
 def test_sync_requires_spotify_connection(tmp_path):
@@ -289,114 +345,81 @@ def test_sync_one_source_end_to_end(tmp_path):
 
 def test_apply_wrong_status_is_409(tmp_path):
     env = make_env(tmp_path)
-    source, tracks = seed_source(
+    seed_source(
         env.conn,
         [{"spotify_track_id": "t1", "title": "X", "artist": "A", "status": "new"}],
     )
     response = env.client.post(
-        f"/api/sources/{source['id']}/apply", json={"track_ids": [tracks[0]["id"]]}
+        "/api/library/apply", json={"review": env.client.get("/api/library/tracks").json()}
     )
     assert response.status_code == 409
-    assert "matched/ready" in response.json()["message"]
+    assert "matched, ready or imported" in response.json()["message"]
 
 
-def test_sync_all_publishes_per_source_progress(tmp_path, monkeypatch):
-    """F16: sync-all progress units are real (one per source synced), never
-    a single faked 100%."""
-    published = []
-
-    class RecordingProgress(api._Progress):
-        def __init__(self, bus, kind):
-            self.kind = kind
-
-        def publish(self, done, total):
-            published.append((self.kind, done, total))
-
-        def done(self, **summary):
-            published.append((self.kind, "done", summary))
-
-    monkeypatch.setattr(api, "_Progress", RecordingProgress)
+def test_sync_all_publishes_real_progress_on_the_bus(tmp_path, monkeypatch):
+    """F16: pct derives from real work units (one per playlist), never a
+    single faked 100%."""
     second_id = "B" * 22
     payload = {"snapshot_id": "s1", "name": "PL", "items": {"items": [], "next": None}}
-    payloads = {
-        f"/playlists/{PLAYLIST_ID}": dict(payload),
-        f"/playlists/{second_id}": dict(payload),
-    }
-    client = SimpleNamespace(get=lambda path: payloads[path])
-    env = make_env(tmp_path, spotify_client=client)
+    env = make_env(tmp_path, spotify_client=SimpleNamespace(get=lambda path: payload))
     repos.add_source(env.conn, PLAYLIST_ID)
     repos.add_source(env.conn, second_id)
 
-    response = env.client.post("/api/sources/sync")
+    # Starlette's TestClient buffers whole responses, so the INFINITE /events
+    # stream can never be consumed through it (finite SSE transport is covered
+    # by test_events_endpoint_streams_sse): capture what gets published, with
+    # the real publish still running so the loop wiring stays exercised.
+    received = []
+    real_publish = env.deps.bus.publish
+
+    async def spying_publish(event_type, payload):
+        received.append((event_type, payload))
+        await real_publish(event_type, payload)
+
+    monkeypatch.setattr(env.deps.bus, "publish", spying_publish)
+    with TestClient(env.app, base_url="http://127.0.0.1") as client:
+        response = client.post("/api/sources/sync")
+
     assert response.status_code == 200
     assert len(response.json()["results"]) == 2
-    progress = [
-        (done, total)
-        for kind, done, total in published
-        if kind == "sources.sync_all" and isinstance(done, int)
+    progress = [p for kind, p in received if kind == "job.progress"]
+    assert [(p["kind"], p["done"], p["total"], p["pct"]) for p in progress] == [
+        ("sources.sync_all", 1, 2, 50),
+        ("sources.sync_all", 2, 2, 100),
     ]
-    assert progress == [(1, 2), (2, 2)]  # one real unit per source
+    (done,) = [p for kind, p in received if kind == "job.done"]
+    assert {p["job"] for p in progress} == {done["job"]}
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    [
+        (provider_http.Unreachable("no route to host"), 502, "provider_unreachable"),
+        (AssertionError("a bug"), 500, "internal_error"),
+    ],
+)
+def test_the_webview_can_read_why_a_request_failed(tmp_path, failure, status, code):
+    """Without CORS headers the UI could only say that the engine is down."""
+
+    def get(path):
+        raise failure
+
+    env = make_env(tmp_path, spotify_client=SimpleNamespace(get=get))
+    repos.add_source(env.conn, PLAYLIST_ID)
+
+    response = env.client.post(
+        "/api/sources/sync", headers={"origin": "tauri://localhost"}
+    )
+    assert (response.status_code, response.json()["error"]) == (status, code)
+    assert response.headers["access-control-allow-origin"] == "tauri://localhost"
 
 
 # --- library tracks ----------------------------------------------------------------
 
 
-def test_rematch_single_track(tmp_path):
-    isrc = "USABC1234567"
-    env = make_env(tmp_path, rows=[rb_row("42", isrc=isrc, title="Song")])
-    source, tracks = seed_source(
-        env.conn,
-        [
-            {
-                "spotify_track_id": "t1",
-                "title": "Song",
-                "artist": "Artist",
-                "isrc": isrc,
-                "status": "missing",
-            }
-        ],
-    )
-    response = env.client.post(f"/api/library/tracks/{tracks[0]['id']}/rematch")
-    assert response.status_code == 200
-    body = response.json()
-    assert (body["status"], body["content_id"], body["match_method"]) == (
-        "matched",
-        "42",
-        "isrc",
-    )
-    assert body["confidence"] == 100
-
-    repos.set_track_status(env.conn, tracks[0]["id"], "imported")
-    refused = env.client.post(f"/api/library/tracks/{tracks[0]['id']}/rematch")
-    assert refused.status_code == 409
-
-
-def test_rematch_refuses_removed_from_source(tmp_path):
-    """5.6/5.13: re-matching a removed_from_source row would erase the sync
-    verdict and (once 'missing') re-expose purchase links 5.13 excludes."""
-    isrc = "USABC1234567"
-    env = make_env(tmp_path, rows=[rb_row("42", isrc=isrc, title="Song")])
-    source, tracks = seed_source(
-        env.conn,
-        [
-            {
-                "spotify_track_id": "t1",
-                "title": "Song",
-                "artist": "Artist",
-                "isrc": isrc,
-                "status": "removed_from_source",
-            }
-        ],
-    )
-    refused = env.client.post(f"/api/library/tracks/{tracks[0]['id']}/rematch")
-    assert refused.status_code == 409
-    row = repos.get_track(env.conn, tracks[0]["id"])
-    assert row["status"] == "removed_from_source"  # marker untouched
-
-
 def test_ignore_restore_is_d22(tmp_path):
     env = make_env(tmp_path)
-    source, tracks = seed_source(
+    _source, tracks = seed_source(
         env.conn,
         [{"spotify_track_id": "t1", "title": "X", "artist": "A", "status": "matched"}],
     )
@@ -413,7 +436,7 @@ def test_ignore_restore_is_d22(tmp_path):
 
 def test_bulk_tag_delta_d16(tmp_path):
     env = make_env(tmp_path)
-    source, tracks = seed_source(
+    _source, tracks = seed_source(
         env.conn,
         [
             {
@@ -441,9 +464,8 @@ def test_bulk_tag_delta_d16(tmp_path):
 # --- events ------------------------------------------------------------------------
 
 
-def test_events_list_reports_pending_delta_badge(tmp_path):
-    """11.2: the events list surfaces N additions waiting for a re-apply -
-    not a constant 0."""
+def test_events_list_counts_the_tracks_of_each_event_by_status(tmp_path):
+    """The list screen says what is left in each event without its tracks."""
     env = make_env(tmp_path)
     event = env.client.post("/api/events", json={"name": "Delta Gig"}).json()
     env.client.post(f"/api/events/{event['id']}/tracks", json={"title": "Before"})
@@ -459,8 +481,74 @@ def test_events_list_reports_pending_delta_badge(tmp_path):
     )
 
     listing = env.client.get("/api/events").json()["events"]
-    assert listing[0]["n_tracks"] == 2
-    assert listing[0]["pending_delta"] == 1  # failed acquisition remains actionable
+    assert listing[0]["counts"] == {"missing": 1, "acquisition_failed": 1}
+
+
+def test_user_settles_which_version_an_ambiguous_event_track_is(tmp_path):
+    """Two equal collection entries used to leave the track ambiguous for good:
+    out of the playlist, with nothing to click. The answer must also survive
+    the automatic re-match that runs every time the event opens."""
+    env = make_env(
+        tmp_path,
+        rows=[rb_row("1", title="Love Tonight", artist="Shouse"),
+              rb_row("2", title="Love Tonight", artist="Shouse")],
+    )
+    event = env.client.post("/api/events", json={"name": "Gig"}).json()
+    track = env.client.post(
+        f"/api/events/{event['id']}/tracks",
+        json={"title": "Love Tonight", "artist": "Shouse"},
+    ).json()
+    assert track["status"] == "ambiguous"
+    base = f"/api/events/{event['id']}/tracks/{track['id']}"
+    offered = env.client.get(f"{base}/candidates").json()["candidates"]
+    assert {c["content_id"] for c in offered} == {"1", "2"}
+
+    def rematched():
+        rows = env.client.post(f"/api/events/{event['id']}/match").json()["tracks"]
+        return rows[0]["status"], rows[0]["content_id"]
+
+    picked = env.client.post(f"{base}/match", json={"content_id": "2"}).json()
+    assert (picked["status"], picked["content_id"]) == ("matched", "2")
+    assert rematched() == ("matched", "2")
+
+    # "none of these": missing, so the download and purchase paths open up
+    assert env.client.post(f"{base}/match", json={"content_id": None}).json()["status"] == "missing"
+    assert rematched() == ("missing", None)
+
+    assert env.client.post(f"{base}/match", json={"content_id": "404"}).status_code == 404
+    assert env.client.post(f"{base}/match", json={}).status_code == 400
+
+
+def test_performance_accepts_a_typed_gig_date(tmp_path):
+    env = make_env(tmp_path)
+    performance = env.conn.execute(
+        "INSERT INTO performances (anchor_uuid, started_at, ended_at, track_count)"
+        " VALUES ('a', '2026-10-13 09:00:00', '2026-10-13 09:00:00', 40)"
+    ).lastrowid
+    path = f"/api/performances/{performance}"
+    assert env.client.patch(path, json={"played_on": "2026-10-10"}).json()["played_on"] == "2026-10-10"
+    assert env.client.patch(path, json={"played_on": "10/10/2026"}).status_code == 400
+    assert env.client.patch(path, json={"played_on": None}).json()["played_on"] is None
+
+
+def test_source_tags_are_editable_and_the_list_says_when_it_last_synced(tmp_path):
+    env = make_env(tmp_path)
+    source, _ = seed_source(
+        env.conn,
+        [{"spotify_track_id": "t1", "title": "X", "artist": "A", "status": "matched"}],
+        tags=["Old"],
+    )
+    assert env.client.get("/api/sources").json()["sources"][0]["last_synced_at"] is None
+    updated = env.client.patch(f"/api/sources/{source['id']}", json={"tags": ["New"]})
+    assert updated.status_code == 200
+    env.conn.execute(
+        "INSERT INTO sync_runs (source_id, started_at, finished_at)"
+        " VALUES (?, '2026-10-01T10:00:00', '2026-10-01T10:00:04')",
+        (source["id"],),
+    )
+    listed = env.client.get("/api/sources").json()["sources"][0]
+    assert listed["tags"] == ["New"]
+    assert listed["last_synced_at"] == "2026-10-01T10:00:04"
 
 
 def test_event_create_add_manual_track_and_detail(tmp_path, monkeypatch):
@@ -497,9 +585,6 @@ def test_event_create_add_manual_track_and_detail(tmp_path, monkeypatch):
 
     detail = env.client.get(f"/api/events/{event['id']}").json()
     assert len(detail["tracks"]) == 2
-    listing = env.client.get("/api/events").json()["events"]
-    assert listing[0]["n_tracks"] == 2
-    assert listing[0]["pending_delta"] == 0
 
 
 def test_event_add_track_via_spotify_metadata_d20(tmp_path):
@@ -614,13 +699,15 @@ def test_event_claim_reports_a_dropped_file_already_in_the_collection(
 
     # 'matched' is the branch that TAGS the existing content at apply; only a
     # 'ready' row would add_content a second copy of music the user has.
-    assert claimed == []
+    assert [(t["id"], t["status"]) for t in claimed] == [(track["id"], "matched")]
     assert (track["status"], track["content_id"]) == ("matched", "7")
     assert track["duplicates_collection"] is True
     # the matched row keeps the staged path, so a second claim adopts nothing
-    env.client.post(f"/api/events/{event['id']}/claim")
+    assert env.client.post(f"/api/events/{event['id']}/claim").json() == {"claimed": []}
     tracks = env.client.get(f"/api/events/{event['id']}").json()["tracks"]
     assert len(tracks) == 1 and tracks[0]["staging_file_path"] == str(dropped)
+    # its row still answers for the file: it is not one the list forgot
+    assert env.client.get(f"/api/events/{event['id']}/unlisted").json() == {"unlisted": []}
 
 
 def test_event_claim_lets_an_existing_track_win_over_adoption(tmp_path):
@@ -679,6 +766,61 @@ def test_event_remove_of_an_adopted_track_ignores_it_for_good(tmp_path):
     assert env.client.post(f"/api/events/{event['id']}/claim").json() == {"claimed": []}
     tracks = env.client.get(f"/api/events/{event['id']}").json()["tracks"]
     assert len(tracks) == 1 and tracks[0]["status"] == "ignored"
+    # its row still answers for the file: it is not one the list forgot
+    assert env.client.get(f"/api/events/{event['id']}/unlisted").json() == {"unlisted": []}
+
+
+def test_event_remove_of_a_downloaded_track_does_not_bring_it_back(tmp_path):
+    """Same rule for a track the app downloaded: its file sits in the event's
+    folder, so a deleted row came back as an adopted one on the next claim."""
+    env = make_env(tmp_path)
+    event = env.client.post("/api/events", json={"name": "Gig"}).json()
+    track = env.client.post(
+        f"/api/events/{event['id']}/tracks", json={"title": "Song", "artist": "A"}
+    ).json()
+    downloaded = drop_file(event, "A - Song.mp3")
+    env.conn.execute(
+        "UPDATE event_tracks SET status = 'ready', staging_file_path = ? WHERE id = ?",
+        (str(downloaded), track["id"]),
+    )
+
+    env.client.delete(f"/api/events/{event['id']}/tracks/{track['id']}")
+
+    assert env.client.post(f"/api/events/{event['id']}/claim").json() == {"claimed": []}
+    tracks = env.client.get(f"/api/events/{event['id']}").json()["tracks"]
+    assert [t["status"] for t in tracks] == ["ignored"]
+    # its row still answers for the file: it is not one the list forgot
+    assert env.client.get(f"/api/events/{event['id']}/unlisted").json() == {"unlisted": []}
+
+
+def test_a_file_the_user_picks_makes_the_track_ready_to_apply(tmp_path):
+    """The picked path used to be dropped and the row parked in 'relinked',
+    a status no apply reads: the track never reached Rekordbox."""
+    env = make_env(tmp_path)
+    mine = tmp_path / "My own copy.wav"
+    with wave.open(str(mine), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(8000)
+        audio.writeframes(b"\0\0" * 8000)
+    event = env.client.post("/api/events", json={"name": "Gig"}).json()
+    track = env.client.post(
+        f"/api/events/{event['id']}/tracks", json={"title": "Song", "artist": "A"}
+    ).json()
+    _, rows = seed_source(
+        env.conn,
+        [{"spotify_track_id": "t1", "title": "Song", "artist": "A", "status": "missing"}],
+    )
+    for scope, row_id in (("event", track["id"]), ("library", rows[0]["id"])):
+        url = f"/api/missing/{scope}/{row_id}/status"
+        assert env.client.post(url, json={"status": "relinked"}).status_code == 400
+        picked = env.client.post(url, json={"status": "relinked", "path": str(mine)})
+        assert picked.status_code == 200, picked.text
+        assert picked.json()["status"] == "ready"
+        assert picked.json()["staging_file_path"] == str(mine)
+    # a file of the user's own is never the event's to delete
+    env.client.delete(f"/api/events/{event['id']}/tracks/{track['id']}")
+    assert mine.exists()
 
 
 def test_event_listing_does_not_count_an_ignored_row(tmp_path):
@@ -692,8 +834,8 @@ def test_event_listing_does_not_count_an_ignored_row(tmp_path):
 
     listing = env.client.get("/api/events").json()["events"]
 
-    # the workspace hides ignored rows, so the card badge must match it
-    assert listing[0]["n_tracks"] == 1
+    # counted apart: the screen leaves the ignored ones out of its total
+    assert listing[0]["counts"]["ignored"] == 1
 
 
 def test_event_names_the_collection_entry_a_dropped_file_duplicates(
@@ -852,10 +994,102 @@ def test_event_apply_and_reapply_wire_only_delta(tmp_path, monkeypatch):
         }
 
     monkeypatch.setattr(api.events_service, "apply_event", fake_apply)
-    assert env.client.post(f"/api/events/{event['id']}/apply").status_code == 200
-    assert env.client.post(f"/api/events/{event['id']}/reapply").status_code == 200
+    body = {"review": reviewed(event)}
+    assert env.client.post(f"/api/events/{event['id']}/apply", json=body).status_code == 200
+    assert env.client.post(f"/api/events/{event['id']}/reapply", json=body).status_code == 200
     assert [c["only_delta"] for c in calls] == [False, True]
     assert calls[0]["event_id"] == event["id"]
+
+
+def reviewed(event, *tracks):
+    """What the confirmation sends back: the event and each track as shown."""
+    return {**{key: event[key] for key in ("name", "default_tag", "created_at")}, "tracks": [
+        {key: track[key] for key in ("id", "status", "content_id", "staging_file_path")}
+        for track in tracks
+    ]}
+
+
+@pytest.mark.parametrize("operation", ["apply", "reapply"])
+def test_event_apply_requires_the_exact_reviewed_delta(tmp_path, monkeypatch, operation):
+    env = make_env(tmp_path, rows=[rb_row(7), rb_row(8)])
+    event = env.client.post("/api/events", json={"name": "Gig"}).json()
+    path = f"/api/events/{event['id']}"
+    first = env.client.post(f"{path}/tracks", json={"title": "Mirage"}).json()
+    second = env.client.post(f"{path}/tracks", json={"title": "Ondes"}).json()
+    api.events_service.choose_match(env.conn, first, "7")
+    review = {key: event[key] for key in ("name", "default_tag", "created_at")}
+    review["tracks"] = [
+        {
+            "id": first["id"],
+            "status": "matched",
+            "content_id": "7",
+            "staging_file_path": None,
+        },
+    ]
+    calls, sent = [], []
+
+    def apply(*args, **kwargs):
+        calls.append(kwargs["only_delta"])
+        sent.append(kwargs["track_ids"])
+        return {"noop": False, "applied": 2}
+
+    def assert_stale(snapshot):
+        response = env.client.post(f"{path}/{operation}", json={"review": snapshot})
+        assert response.status_code == 409
+        assert response.json()["error"] == "stale_snapshot"
+        assert calls == []
+
+    monkeypatch.setattr(api.events_service, "apply_event", apply)
+    assert_stale(None)
+    assert env.client.post(f"{path}/{operation}").status_code == 409  # no review, no write
+    for key in ("name", "default_tag", "created_at"):
+        assert_stale({**review, key: "changed"})
+    assert_stale({**review, "tracks": [{**review["tracks"][0], "id": True}]})
+
+    # A different version can replace the match without changing the count.
+    api.events_service.choose_match(env.conn, first, "8")
+    assert_stale(review)
+    review["tracks"][0]["content_id"] = "8"
+
+    # A download finishes while the confirmation is still on screen: it is not
+    # sent, and sent only as it is.
+    staged = drop_file(event, "Ondes.mp3")
+    env.conn.execute(
+        "UPDATE event_tracks SET status = 'ready', staging_file_path = ? WHERE id = ?",
+        (str(staged), second["id"]),
+    )
+    assert env.client.post(f"{path}/{operation}", json={"review": review}).status_code == 200
+    assert calls.pop() == (operation == "reapply") and sent.pop() == [first["id"]]
+    review["tracks"].append(
+        {
+            "id": second["id"],
+            "status": "ready",
+            "content_id": None,
+            "staging_file_path": "previous.mp3",
+        }
+    )
+    assert_stale(review)
+    review["tracks"][1]["staging_file_path"] = str(staged)
+    assert_stale({**review, "tracks": review["tracks"][::-1]})
+    response = env.client.post(f"{path}/{operation}", json={"review": review})
+    assert response.status_code == 200
+    assert calls == [operation == "reapply"]
+
+
+@pytest.mark.parametrize("gone", ["storage_root", "rekordbox_db_path"])
+def test_an_unplugged_drive_stops_the_apply_and_loses_no_track(tmp_path, gone):
+    env = make_env(tmp_path, rows=[rb_row(7)])
+    event = env.client.post("/api/events", json={"name": "Gig"}).json()
+    track = env.client.post(f"/api/events/{event['id']}/tracks", json={"title": "Mirage"}).json()
+    api.events_service.choose_match(env.conn, track, "7")
+    rows = api.events_service.list_event_tracks(env.conn, event["id"])
+    unplugged = {"storage_root": env.storage, "rekordbox_db_path": env.db_file}[gone]
+    unplugged.rename(tmp_path / "unplugged")
+    response = env.client.post(f"/api/events/{event['id']}/apply", json={"review": reviewed(event, *rows)})
+    assert response.status_code == 409
+    assert response.json()["message"] == {
+        "storage_root": "storage_unavailable", "rekordbox_db_path": "database_unavailable"}[gone]
+    assert api.events_service.list_event_tracks(env.conn, event["id"]) == rows
 
 
 def test_event_delete_preview_default_and_consent_428(tmp_path, monkeypatch):
@@ -915,34 +1149,6 @@ def test_event_delete_preview_default_and_consent_428(tmp_path, monkeypatch):
     assert seen[-1] == {"dry_run": False, "plan": preview_plan, "consent": True}
 
 
-def test_source_reconciliation_previews_then_executes_with_consent(tmp_path, monkeypatch):
-    env = make_env(tmp_path)
-    env.deps.settings.update({"isrc_collision_policy": "strict"})
-    preview_plan = {"dry_run": True, "plan_version": 1, "items": [{"track_id": 1}]}
-    seen = []
-    monkeypatch.setattr(api.event_source_reconcile, "build_plan",
-                        lambda conn, storage, db, *, isrc_collision_policy: (
-                            seen.append(("plan", isrc_collision_policy)) or preview_plan))
-
-    def fake_execute(conn, db, backups, cache, storage, plan, *, consent_to_permanent_delete, **kwargs):
-        seen.append(("execute", plan, consent_to_permanent_delete, kwargs["isrc_collision_policy"]))
-        if not consent_to_permanent_delete:
-            raise PermanentDeleteConsentRequired(Path("/vol/x.mp3"), OSError("no trash"))
-        return {**plan, "dry_run": False, "trashed_files": ["/vol/x.mp3"]}
-
-    monkeypatch.setattr(api.event_source_reconcile, "execute", fake_execute)
-    url = "/api/events/source-reconciliation"
-    assert env.client.get(url).json() == preview_plan
-    assert env.client.post(url, json={}).json() == preview_plan  # dry run is the default
-    blocked = env.client.post(url, json={"dry_run": False, "plan": preview_plan})
-    assert blocked.status_code == 428 and blocked.json()["consent"] == "permanent_delete"
-    ok = env.client.post(url, json={"dry_run": False, "plan": preview_plan,
-                                    "consent_to_permanent_delete": True})
-    assert ok.status_code == 200 and ok.json()["dry_run"] is False
-    assert seen == [("plan", "strict"), ("plan", "strict"),
-                    ("execute", preview_plan, False, "strict"), ("execute", preview_plan, True, "strict")]
-
-
 def _staged_event_track(env, event, title, *, status, content_id=None, filename=None):
     """One event track row, with its staged file on disk when named."""
     path = None
@@ -999,6 +1205,7 @@ def test_event_tracks_remove_round_trip_echoes_the_preview(tmp_path, monkeypatch
     monkeypatch.setattr(
         api.event_remove, "delete_file", lambda p, **kw: trashed.append(str(p))
     )
+    env.deps.settings.update({"rekordbox_db_path": ""})  # nothing to ask Rekordbox
 
     preview = env.client.post(
         f"/api/events/{event['id']}/tracks/remove", json={"track_ids": [going]}
@@ -1024,11 +1231,11 @@ def test_event_tracks_remove_round_trip_echoes_the_preview(tmp_path, monkeypatch
     rows = {t["id"]: t for t in env.client.get(f"/api/events/{event['id']}").json()["tracks"]}
     assert rows[going]["status"] == "removed"
     assert rows[staying]["status"] == "ready"
-    # A removed row leaves both events_list aggregates.
+    # A removed row is counted as such, never as one the event still carries.
     listed = next(
         e for e in env.client.get("/api/events").json()["events"] if e["id"] == event["id"]
     )
-    assert listed["n_tracks"] == 1 and listed["removed_upstream"] == 0
+    assert listed["counts"] == {"ready": 1, "removed": 1}
 
     # The echoed plan is spent: replaying it is refused, nothing is redone.
     replay = env.client.post(
@@ -1091,7 +1298,7 @@ def test_event_tracks_remove_refuses_a_batch_with_an_unresolved_track(
 
 def test_missing_library_scope_lists_links_and_cycles_status(tmp_path):
     env = make_env(tmp_path)
-    source, tracks = seed_source(
+    _source, _tracks = seed_source(
         env.conn,
         [
             {
@@ -1119,16 +1326,15 @@ def test_missing_library_scope_lists_links_and_cycles_status(tmp_path):
         f"/api/missing/library/{row_id}/status", json={"status": "ignored"}
     ).json()
     assert ignored["prior_status"] == "missing"
-    restored = env.client.post(f"/api/missing/library/{row_id}/restore").json()
-    assert restored["status"] == "missing"  # D22: never 'new'
 
     assert env.client.get("/api/missing/bogus").status_code == 400
 
 
 def test_missing_collection_relink_requires_anlz_consent(tmp_path):
-    env = make_env(tmp_path)
+    env = make_env(tmp_path, rows=[rb_row("123", file_missing=True)])
+    demo.silent_file(tmp_path / "found.wav")
     response = env.client.post(
-        "/api/missing/collection/123/relink", json={"path": "/x.mp3"}
+        "/api/missing/collection/123/relink", json={"path": str(tmp_path / "found.wav")}
     )
     assert response.status_code == 428
     assert response.json()["consent"] == "anlz"
@@ -1143,9 +1349,9 @@ def test_missing_collection_relink_requires_anlz_consent(tmp_path):
 def test_missing_relink_unknown_content_is_404_without_backup(tmp_path, monkeypatch):
     """A stale content_id (row deleted in Rekordbox since the snapshot) must
     map to a clean 404 - never a raw 500 - and waste no backup slot."""
-    env = make_env(tmp_path)
-    target = tmp_path / "found.mp3"
-    target.write_bytes(b"\x00")
+    env = make_env(tmp_path, rows=[rb_row("GONE", file_missing=True)])
+    target = tmp_path / "found.wav"
+    demo.silent_file(target)
 
     class FakeRO:
         def execute(self, sql, params):
@@ -1174,25 +1380,20 @@ def _isrc_pair_rows():
     ]
 
 
-def test_duplicates_scan_verdicts_keeper_and_dismiss(tmp_path):
+def test_duplicates_keeper_and_dismiss(tmp_path):
     env = make_env(tmp_path, rows=_isrc_pair_rows())
-    scan = env.client.post("/api/duplicates/scan").json()
-    assert scan["scanned"] == 2
-    (group,) = scan["groups"]
+    listed = env.client.get("/api/duplicates").json()
+    (group,) = listed["groups"]
     assert group["method"] == "isrc"
     assert group["confidence"] == 99
-    # On-demand verdicts on group members ONLY, neutral without a local file.
-    assert [m["quality_verdict"] for m in group["members"]] == ["ok", "ok"]
     assert group["keeper"] == {"content_id": "1", "reason": "quality"}
-    assert scan["fingerprint"] == [["db", 1]]
-    # Verdicts are never persisted - not even on the cached snapshot rows.
-    assert all("quality_verdict" not in row for row in env.cache.rows)
+    assert listed["fingerprint"] == [["db", 1]]
 
     env.client.post("/api/duplicates/dismiss", json={"group_key": group["key"]})
-    assert env.client.post("/api/duplicates/scan").json()["groups"] == []
+    assert env.client.get("/api/duplicates").json()["groups"] == []
 
 
-def test_duplicates_scan_excludes_streaming_rows(tmp_path):
+def test_duplicates_exclude_streaming_rows(tmp_path):
     """An ISRC twin that is a streaming reference never joins a duplicate
     group - there is no file to deduplicate."""
     rows = _isrc_pair_rows() + [
@@ -1206,326 +1407,325 @@ def test_duplicates_scan_excludes_streaming_rows(tmp_path):
         )
     ]
     env = make_env(tmp_path, rows=rows)
-    scan = env.client.post("/api/duplicates/scan").json()
-    (group,) = scan["groups"]
+    (group,) = env.client.get("/api/duplicates").json()["groups"]
     assert sorted(m["content_id"] for m in group["members"]) == ["1", "2"]
 
 
-def test_duplicates_resolve_order_and_reentry(tmp_path, monkeypatch):
-    env = make_env(tmp_path, rows=_isrc_pair_rows())
-    order = []
-    states = {
-        "1": ("/music/1.mp3", 0),
-        "2": ("/music/2.mp3", 0),
-        "3": ("/music/3.mp3", 1),  # already soft-deleted: the consent-retry case
+@pytest.fixture
+def duplicate_review(tmp_path, monkeypatch):
+    """Two copies on disk and a real app database, without a Rekordbox install."""
+    rows = _isrc_pair_rows()
+    paths = [tmp_path / "first.mp3", tmp_path / "second.mp3"]
+    for row, path in zip(rows, paths):
+        path.write_bytes(b"recording")
+        row["file_path"] = str(path)
+    env = make_env(tmp_path, rows)
+    calls = []
+
+    @contextmanager
+    def fake_mutate(*args, expected_fingerprint, **kwargs):
+        calls.append(("start", expected_fingerprint))
+        try:
+            yield "db"
+            kwargs["link_write"].stage()
+        except BaseException:
+            calls.append("rollback")
+            raise
+        calls.append("commit")
+
+    def unexpected_delete(*args, **kwargs):
+        pytest.fail("duplicate resolution must leave every audio file in place")
+
+    monkeypatch.setattr(api, "delete_file", unexpected_delete, raising=False)
+    monkeypatch.setattr(api, "mutate", fake_mutate)
+    monkeypatch.setattr(
+        api, "reassign_memberships", lambda db, a, b: calls.append(("move", a, b))
+    )
+    monkeypatch.setattr(
+        api, "soft_delete_content", lambda db, cid: calls.append(("remove", cid))
+    )
+    listed = env.client.get("/api/duplicates").json()
+    env.selection = {
+        "keeper_content_id": "1",
+        "loser_content_ids": ["2"],
+        "fingerprint": listed["fingerprint"],
     }
+    env.calls = calls
+    env.paths = paths
+    try:
+        yield env
+    finally:
+        env.client.close()
+        env.conn.close()
 
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
 
-        def close(self):
-            order.append("ro:close")
-
-    @contextmanager
-    def fake_mutate(
-        db_path,
-        backups_root,
-        *,
-        retention,
-        expected_fingerprint=None,
-        open_db,
-        invalidate_cache=None,
-        **kwargs,
-    ):
-        order.append(("mutate:enter", expected_fingerprint))
-        yield "db"
-        order.append("mutate:exit")
-        if invalidate_cache:
-            invalidate_cache()
-
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(api, "mutate", fake_mutate)
-    monkeypatch.setattr(
-        api, "reassign_memberships", lambda db, a, b: order.append(f"reassign:{a}->{b}")
+def test_duplicates_resolve_moves_all_links_and_preserves_every_file(duplicate_review):
+    env = duplicate_review
+    _, (followed,) = seed_source(
+        env.conn, [{"spotify_track_id": "t1", "status": "matched", "content_id": "2"}]
     )
-    monkeypatch.setattr(
-        api, "soft_delete_content", lambda db, cid: order.append(f"soft_delete:{cid}")
-    )
-    monkeypatch.setattr(api, "tcc_exists", lambda path: True)
-    monkeypatch.setattr(
-        api,
-        "delete_file",
-        lambda path, *, consent_to_permanent_delete: (
-            order.append(f"delete:{path}") or "trashed"
-        ),
+    event = env.client.post("/api/events", json={"name": "Gig", "manual": True}).json()
+    env.conn.execute(
+        "INSERT INTO event_tracks (event_id, title, status, content_id, chosen_content_id) "
+        "VALUES (?, 'Song', 'applied', '2', '2')",
+        (event["id"],),
     )
 
-    response = env.client.post(
-        "/api/duplicates/resolve",
-        json={
-            "keeper_content_id": "1",
-            "loser_content_ids": ["2", "3"],
-            "fingerprint": [["db", 1]],
-        },
-    )
+    response = env.client.post("/api/duplicates/resolve", json=env.selection)
     assert response.status_code == 200
-    body = response.json()
-    assert body["soft_deleted"] == ["2"]  # "3" was already soft-deleted
-    assert [f["result"] for f in body["files"]] == ["trashed", "trashed"]
-
-    mutate_exit = order.index("mutate:exit")
-    assert order.index("reassign:2->1") < order.index("soft_delete:2") < mutate_exit
-    deletes = [i for i, step in enumerate(order) if str(step).startswith("delete:")]
-    assert deletes and min(deletes) > mutate_exit  # files strictly AFTER commit (5.4)
-    assert ("mutate:enter", (("db", 1),)) in order  # scan fingerprint guards the txn
-    assert not any(step == "reassign:3->1" for step in order)
-
-
-def test_duplicates_resolve_never_deletes_a_shared_keeper_file(tmp_path, monkeypatch):
-    """5.4: two content rows can share ONE physical file (double import,
-    manual relink onto the other copy - dedup groups on metadata, never on
-    path). Resolving must not trash the keeper's own file via the loser."""
-    env = make_env(tmp_path, rows=_isrc_pair_rows())
-    shared = "/music/shared.mp3"
-    states = {
-        "1": (shared, 0),  # keeper
-        "2": (shared, 0),  # loser sharing the keeper's file
-        "3": ("/music/3.mp3", 0),  # loser with its own file
+    assert response.json() == {
+        "keeper": "1",
+        "soft_deleted": ["2"],
+        "files": [{"content_id": "2", "path": str(env.paths[1].resolve()), "result": "kept"}],
     }
+    assert env.calls == [
+        ("start", (("db", 1),)), ("move", "2", "1"), ("remove", "2"), "commit",
+    ]
+    assert all(path.read_bytes() == b"recording" for path in env.paths)
+    assert repos.get_track(env.conn, followed["id"])["content_id"] == "1"
+    (played,) = env.conn.execute(
+        "SELECT content_id, chosen_content_id FROM event_tracks"
+    ).fetchall()
+    assert tuple(played) == ("1", "1")
 
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
 
-        def close(self):
-            pass
+def test_a_tag_gone_from_rekordbox_is_named_in_the_refusal():
+    response = api._error_response(api.MissingTagsError({"Rock", "House"}))
+    assert response.status_code == 409
+    body = json.loads(response.body)
+    assert (body["error"], body["tags"]) == ("missing_tags", "House, Rock")
 
-    deleted = []
 
-    @contextmanager
-    def fake_mutate(
-        db_path,
-        backups_root,
-        *,
-        retention,
-        expected_fingerprint=None,
-        open_db,
-        invalidate_cache=None,
-        **kwargs,
-    ):
-        yield "db"
-
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(api, "mutate", fake_mutate)
-    monkeypatch.setattr(api, "reassign_memberships", lambda db, a, b: None)
-    monkeypatch.setattr(api, "soft_delete_content", lambda db, cid: None)
-    monkeypatch.setattr(api, "tcc_exists", lambda path: True)
-    monkeypatch.setattr(
-        api,
-        "delete_file",
-        lambda path, *, consent_to_permanent_delete: (
-            deleted.append(str(path)) or "trashed"
-        ),
+@pytest.mark.parametrize("legacy_path", [False, True])
+def test_duplicates_resolve_shared_keeper_file(duplicate_review, legacy_path):
+    env = duplicate_review
+    shared = env.storage / "inbox" / "song.mp3"
+    shared.parent.mkdir()
+    shared.write_bytes(b"shared")
+    env.cache.rows[0]["file_path"] = str(shared)
+    env.cache.rows[1]["file_path"] = (
+        f"/{env.storage.name}/inbox/song.mp3" if legacy_path else str(shared)
     )
-
-    response = env.client.post(
-        "/api/duplicates/resolve",
-        json={
-            "keeper_content_id": "1",
-            "loser_content_ids": ["2", "3"],
-            "consent_to_permanent_delete": True,
-        },
-    )
+    response = env.client.post("/api/duplicates/resolve", json=env.selection)
     assert response.status_code == 200
-    body = response.json()
-    assert body["soft_deleted"] == ["2", "3"]  # DB rows still soft-deleted
-    # The shared file was NEVER deleted - reported as kept instead (5.4).
-    assert deleted == ["/music/3.mp3"]
-    results = {f["content_id"]: f["result"] for f in body["files"]}
-    assert results == {"2": "kept_keeper_file", "3": "trashed"}
+    assert response.json()["files"][0]["result"] == "kept_keeper_file"
+    assert shared.read_bytes() == b"shared"
 
 
-def test_duplicates_resolve_keeper_guard_equates_32_spellings(tmp_path, monkeypatch):
-    """3.2: the volume-relative and absolute spellings of one file compare
-    equal - a loser stored in the other spelling must not defeat the guard."""
-    env = make_env(tmp_path, rows=_isrc_pair_rows())
-    # Keeper absolute under the storage root; loser volume-relative spelling
-    # of the same physical file.
-    absolute = str(env.storage / "inbox" / "song.mp3")
-    volume_relative = f"/{env.storage.name}/inbox/song.mp3"
-    states = {"1": (absolute, 0), "2": (volume_relative, 0)}
+@pytest.mark.parametrize(
+    "change,status",
+    [
+        ({"keeper_content_id": "2"}, 400),
+        ({"loser_content_ids": ["2", "2"]}, 400),
+        ({"fingerprint": None}, 400),
+        ({"fingerprint": []}, 400),
+        ({"fingerprint": [["db", 2]]}, 409),
+        ({"keeper_content_id": "9"}, 409),
+        ({"loser_content_ids": ["2", "3"]}, 409),
+    ],
+)
+def test_duplicates_require_distinct_ids_and_an_exact_scan(duplicate_review, change, status):
+    env = duplicate_review
+    result = env.client.post("/api/duplicates/resolve", json={**env.selection, **change})
+    assert result.status_code == status
+    assert env.calls == []
 
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
 
-        def close(self):
-            pass
+def test_duplicates_reject_incomplete_or_dismissed_groups(duplicate_review):
+    env = duplicate_review
+    third = {**env.cache.rows[1], "content_id": "3"}
+    env.cache.rows.append(third)
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    env.cache.rows.pop()
+    env.client.post("/api/duplicates/dismiss", json={"group_key": "1|2"})
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    assert env.calls == []
 
-    deleted = []
 
-    @contextmanager
-    def fake_mutate(
-        db_path,
-        backups_root,
-        *,
-        retention,
-        expected_fingerprint=None,
-        open_db,
-        invalidate_cache=None,
-        **kwargs,
-    ):
-        yield "db"
+@pytest.mark.parametrize("ownership", ["permanent_library", "app_managed", "external"])
+def test_duplicates_ignore_legacy_deletion_consent(duplicate_review, ownership):
+    env = duplicate_review
+    env.cache.rows[1]["ownership"] = ownership
+    payload = {**env.selection, "consent_to_permanent_delete": True}
+    result = env.client.post("/api/duplicates/resolve", json=payload)
+    assert result.status_code == 200
+    assert result.json()["files"][0]["result"] == "kept"
+    assert env.paths[1].read_bytes() == b"recording"
 
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(api, "mutate", fake_mutate)
-    monkeypatch.setattr(api, "reassign_memberships", lambda db, a, b: None)
-    monkeypatch.setattr(api, "soft_delete_content", lambda db, cid: None)
-    monkeypatch.setattr(api, "tcc_exists", lambda path: True)
-    monkeypatch.setattr(
-        api,
-        "delete_file",
-        lambda path, *, consent_to_permanent_delete: (
-            deleted.append(str(path)) or "trashed"
-        ),
+
+def test_duplicates_never_trash_another_active_reference(duplicate_review):
+    env = duplicate_review
+    env.cache.rows.append(rb_row("3", title="Other", file_path=str(env.paths[1])))
+    result = env.client.post("/api/duplicates/resolve", json=env.selection)
+    assert result.status_code == 200
+    assert result.json()["soft_deleted"] == ["2"]
+    assert env.paths[1].read_bytes() == b"recording"
+
+
+@pytest.mark.parametrize("condition", ["unmounted", "empty", "directory"])
+def test_duplicates_refuse_an_unavailable_keeper(duplicate_review, condition):
+    env = duplicate_review
+    keeper, other = env.paths
+    keeper.rename(keeper.with_suffix(".offline"))
+    if condition == "empty":
+        keeper.touch()
+    elif condition == "directory":
+        keeper.mkdir()
+    result = env.client.post("/api/duplicates/resolve", json=env.selection)
+    assert result.status_code == 409
+    assert env.calls == []
+    assert other.read_bytes() == b"recording"
+
+
+def test_duplicates_require_the_copy_with_cues_to_be_kept(duplicate_review):
+    env = duplicate_review
+    env.cache.rows[1]["cue_count"] = 9
+    group, = env.client.get("/api/duplicates").json()["groups"]
+    assert group["keeper"] == {"content_id": "2", "reason": "cues"}
+    assert group["blocked_reason"] is None
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    assert env.calls == []
+    env.selection.update(keeper_content_id="2", loser_content_ids=["1"])
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["incompatible_metadata", "multiple_cued_tracks", "no_available_file", "cued_file_unavailable"],
+)
+def test_duplicates_blocked_in_preview_and_on_write(duplicate_review, reason):
+    env = duplicate_review
+    if reason == "incompatible_metadata":
+        env.cache.rows[0]["duration_ms"] = 0
+    elif reason == "multiple_cued_tracks":
+        for row in env.cache.rows:
+            row["cue_count"] = 1
+    elif reason == "cued_file_unavailable":
+        env.cache.rows[1]["cue_count"] = 1
+        env.paths[1].rename(env.paths[1].with_suffix(".offline"))
+    else:
+        for path in env.paths:
+            path.rename(path.with_suffix(".offline"))
+    group, = env.client.get("/api/duplicates").json()["groups"]
+    assert group["blocked_reason"] == reason
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    assert env.calls == []
+
+
+def test_duplicates_refuse_a_different_file_at_the_path_just_opened(duplicate_review, monkeypatch):
+    from pathlib import Path
+
+    env = duplicate_review
+    keeper, other = env.paths
+    original = Path.open
+
+    def replace_once(path, *args, **kwargs):
+        opened = original(path, *args, **kwargs)
+        if path == keeper:
+            monkeypatch.setattr(Path, "open", original)
+            keeper.rename(keeper.with_suffix(".offline"))
+            keeper.write_bytes(b"a different recording")
+        return opened
+
+    monkeypatch.setattr(Path, "open", replace_once)
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    assert env.calls == []
+    assert other.read_bytes() == b"recording"
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_duplicates_roll_back_links_if_keeper_changes_during_write(
+    duplicate_review, monkeypatch, replaced
+):
+    env = duplicate_review
+    _, (track,) = seed_source(
+        env.conn, [{"spotify_track_id": "x", "status": "matched", "content_id": "2"}]
     )
+    keeper, other = env.paths
+    def replace_keeper(*args):
+        keeper.rename(keeper.with_suffix(".offline"))
+        if replaced:
+            keeper.write_bytes(b"a different recording")
 
-    response = env.client.post(
-        "/api/duplicates/resolve",
-        json={"keeper_content_id": "1", "loser_content_ids": ["2"]},
+    monkeypatch.setattr(api, "soft_delete_content", replace_keeper)
+    assert env.client.post("/api/duplicates/resolve", json=env.selection).status_code == 409
+    assert env.calls[-1] == "rollback"
+    assert repos.get_track(env.conn, track["id"])["content_id"] == "2"
+    assert not env.conn.in_transaction
+    assert other.read_bytes() == b"recording"
+
+
+def test_duplicates_roll_back_every_link_if_the_last_update_fails(duplicate_review):
+    import sqlite3
+
+    env = duplicate_review
+    _, (track,) = seed_source(
+        env.conn, [{"spotify_track_id": "x", "status": "matched", "content_id": "2"}]
     )
-    assert response.status_code == 200
-    assert deleted == []  # same file either spelling: never deleted
-    assert [f["result"] for f in response.json()["files"]] == ["kept_keeper_file"]
-
-
-def test_duplicates_resolve_validation(tmp_path, monkeypatch):
-    env = make_env(tmp_path)
-    states = {"1": ("/music/1.mp3", 0)}
-
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-
-    same = env.client.post(
-        "/api/duplicates/resolve",
-        json={"keeper_content_id": "1", "loser_content_ids": ["1"]},
+    event = env.client.post("/api/events", json={"name": "Gig", "manual": True}).json()
+    env.conn.execute(
+        "INSERT INTO event_tracks (event_id, title, status, content_id, chosen_content_id) "
+        "VALUES (?, 'Song', 'applied', '2', '2')",
+        (event["id"],),
     )
-    assert same.status_code == 400
-
-    unknown = env.client.post(
-        "/api/duplicates/resolve",
-        json={"keeper_content_id": "9", "loser_content_ids": ["1"]},
+    env.conn.execute(
+        "CREATE TRIGGER stop_update BEFORE UPDATE OF chosen_content_id ON event_tracks "
+        "BEGIN SELECT RAISE(ABORT, 'update failed'); END"
     )
-    assert unknown.status_code == 404
-
-
-def test_duplicates_resolve_trashes_a_permanent_library_loser(tmp_path, monkeypatch):
-    """Per-group confirmation makes duplicate resolution ownership-neutral."""
-    env = make_env(tmp_path, rows=_isrc_pair_rows())
-    permanent_path = str(env.storage / "rekordbox" / "Collection" / "x.mp3")
-    states = {"1": ("/music/1.mp3", 0), "2": (permanent_path, 0)}
-    deleted = []
-
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
-
-        def close(self):
-            pass
-
-    @contextmanager
-    def fake_mutate(
-        db_path,
-        backups_root,
-        *,
-        retention,
-        expected_fingerprint=None,
-        open_db,
-        invalidate_cache=None,
-        **kwargs,
-    ):
-        yield "db"
-
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(api, "mutate", fake_mutate)
-    monkeypatch.setattr(api, "reassign_memberships", lambda db, a, b: None)
-    monkeypatch.setattr(api, "soft_delete_content", lambda db, cid: None)
-    monkeypatch.setattr(api, "tcc_exists", lambda path: True)
-    monkeypatch.setattr(
-        api,
-        "delete_file",
-        lambda path, *, consent_to_permanent_delete: (
-            deleted.append(str(path)) or "trashed"
-        ),
-    )
-
-    response = env.client.post(
-        "/api/duplicates/resolve",
-        json={"keeper_content_id": "1", "loser_content_ids": ["2"]},
-    )
-    assert response.status_code == 200
-    assert response.json()["files"][0]["result"] == "trashed"
-    assert deleted == [permanent_path]
-
-
-def test_duplicates_resolve_permanent_delete_consent_428(tmp_path, monkeypatch):
-    env = make_env(tmp_path)
-    states = {"1": ("/music/1.mp3", 0), "2": ("/music/2.mp3", 1)}
-
-    class FakeRO:
-        def execute(self, sql, params):
-            return [(cid, *states[cid]) for cid in params if cid in states]
-
-        def close(self):
-            pass
-
-    def refuse(path, *, consent_to_permanent_delete):
-        raise PermanentDeleteConsentRequired(Path(path), OSError("cloud volume"))
-
-    monkeypatch.setattr(api, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(api, "tcc_exists", lambda path: True)
-    monkeypatch.setattr(api, "delete_file", refuse)
-    response = env.client.post(
-        "/api/duplicates/resolve",
-        json={"keeper_content_id": "1", "loser_content_ids": ["2"]},
-    )
-    assert response.status_code == 428
-    assert response.json()["consent"] == "permanent_delete"
+    with pytest.raises(sqlite3.IntegrityError, match="update failed"):
+        api.duplicates_resolve(env.deps, None, env.selection)
+    assert env.calls[-1] == "rollback"
+    assert repos.get_track(env.conn, track["id"])["content_id"] == "2"
+    row = env.conn.execute("SELECT content_id, chosen_content_id FROM event_tracks").fetchone()
+    assert tuple(row) == ("2", "2")
+    assert not env.conn.in_transaction
 
 
 # --- untagged ----------------------------------------------------------------------
-
-
-def test_untagged_patterns_crud_and_bad_regex(tmp_path):
-    env = make_env(tmp_path)
-    assert (
-        env.client.post("/api/untagged/patterns", json={"pattern": "("}).status_code
-        == 400
-    )
-    created = env.client.post("/api/untagged/patterns", json={"pattern": "^promo"})
-    assert created.status_code == 201
-    listing = env.client.get("/api/untagged/patterns").json()["patterns"]
-    assert [p["pattern"] for p in listing] == ["^promo"]
-    env.client.delete(f"/api/untagged/patterns/{listing[0]['id']}")
-    assert env.client.get("/api/untagged/patterns").json()["patterns"] == []
 
 
 def test_untagged_list_categorizes(tmp_path):
     rows = [
         rb_row("1", title="", artist="X"),  # junk: empty title
         rb_row("2", title="Fresh One", artist="Y"),
-        rb_row("3", title="Tagged", artist="Z", tag_count=2),
+        rb_row("3", title="Tagged", artist="Z", tags=["Techno", "Rock"]),
     ]
     env = make_env(tmp_path, rows=rows)
     tracks = env.client.get("/api/untagged").json()["tracks"]
     assert [t["category"] for t in tracks] == ["junk", "review"]
+
+
+def test_untagged_tag_gives_each_track_its_tags_in_one_mutate(tmp_path, monkeypatch):
+    env = make_env(tmp_path, rows=[rb_row("1"), rb_row("2")])
+    mutations, tagged = [], []
+
+    @contextmanager
+    def fake_mutate(*args, **kwargs):
+        mutations.append(kwargs["backup_reason"])
+        yield "db"
+
+    monkeypatch.setattr(api, "mutate", fake_mutate)
+    monkeypatch.setattr(
+        api.library_service, "library_tag_ids", lambda path, names: {n: f"id-{n}" for n in names}
+    )
+    monkeypatch.setattr(
+        api, "apply_tag_delta", lambda db, cid, add_tag_ids: tagged.append((cid, add_tag_ids))
+    )
+
+    def tag(tags):
+        return env.client.post(
+            "/api/untagged/tag",
+            json={"tags": tags, "fingerprint": env.cache.current_fingerprint},
+        )
+
+    assert tag({"1": ["Rock"], "2": ["Rock", "Pop"]}).json() == {"tagged": ["1", "2"]}
+    assert mutations == ["untagged_tag"]
+    assert tagged == [("1", ["id-Rock"]), ("2", ["id-Rock", "id-Pop"])]
+
+    assert tag({"9": ["Rock"]}).status_code == 404
+    assert tag({"1": []}).status_code == 400
+    assert tag(["1"]).status_code == 400
+    assert mutations == ["untagged_tag"]  # refused before any backup
 
 
 def test_untagged_delete_is_ownership_neutral_and_reports_stale_rows(
@@ -1534,7 +1734,7 @@ def test_untagged_delete_is_ownership_neutral_and_reports_stale_rows(
     rows = [
         rb_row("1"),
         rb_row("2", ownership="permanent_library"),
-        rb_row("3", tag_count=1),
+        rb_row("3", tags=["Techno"]),
     ]
     env = make_env(tmp_path, rows=rows)
     deleted = []
@@ -1592,7 +1792,7 @@ def test_smartfixes_dry_run_works_while_rekordbox_is_running(tmp_path, monkeypat
         raise MutationBlockedError()
 
     monkeypatch.setattr(process_guard, "assert_mutation_ready", blocked)
-    response = env.client.post("/api/smartfixes/dry-run", json={})
+    response = env.client.get("/api/smartfixes")
 
     assert response.status_code == 200
     assert response.json()["payload"][0]["after"] == "Song Twice"
@@ -1601,7 +1801,7 @@ def test_smartfixes_dry_run_works_while_rekordbox_is_running(tmp_path, monkeypat
 
 def test_smartfixes_execute_is_guarded_before_backup(tmp_path, monkeypatch):
     env = make_env(tmp_path, rows=[rb_row("1", title="Song   Twice")])
-    dry = env.client.post("/api/smartfixes/dry-run", json={}).json()
+    dry = env.client.get("/api/smartfixes").json()
 
     def blocked(_db_path):
         raise MutationBlockedError()
@@ -1617,7 +1817,7 @@ def test_smartfixes_execute_is_guarded_before_backup(tmp_path, monkeypatch):
 def test_smartfixes_dry_run_and_execute_wiring(tmp_path, monkeypatch):
     rows = [rb_row("1", title="Song   Twice", artist="A")]
     env = make_env(tmp_path, rows=rows)
-    dry = env.client.post("/api/smartfixes/dry-run", json={}).json()
+    dry = env.client.get("/api/smartfixes").json()
     assert dry["payload"] == [
         {
             "content_id": "1",
@@ -1657,7 +1857,7 @@ def test_smartfixes_include_permanent_library_tracks(tmp_path, monkeypatch):
     rows = [rb_row("p1", title="Bad   Title", ownership="permanent_library")]
     env = make_env(tmp_path, rows=rows)
 
-    dry = env.client.post("/api/smartfixes/dry-run", json={}).json()
+    dry = env.client.get("/api/smartfixes").json()
     assert [c["content_id"] for c in dry["payload"]] == ["p1"]
 
     applied = []
@@ -1686,16 +1886,19 @@ def test_smartfixes_include_permanent_library_tracks(tmp_path, monkeypatch):
     assert applied == [("p1", {"title": "Bad Title"})]
 
 
-def test_smartfixes_execute_requires_the_complete_canonical_payload(tmp_path):
+def test_smartfixes_execute_accepts_whole_tracks_of_the_plan_and_nothing_else(
+    tmp_path, monkeypatch
+):
     env = make_env(
         tmp_path,
         rows=[
-            rb_row("1", title="Song   Twice"),
+            rb_row("1", title="Song (feat. Guest)", artist="Main"),
             rb_row("2", artist="Artist  Two"),
         ],
     )
-    dry = env.client.post("/api/smartfixes/dry-run", json={}).json()
-    assert len(dry["payload"]) == 2
+    dry = env.client.get("/api/smartfixes").json()
+    assert [c["content_id"] for c in dry["payload"]] == ["1", "1", "2"]
+    assert dry["tracks"]["1"] == {"title": "Song (feat. Guest)", "artist": "Main"}
 
     changed = [dict(change) for change in dry["payload"]]
     changed[0]["after"] = "Hacked"
@@ -1704,12 +1907,13 @@ def test_smartfixes_execute_requires_the_complete_canonical_payload(tmp_path):
     wrong_type = [dict(change) for change in dry["payload"]]
     wrong_type[0]["content_id"] = 1
     forged_payloads = (
-        dry["payload"][:-1],
+        dry["payload"][1:],  # half of track 1: its guest would be lost
         list(reversed(dry["payload"])),
         dry["payload"] + [dry["payload"][0]],
         changed,
         enriched,
         wrong_type,
+        ["not a change"],
     )
 
     for payload in forged_payloads:
@@ -1721,10 +1925,29 @@ def test_smartfixes_execute_requires_the_complete_canonical_payload(tmp_path):
         assert "exactly match" in refused.json()["message"]
     assert not env.deps.backups_root.exists()
 
+    written = {}
+
+    @contextmanager
+    def fake_mutate(*args, **kwargs):
+        yield "db"
+
+    monkeypatch.setattr(api.smartfixes_run, "mutate", fake_mutate)
+    monkeypatch.setattr(
+        api.smartfixes_run,
+        "set_content_fields",
+        lambda db, content_id, changes: written.update({content_id: changes}),
+    )
+    accepted = env.client.post(
+        "/api/smartfixes/execute",
+        json={"payload": dry["payload"][:2], "fingerprint": dry["fingerprint"]},
+    )
+    assert accepted.json() == {"fields_applied": 2, "tracks_touched": 1}
+    assert written == {"1": {"title": "Song", "artist": "Main feat. Guest"}}
+
 
 def test_smartfixes_execute_requires_the_preview_fingerprint(tmp_path):
     env = make_env(tmp_path, rows=[rb_row("1", title="Song   Twice")])
-    dry = env.client.post("/api/smartfixes/dry-run", json={}).json()
+    dry = env.client.get("/api/smartfixes").json()
     response = env.client.post(
         "/api/smartfixes/execute", json={"payload": dry["payload"]}
     )
@@ -1735,7 +1958,7 @@ def test_smartfixes_execute_requires_the_preview_fingerprint(tmp_path):
 def test_smartfixes_execute_stale_snapshot_is_409(tmp_path, monkeypatch):
     env = make_env(tmp_path, rows=[rb_row("1", title="Song   Twice")])
     monkeypatch.setattr(process_guard, "assert_mutation_ready", lambda db_path: None)
-    dry = env.client.post("/api/smartfixes/dry-run", json={}).json()
+    dry = env.client.get("/api/smartfixes").json()
     dry["fingerprint"] = [["stale", 0]]  # the DB "changed" since the preview
     response = env.client.post("/api/smartfixes/execute", json=dry)
     assert response.status_code == 409
@@ -1768,30 +1991,6 @@ def test_settings_get_update_and_f15_path_validation(tmp_path):
 
     updated = env.client.put("/api/settings", json={"language": "fr"}).json()
     assert updated["language"] == "fr"
-
-
-# --- readouts ----------------------------------------------------------------------
-
-
-def test_readouts_aggregates(tmp_path):
-    from datetime import datetime
-
-    this_month = datetime.now().strftime("%Y-%m-05 10:00:00")
-    rows = [
-        rb_row(
-            "1", key_name="Am", play_count=3, genre="House", date_created=this_month
-        ),
-        rb_row("2", key_name="8A", play_count=0, genre="House"),
-        rb_row("3", key_name="unmappable", play_count=None, genre="Techno"),
-    ]
-    env = make_env(tmp_path, rows=rows)
-    body = env.client.get("/api/readouts").json()
-    assert body["total_tracks"] == 3
-    assert body["keys_analyzed"] == {"total": 3, "analyzed": 2, "pct": 67}
-    assert body["never_played"] == 2
-    assert body["added_this_month"] == 1
-    assert body["genres"][0] == {"genre": "House", "count": 2}
-    assert body["quality"] == {"lossy_source_probable": 0, "incertain": 0, "ok": 3}
 
 
 # --- doctor ------------------------------------------------------------------------
@@ -1832,16 +2031,6 @@ def test_doctor_backups_restore_and_retention(tmp_path, monkeypatch):
     )
     assert missing.status_code == 404
 
-    assert (
-        env.client.post(
-            "/api/doctor/retention", json={"backup_retention": -1}
-        ).status_code
-        == 400
-    )
-    ok = env.client.post("/api/doctor/retention", json={"backup_retention": 5})
-    assert ok.status_code == 200
-    assert env.deps.settings.get("backup_retention") == 5
-
 
 def test_doctor_logs_tail(tmp_path):
     env = make_env(tmp_path)
@@ -1874,7 +2063,7 @@ def test_spotify_authorize(tmp_path):
     body = env2.client.get("/api/spotify/authorize").json()
     assert body["url"].startswith("https://accounts.spotify.com/authorize")
     assert listener.starts[0][0] == auth.handle_callback
-    assert listener.starts[0][1] is env2.deps.lock
+    assert listener.starts[0][1] is None
 
 
 def test_spotify_authorize_reports_exact_callback_port_collision(tmp_path):
@@ -1997,73 +2186,6 @@ def test_spotify_disconnect_deletes_relationships_without_touching_rekordbox(tmp
     secrets.close()
 
 
-# --- SSE progress (F16) --------------------------------------------------------------
-
-
-def test_sse_stream_carries_real_job_progress(tmp_path, monkeypatch):
-    rows = [
-        rb_row(
-            "1", isrc="USDUP0000001", title="Song", artist="A", resolved_path="/x/1.mp3"
-        ),
-        rb_row(
-            "2", isrc="USDUP0000001", title="Song", artist="A", resolved_path="/x/2.mp3"
-        ),
-        rb_row(
-            "3",
-            isrc="USDUP0000002",
-            title="Other",
-            artist="B",
-            resolved_path="/x/3.mp3",
-        ),
-        rb_row(
-            "4",
-            isrc="USDUP0000002",
-            title="Other",
-            artist="B",
-            resolved_path="/x/4.mp3",
-        ),
-    ]
-    env = make_env(tmp_path, rows=rows)
-
-    def slow_analyze(path):
-        time.sleep(0.02)  # the fake slow job: 4 real work units
-        return QualityResult("ok", None, "test_neutral")
-
-    monkeypatch.setattr(api.quality, "analyze", slow_analyze)
-
-    # Starlette's TestClient buffers whole responses, so the INFINITE /events
-    # stream can never be consumed through it (finite SSE transport is covered
-    # by test_events_endpoint_streams_sse). The F16 invariant lives in what
-    # gets PUBLISHED on the canonical bus: capture it at the bus seam, with
-    # the real publish still running so the loop wiring stays exercised.
-    received = []
-    real_publish = env.deps.bus.publish
-
-    async def spying_publish(event_type, payload):
-        received.append((event_type, payload))
-        await real_publish(event_type, payload)
-
-    monkeypatch.setattr(env.deps.bus, "publish", spying_publish)
-
-    with TestClient(env.app) as client:
-        response = client.post("/api/duplicates/scan")
-
-    progress = [p for kind, p in received if kind == "job.progress"]
-    assert all(p["kind"] == "duplicates.scan" for p in progress)
-    # F16: pct derives from real work units (4 group members analyzed).
-    assert [(p["done"], p["total"], p["pct"]) for p in progress] == [
-        (1, 4, 25),
-        (2, 4, 50),
-        (3, 4, 75),
-        (4, 4, 100),
-    ]
-    done = [p for kind, p in received if kind == "job.done"]
-    assert done and done[0]["groups"] == 2
-    assert {p["job"] for p in progress} == {done[0]["job"]}
-    assert response.status_code == 200
-    assert len(response.json()["groups"]) == 2
-
-
 # --- M4.2 sidecar surface completion (G1-G5) -----------------------------------------
 
 
@@ -2080,6 +2202,7 @@ def test_status_reports_rb_and_spotify_truthfully(tmp_path, monkeypatch):
     monkeypatch.setattr(process_guard, "is_rekordbox_running", lambda: True)
     assert env.client.get("/api/status").json() == {
         "rb_open": True,
+        "unavailable_paths": [],
         "spotify_connected": True,
         "spotify_authorization_pending": True,
         "spotify_authorization_result": None,
@@ -2088,6 +2211,7 @@ def test_status_reports_rb_and_spotify_truthfully(tmp_path, monkeypatch):
     bare = make_env(tmp_path / "bare")  # no spotify_auth wired
     assert bare.client.get("/api/status").json() == {
         "rb_open": False,
+        "unavailable_paths": [],
         "spotify_connected": False,
         "spotify_authorization_pending": False,
         "spotify_authorization_result": None,
@@ -2229,7 +2353,7 @@ def test_streaming_rows_never_missing_removable_or_acquirable(tmp_path):
     """A Spotify streaming row (file_missing=False from the snapshot) is
     invisible to the collection Missing scope: absent from the list (so
     the UI count self-corrects), remove refuses it, acquisition lookup
-    treats it as not found among missing entries."""
+    refuses it as well: it is not a missing entry."""
     rows = [
         rb_row("1", file_missing=True),
         rb_row(
@@ -2244,80 +2368,8 @@ def test_streaming_rows_never_missing_removable_or_acquirable(tmp_path):
     entries = env.client.get("/api/missing/collection").json()["entries"]
     assert [e["content_id"] for e in entries] == ["1"]
     assert env.client.post("/api/missing/collection/S/remove").status_code == 409
-    with pytest.raises(KeyError, match="not found"):
+    with pytest.raises(api.ConflictError):
         api._acquisition_entry(env.deps, "collection", "S")
-
-
-def test_settings_g4_validation(tmp_path):
-    """G4: weights sum==1.00, policy enum, threshold bounds - all 400."""
-    env = make_env(tmp_path)
-    put = lambda payload: env.client.put("/api/settings", json=payload)
-
-    assert (
-        put(
-            {"match_weights": {"title": 0.5, "artist": 0.3, "duration": 0.1}}
-        ).status_code
-        == 400
-    )
-    assert put({"match_weights": {"title": 1.0}}).status_code == 400
-    assert put({"isrc_collision_policy": "nope"}).status_code == 400
-    assert put({"match_confidence_threshold": 101}).status_code == 400
-    assert put({"match_ambiguity_margin": -1}).status_code == 400
-
-    good = put(
-        {
-            "match_weights": {"title": 0.4, "artist": 0.4, "duration": 0.2},
-            "isrc_collision_policy": "strict",
-            "match_confidence_threshold": 90,
-        }
-    )
-    assert good.status_code == 200
-    body = good.json()
-    assert body["match_weights"] == {"title": 0.4, "artist": 0.4, "duration": 0.2}
-    assert body["isrc_collision_policy"] == "strict"
-    # defaults present on GET (reset = PUT these back)
-    fresh = make_env(tmp_path / "fresh").client.get("/api/settings").json()
-    assert fresh["match_confidence_threshold"] == 82
-    assert fresh["match_ambiguity_margin"] == 6
-    assert fresh["match_weights"] == {"title": 0.52, "artist": 0.36, "duration": 0.12}
-    assert fresh["isrc_collision_policy"] == "guarded"
-
-
-def test_matcher_consumes_settings_thresholds(tmp_path):
-    """G4: the re-match path reads thresholds/weights live from settings."""
-    env = make_env(tmp_path, rows=[rb_row("42", title="Song", artist="A")])
-    _, tracks = seed_source(
-        env.conn,
-        [
-            {
-                "spotify_track_id": "t1",
-                "title": "Song",
-                "artist": "A",
-                "status": "conflict",
-            }
-        ],
-    )
-    track_id = tracks[0]["id"]
-    rematch = lambda: env.client.post(f"/api/library/tracks/{track_id}/rematch").json()
-
-    # default threshold 82: title+artist agree (no duration) -> 88 -> matched
-    assert rematch()["status"] == "matched"
-
-    # raise the threshold above 88 -> the same track becomes missing
-    env.client.put("/api/settings", json={"match_confidence_threshold": 90})
-    env.conn.execute(
-        "UPDATE library_tracks SET status = 'conflict' WHERE id = ?", (track_id,)
-    )
-    assert rematch()["status"] == "missing"
-
-    # title-only weights push confidence to 100 -> matched again at 90
-    env.client.put(
-        "/api/settings",
-        json={"match_weights": {"title": 1.0, "artist": 0.0, "duration": 0.0}},
-    )
-    result = rematch()
-    assert result["status"] == "matched"
-    assert result["confidence"] == 100
 
 
 def test_spotify_playlist_preview(tmp_path):
@@ -2424,7 +2476,7 @@ def test_mytags_catalog(tmp_path, monkeypatch):
 
             return Cursor()
 
-        _rows = [
+        _rows: ClassVar = [
             (1, "Genre", "root"),
             (2, "Mainroom", 1),
             (3, "Situation", "root"),
@@ -2451,42 +2503,41 @@ def test_mytags_catalog(tmp_path, monkeypatch):
     assert env.client.get("/api/mytags").status_code == 400
 
 
-def test_source_tracks_carry_snapshot_bit_rate(tmp_path):
-    """TrackReviewTable chip: matched rows join the snapshot's declared
-    bitrate; unmatched rows carry None; a snapshot failure never breaks
-    the fetch."""
-    env = make_env(tmp_path, rows=[rb_row("c1", bit_rate=256)])
-    source, _ = seed_source(
+def test_library_tracks_say_which_tags_rekordbox_still_lacks(tmp_path):
+    env = make_env(tmp_path, rows=[rb_row("c1", tags=["Techno"]), rb_row("c2")])
+    seed_source(
         env.conn,
         [
-            {
-                "spotify_track_id": "t1",
-                "title": "Alpha",
-                "artist": "A",
-                "status": "matched",
-                "content_id": "c1",
-            },
-            {"spotify_track_id": "t2", "title": "Beta", "artist": "B", "status": "new"},
+            {"spotify_track_id": "t1", "title": "Half", "status": "matched",
+             "content_id": "c1", "tags": ["Techno", "Rock"]},
+            {"spotify_track_id": "t2", "title": "Done before", "status": "imported",
+             "content_id": "c2", "tags": ["Rock"]},
+            {"spotify_track_id": "t3", "title": "Ignored", "status": "ignored",
+             "content_id": "c2", "tags": ["Rock"]},
+            {"spotify_track_id": "t4", "title": "Nowhere", "status": "new", "tags": ["Rock"]},
         ],
     )
-    tracks = env.client.get(f"/api/sources/{source['id']}/tracks").json()["tracks"]
-    by_title = {t["title"]: t for t in tracks}
-    assert by_title["Alpha"]["bit_rate"] == 256
-    assert by_title["Beta"]["bit_rate"] is None
+
+    def missing_tags():
+        tracks = env.client.get("/api/library/tracks").json()["tracks"]
+        return {t["title"]: t["missing_tags"] for t in tracks}
+
+    assert missing_tags() == {
+        "Half": ["Rock"], "Done before": ["Rock"], "Ignored": [], "Nowhere": [],
+    }
 
     def boom(storage_root):
         raise RuntimeError("snapshot unavailable")
 
-    env.cache.get = boom
-    tracks = env.client.get(f"/api/sources/{source['id']}/tracks").json()["tracks"]
-    assert all(t["bit_rate"] is None for t in tracks)
+    env.cache.get = boom  # an unreadable collection never hides the list
+    assert set(map(tuple, missing_tags().values())) == {()}
 
 
-def test_track_mark_missing_guard_and_transition(tmp_path):
-    """ReMatchModal escape: conflict -> missing (match fields cleared);
+def test_no_version_fits_makes_a_library_track_missing(tmp_path):
+    """Version picker escape: conflict -> missing (match fields cleared);
     resolved rows are refused like re-match."""
     env = make_env(tmp_path)
-    source, tracks = seed_source(
+    _source, tracks = seed_source(
         env.conn,
         [
             {
@@ -2506,12 +2557,16 @@ def test_track_mark_missing_guard_and_transition(tmp_path):
         ],
     )
     conflict, ready = tracks
-    updated = env.client.post(f"/api/library/tracks/{conflict['id']}/missing").json()
+    updated = env.client.post(
+        f"/api/library/tracks/{conflict['id']}/match", json={"content_id": None}
+    ).json()
     assert updated["status"] == "missing"
     assert updated["content_id"] is None
     assert updated["confidence"] is None
 
-    refused = env.client.post(f"/api/library/tracks/{ready['id']}/missing")
+    refused = env.client.post(
+        f"/api/library/tracks/{ready['id']}/match", json={"content_id": None}
+    )
     assert refused.status_code == 409
 
 
@@ -2639,22 +2694,19 @@ def test_events_refresh_reconciles_with_the_playlist(tmp_path):
         "UPDATE events SET status = 'applied' WHERE id = ?", (event["id"],)
     )
     env.conn.execute("UPDATE event_tracks SET status = 'applied'")
-    before = env.client.get("/api/events").json()["events"][0]
-    assert (before["n_tracks"], before["pending_delta"]) == (2, 0)
+
     # an untouched playlist reports nothing changed: 'updated' counts the rows
     # whose metadata actually moved, never every survivor (the UI reads
     # added + updated + removed == 0 as "nothing changed").
     assert env.client.post(f"/api/events/{event['id']}/refresh").json() == {
-        "added": 0,
-        "updated": 0,
-        "removed": 0,
-    }
+        "added": 0, "updated": 0, "removed": 0, "changes": [], "set_aside": 0}
 
     client.items = [playlist_item("stay", name="Renamed"), playlist_item("fresh")]
     result = env.client.post(f"/api/events/{event['id']}/refresh")
 
     assert result.status_code == 200
-    assert result.json() == {"added": 1, "updated": 1, "removed": 1}
+    told = result.json()
+    assert (told["added"], told["updated"], told["removed"]) == (1, 1, 1)
     tracks = {
         t["spotify_track_id"]: t
         for t in env.client.get(f"/api/events/{event['id']}").json()["tracks"]
@@ -2663,12 +2715,17 @@ def test_events_refresh_reconciles_with_the_playlist(tmp_path):
     assert tracks["gone"]["status"] == "removed_upstream"
     assert tracks["gone"]["prior_status"] == "applied"
     assert tracks["fresh"]["origin"] == "playlist"
+    # each count comes with its rows, and with what a title was called before
+    assert {c["track_id"]: (c["kind"], (c["was"] or {}).get("title")) for c in told["changes"]} == {
+        tracks["stay"]["id"]: ("updated", "Stay"),
+        tracks["gone"]["id"]: ("removed", None),
+        tracks["fresh"]["id"]: ("added", None),
+    }
 
     card = env.client.get("/api/events").json()["events"][0]
-    # the departure is its own signal: out of n_tracks AND out of the +n
-    assert card["n_tracks"] == 2  # stay + fresh, the departure is not carried
-    assert card["pending_delta"] == 1  # the import only
-    assert card["removed_upstream"] == 1
+    # the departure is its own signal, beside "stay" and "fresh"
+    assert sum(card["counts"].values()) == 3
+    assert card["counts"]["removed_upstream"] == 1
     assert card["status"] == "applied"
 
 
@@ -2722,6 +2779,27 @@ def test_events_refresh_runs_with_rekordbox_open(tmp_path, monkeypatch):
     assert not env.deps.backups_root.exists()
 
 
+def test_a_refused_playlist_track_stays_out_when_the_playlist_is_read_again(tmp_path):
+    """It used to be deleted, and the next reading brought it right back."""
+    client = FakePlaylistClient(playlist_item("no"), playlist_item("yes"))
+    env = make_env(tmp_path, spotify_client=client)
+    event = env.client.post(
+        "/api/events", json={"name": "Gig", "spotify_playlist_id": PLAYLIST_ID}
+    ).json()
+    url = f"/api/events/{event['id']}"
+    refused = next(
+        t for t in env.client.get(url).json()["tracks"] if t["spotify_track_id"] == "no"
+    )
+    assert env.client.delete(f"{url}/tracks/{refused['id']}").status_code == 200
+
+    told = env.client.post(f"{url}/refresh").json()
+    assert (told["added"], told["changes"], told["set_aside"]) == (0, [], 1)
+    rows = {t["spotify_track_id"]: t["status"] for t in env.client.get(url).json()["tracks"]}
+    assert rows == {"no": "ignored", "yes": "missing"}
+    # and it can still be taken back
+    assert env.client.post(f"{url}/tracks/{refused['id']}/restore").status_code == 200
+
+
 def test_event_track_keep_clears_the_departure_for_good(tmp_path):
     """5.5: keep restores prior_status and turns the row 'manual', so the
     NEXT refresh does not signal it a second time."""
@@ -2743,10 +2821,7 @@ def test_event_track_keep_clears_the_departure_for_good(tmp_path):
     assert kept.json()["origin"] == "manual"
 
     assert env.client.post(f"/api/events/{event['id']}/refresh").json() == {
-        "added": 0,
-        "updated": 0,
-        "removed": 0,
-    }
+        "added": 0, "updated": 0, "removed": 0, "changes": [], "set_aside": 0}
     row = env.client.get(f"/api/events/{event['id']}").json()["tracks"][0]
     assert row["status"] == "missing"
     # a row that never left the playlist cannot be kept
@@ -2945,7 +3020,7 @@ def test_transfer_paths_must_be_absolute_and_live_db_cannot_import_itself(tmp_pa
 
     live = env.client.post("/api/data/import", json={"path": str(env.deps.app_db_path)})
     assert live.status_code == 400
-    assert "live Syncbox database" in live.json()["message"]
+    assert live.json()["message"] == "data_file_live"
     assert env.client.get("/api/settings").json() == before
 
 
@@ -2972,14 +3047,15 @@ def test_event_apply_failure_finishes_progress_and_allows_retry(tmp_path, monkey
     monkeypatch.setattr(env.deps.bus, "publish", record)
     monkeypatch.setattr(api.events_service, "apply_event", apply)
     path = f"/api/events/{event['id']}/{operation}"
-    failed = env.client.post(path)
+    body = {"review": reviewed(event)}
+    failed = env.client.post(path, json=body)
     assert failed.status_code == 409
     assert failed.json()["error"] == "stale_snapshot"
     assert [kind for kind, _ in received] == ["job.progress", "job.done"]
     start, done = [payload for _, payload in received]
     assert start["job"] == done["job"] and start["kind"] == done["kind"]
     assert done["status"] == "failed" and "error" not in done
-    assert env.client.post(path).status_code == 200
+    assert env.client.post(path, json=body).status_code == 200
     assert received[-1][0] == "job.done"
     assert received[-1][1]["applied"] == 1
     assert received[-1][1]["job"] != start["job"]

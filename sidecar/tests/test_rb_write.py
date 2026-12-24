@@ -6,12 +6,12 @@ fixture and runs the FULL mutate unit-of-work on a copy.
 
 import shutil
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
 from syncbox import rb
 from syncbox.rb_write import (
-    _audio_metadata,
     add_content,
     audio_metadata,
     find_or_create_album,
@@ -27,6 +27,44 @@ FIXTURE = TESTDATA / "master.db"
 needs_fixture = pytest.mark.skipif(
     not FIXTURE.is_file(), reason="real master.db fixture not present"
 )
+
+
+def test_open_rekordbox_restarts_tracking_after_a_failed_usn_flush(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from pyrekordbox.masterdb.registry import RekordboxAgentRegistry
+
+    from syncbox import rb_write
+
+    # Isolate pyrekordbox's process-wide tracking state from other tests.
+    monkeypatch.setattr(RekordboxAgentRegistry, "__update_sequence__", [])
+    monkeypatch.setattr(RekordboxAgentRegistry, "__update_history__", [])
+    monkeypatch.setattr(RekordboxAgentRegistry, "__enabled__", True)
+    previous = Mock()
+    previous.get_agent_registry.return_value = SimpleNamespace(int_1=40)
+    previous.flush.side_effect = OSError("flush failed")
+    registry = RekordboxAgentRegistry(previous)
+    abandoned = rb_write.tables.DjmdSongPlaylist.create(rb_local_usn=10)
+    abandoned.rb_local_deleted = 1
+    with pytest.raises(OSError, match="flush failed"):
+        registry.autoincrement_local_update_count()
+
+    writer = Mock()
+    writer.registry = RekordboxAgentRegistry(writer)
+    writer.get_agent_registry.return_value = SimpleNamespace(int_1=40)
+    writer.no_autoflush = nullcontext()
+    monkeypatch.setattr(rb_write, "MasterDatabase", Mock(return_value=writer))
+    db = rb_write.open_rekordbox(tmp_path / "master.db", playlist_xml=True)
+    assert db.playlist_xml is not None
+    # nothing else has the playlist file rewritten once the write is committed
+    assert rb_write.open_rekordbox(tmp_path / "master.db").playlist_xml is None
+    current = rb_write.tables.DjmdSongPlaylist.create(rb_local_usn=20)
+    current.rb_local_deleted = 1
+    assert db.registry.autoincrement_local_update_count() == 41
+    assert current.rb_local_usn == 41
+    assert abandoned.rb_local_usn == 10
 
 
 # --- pure: the OWNED conditional signed-32 conversion ---------------------------
@@ -70,7 +108,7 @@ def test_audio_metadata_reads_standard_tags_and_stream_properties(
 
     class Audio:
         info = Info()
-        tags = {
+        tags: ClassVar = {
             "title": ["Title"],
             "artist": ["Artist"],
             "album": ["Album"],
@@ -85,7 +123,7 @@ def test_audio_metadata_reads_standard_tags_and_stream_properties(
 
     monkeypatch.setattr("syncbox.rb_write.MutagenFile", lambda *args, **kwargs: Audio())
 
-    assert _audio_metadata(tmp_path / "track.mp3") == {
+    assert audio_metadata(tmp_path / "track.mp3") == {
         "title": "Title",
         "artist": "Artist",
         "album": "Album",
@@ -113,7 +151,7 @@ def test_audio_metadata_tolerates_a_missing_title_and_an_unreadable_file(
 
     class Untitled:
         info = None
-        tags = {"title": ["   "], "artist": ["Artist"]}  # blank = no usable title
+        tags: ClassVar = {"title": ["   "], "artist": ["Artist"]}  # blank = no usable title
 
     monkeypatch.setattr(
         "syncbox.rb_write.MutagenFile", lambda *args, **kwargs: Untitled()
@@ -297,8 +335,8 @@ def test_full_write_flow_through_mutate(tmp_path, monkeypatch):
         find_or_create_artist,
         find_or_create_mytag,
         open_rekordbox,
-        soft_delete_content,
         reactivate_content,
+        soft_delete_content,
         tag_content,
     )
     from syncbox.safety.mutate import mutate
@@ -432,14 +470,16 @@ def test_reassign_memberships_moves_active_links_to_keeper(tmp_path):
         tag_id = str(tag.ID)
 
     conn = rb.open_readonly(db_path)
-    loser_playlists = [
-        str(pid)
-        for (pid,) in conn.execute(
-            "SELECT PlaylistID FROM djmdSongPlaylist"
-            " WHERE ContentID = ? AND rb_local_deleted = 0",
-            (loser["content_id"],),
-        )
-    ]
+    def playlist_positions(connection, *content_ids):
+        placeholders = ", ".join("?" for _ in content_ids)
+        return connection.execute(
+            "SELECT PlaylistID, TrackNo FROM djmdSongPlaylist"
+            f" WHERE ContentID IN ({placeholders}) AND rb_local_deleted = 0"
+            " ORDER BY PlaylistID, TrackNo",
+            content_ids,
+        ).fetchall()
+
+    before = playlist_positions(conn, loser["content_id"], keeper["content_id"])
     loser_tags = [
         str(tid)
         for (tid,) in conn.execute(
@@ -449,7 +489,7 @@ def test_reassign_memberships_moves_active_links_to_keeper(tmp_path):
         )
     ]
     conn.close()
-    assert loser_playlists and tag_id in loser_tags
+    assert before and tag_id in loser_tags
 
     with mutate(db_path, backups, open_db=open_rekordbox) as db:
         reassign_memberships(db, loser["content_id"], keeper["content_id"])
@@ -464,15 +504,8 @@ def test_reassign_memberships_moves_active_links_to_keeper(tmp_path):
             (loser["content_id"],),
         ).fetchone()[0]
         assert left == 0
-    # keeper: exactly ONE active link per playlist/tag the loser had (5.4)
-    for pid in loser_playlists:
-        active = conn.execute(
-            "SELECT TrackNo FROM djmdSongPlaylist"
-            " WHERE ContentID = ? AND PlaylistID = ? AND rb_local_deleted = 0",
-            (keeper["content_id"], pid),
-        ).fetchall()
-        assert len(active) == 1
-        assert int(active[0][0] or 0) >= 1  # a real TrackNo, never 0
+    # Playlist positions are ordered occurrences. MyTags are unique.
+    assert playlist_positions(conn, keeper["content_id"]) == before
     for tid in loser_tags:
         active = conn.execute(
             "SELECT COUNT(*) FROM djmdSongMyTag"
@@ -483,21 +516,12 @@ def test_reassign_memberships_moves_active_links_to_keeper(tmp_path):
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()
 
-    # idempotent: the consent-retry re-run (loser already soft-deleted with
-    # no active links) changes nothing
+    # Repeating the operation with no active loser links changes nothing.
     with mutate(db_path, backups, open_db=open_rekordbox) as db:
         reassign_memberships(db, loser["content_id"], keeper["content_id"])
 
     conn = rb.open_readonly(db_path)
-    for pid in loser_playlists:
-        assert (
-            conn.execute(
-                "SELECT COUNT(*) FROM djmdSongPlaylist"
-                " WHERE ContentID = ? AND PlaylistID = ? AND rb_local_deleted = 0",
-                (keeper["content_id"], pid),
-            ).fetchone()[0]
-            == 1
-        )
+    assert playlist_positions(conn, keeper["content_id"]) == before
     conn.close()
 
 

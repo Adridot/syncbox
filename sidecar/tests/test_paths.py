@@ -7,7 +7,6 @@ parent directory (macOS TCC cloud quirk).
 """
 
 import os
-from pathlib import Path
 
 import pytest
 

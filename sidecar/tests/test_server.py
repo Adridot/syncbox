@@ -9,6 +9,8 @@ import urllib.error
 import urllib.request
 
 import pytest
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from syncbox import server
@@ -31,7 +33,7 @@ ALLOWED_ORIGINS = [
 
 @pytest.mark.parametrize("origin", ALLOWED_ORIGINS)
 def test_cors_allows_webview_and_loopback_origins(origin):
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://127.0.0.1")
     response = client.get("/health", headers={"Origin": origin})
     assert response.status_code == 200
     assert response.headers.get("access-control-allow-origin") == origin
@@ -49,13 +51,13 @@ def test_cors_allows_webview_and_loopback_origins(origin):
     ],
 )
 def test_cors_rejects_non_loopback_origins(origin):
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://127.0.0.1")
     response = client.get("/health", headers={"Origin": origin})
     assert "access-control-allow-origin" not in response.headers
 
 
 def test_health_identifies_the_sidecar_protocol_exactly():
-    response = TestClient(create_app()).get("/health")
+    response = TestClient(create_app(), base_url="http://127.0.0.1").get("/health")
     assert response.status_code == 200
     assert response.json() == {
         "ok": True,
@@ -101,7 +103,7 @@ def test_events_endpoint_streams_sse():
         async def stream(self):
             yield {"event": "job.done", "data": '{"id": "j1"}'}
 
-    client = TestClient(create_app(bus=OneShotBus()))
+    client = TestClient(create_app(bus=OneShotBus()), base_url="http://127.0.0.1")
     with client.stream("GET", "/events") as response:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
@@ -116,7 +118,7 @@ def test_shutdown_sets_intent_then_triggers():
     app.state.shutdown.bind(
         lambda: order.append(("trigger", app.state.shutdown.intentional))
     )
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     response = client.post("/shutdown")
     assert response.status_code == 202
     # intent flag was already True when the stop trigger fired (6.6 handshake)
@@ -124,7 +126,7 @@ def test_shutdown_sets_intent_then_triggers():
 
 
 def test_permanent_service_does_not_expose_oauth_callback():
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://127.0.0.1")
     assert client.get("/callback?code=x").status_code == 404
 
 
@@ -204,7 +206,7 @@ def test_slow_callback_uses_threadpool_and_shared_lock_without_blocking_shutdown
     listener = OAuthCallbackListener(port=0)
     listener.start(slow_callback, oauth_lock=lock, timeout=5)
     app = create_app()
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         worker = threading.Thread(
             target=lambda: callback_response.append(
                 _callback_request(listener, "code=abc&state=s1")
@@ -274,3 +276,41 @@ def test_bind_api_socket_is_an_exclusive_lock():
     # Released with its owner: the port binds again immediately.
     reacquired = server.bind_api_socket(server.HOST, port)
     reacquired.close()
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({}, 200),  # the shell itself
+        ({"origin": "tauri://localhost"}, 200),
+        ({"origin": "http://localhost:5173"}, 200),
+        # a form or a fetch without preflight, sent by any page
+        ({"origin": "https://example.com", "content-type": "text/plain"}, 403),
+        ({"origin": "null"}, 403),
+        # a name of its own made to point at this Mac
+        ({"host": "example.com:8766"}, 403),
+        ({"host": "127.0.0.1.example.com"}, 403),
+        ({"host": "127.0.0.1:8766"}, 200),
+    ],
+)
+def test_only_this_mac_can_ask_for_anything(headers, status):
+    asked = []
+
+    async def act(request):
+        asked.append(1)
+        return JSONResponse({})
+
+    client = TestClient(
+        create_app(routes=[Route("/api/act", act, methods=["POST"])]), base_url="http://127.0.0.1")
+    assert client.post("/api/act", headers=headers, content="{}").status_code == status
+    assert len(asked) == (status == 200)
+
+
+def test_a_web_page_cannot_ask_with_an_image_or_a_link():
+    """These send no origin: only the browser says where they come from."""
+    client = TestClient(create_app(), base_url="http://127.0.0.1")
+    ask = lambda **headers: client.get("/health", headers=headers).status_code  # noqa: E731
+    assert ask(**{"Sec-Fetch-Site": "cross-site"}) == 403
+    # the window of the app is another site too, and says who it is
+    assert ask(**{"Sec-Fetch-Site": "cross-site", "Origin": "tauri://localhost"}) == 200
+    assert ask(**{"Sec-Fetch-Site": "none"}) == ask() == 200

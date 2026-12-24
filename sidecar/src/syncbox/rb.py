@@ -11,16 +11,23 @@ Write paths do NOT live here: every mutation goes through pyrekordbox
 inside the safety.mutate unit-of-work.
 """
 
+import logging
+import os
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 import sqlcipher3
-from pyrekordbox.db6.database import BLOB
+from pyrekordbox.masterdb.database import BLOB
 from pyrekordbox.utils import deobfuscate
 
 from syncbox.safety.mutate import StaleSnapshotError, fingerprint
 from syncbox.safety.paths import classify_ownership, resolve_stored_path, tcc_exists
-from syncbox.spotify import scrub_obfuscated, spotify_id_from_path
+from syncbox.spotify import SPOTIFY_TRACK_PREFIX, scrub_obfuscated, spotify_id_from_path
+
+
+log = logging.getLogger(__name__)
 
 
 def rekordbox_key() -> str:
@@ -28,10 +35,72 @@ def rekordbox_key() -> str:
 
 
 def open_readonly(db_path) -> sqlcipher3.Connection:
-    conn = sqlcipher3.connect(f"file:{Path(db_path)}?mode=ro", uri=True)
+    conn = sqlcipher3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
     # Text-passphrase form - pyrekordbox applies the key the same way.
     conn.execute(f"PRAGMA key = '{rekordbox_key()}'")
     return conn
+
+
+_LOCAL = f"rb_local_deleted = 0 AND COALESCE(FolderPath, '') NOT LIKE '{SPOTIFY_TRACK_PREFIX}%'"
+
+
+def count_rows(db_path) -> dict | None:
+    """Tracks and playlists of a Rekordbox database, or None when it cannot be
+    read. As in Collection, a streaming reference is not a track, nor a folder
+    (Attribute 1) a playlist."""
+    try:
+        with closing(open_readonly(db_path)) as conn:
+            return {
+                name: conn.execute(sql).fetchone()[0]
+                for name, sql in {
+                    "tracks": f"SELECT COUNT(*) FROM djmdContent WHERE {_LOCAL}",
+                    "playlists": "SELECT COUNT(*) FROM djmdPlaylist"
+                    " WHERE COALESCE(rb_local_deleted, 0) = 0 AND COALESCE(Attribute, 0) != 1",
+                }.items()
+            }
+    except (OSError, sqlcipher3.DatabaseError, sqlite3.DatabaseError) as exc:
+        log.warning("a Rekordbox database could not be counted (%s)", type(exc).__name__)
+        return None
+
+
+def _marks(conn) -> dict:
+    """What the user sees of each track: its fields, tags, cues and playlists.
+    The counters Rekordbox keeps for its own sync say nothing of it."""
+    columns = [
+        name
+        for (_, name, *_) in conn.execute("PRAGMA table_info(djmdContent)")
+        if not name.startswith("rb_") and name not in ("usn", "created_at", "updated_at")
+    ]
+    marks = {
+        row[0]: [dict(zip(columns, row[1:])), row[-1]]
+        for row in conn.execute(
+            f"SELECT ID, {', '.join(columns)}, (SELECT Name FROM djmdArtist a WHERE a.ID = ArtistID)"
+            f" FROM djmdContent WHERE {_LOCAL}"
+        )
+    }
+    for table, column in (
+        ("djmdSongMyTag", "MyTagID"), ("djmdCue", "InMsec"), ("djmdSongPlaylist", "PlaylistID")
+    ):
+        found = {}
+        for content_id, value in conn.execute(
+            f"SELECT ContentID, {column} FROM {table} WHERE rb_local_deleted = 0 ORDER BY 1, 2"
+        ):
+            found.setdefault(content_id, []).append(value)
+        for content_id, mark in marks.items():
+            mark.append(found.get(content_id))
+    return marks
+
+
+def count_changed(db_path, other) -> int | None:
+    """How many tracks two states of the collection do not share: two equal
+    totals can hide a hundred corrected names. None when one cannot be read."""
+    try:
+        with closing(open_readonly(db_path)) as one, closing(open_readonly(other)) as two:
+            now, then = _marks(one), _marks(two)
+    except (OSError, sqlcipher3.DatabaseError, sqlite3.DatabaseError) as exc:
+        log.warning("two Rekordbox databases could not be compared (%s)", type(exc).__name__)
+        return None
+    return sum(now.get(track) != then.get(track) for track in now.keys() | then.keys())
 
 
 _CONTENT_SQL = """
@@ -50,8 +119,21 @@ WHERE c.rb_local_deleted = 0
 _COUNT_SQL = {
     "cue_count": "SELECT ContentID, COUNT(*) FROM djmdCue WHERE rb_local_deleted = 0 GROUP BY ContentID",
     "playlist_count": "SELECT ContentID, COUNT(*) FROM djmdSongPlaylist WHERE rb_local_deleted = 0 GROUP BY ContentID",
-    "tag_count": "SELECT ContentID, COUNT(*) FROM djmdSongMyTag WHERE rb_local_deleted = 0 GROUP BY ContentID",
 }
+
+# where each track is, for what a merge moves
+_PLACE_SQL = """
+SELECT s.ContentID, p.ID, p.Name, s.TrackNo
+FROM djmdSongPlaylist s JOIN djmdPlaylist p ON p.ID = s.PlaylistID
+WHERE s.rb_local_deleted = 0 AND COALESCE(p.rb_local_deleted, 0) = 0
+ORDER BY p.Name, p.ID, s.TrackNo
+"""
+
+_TAG_SQL = """
+SELECT s.ContentID, t.Name, t.ID
+FROM djmdSongMyTag s JOIN djmdMyTag t ON t.ID = s.MyTagID
+WHERE s.rb_local_deleted = 0 AND t.rb_local_deleted = 0
+"""
 
 
 def _epoch(value) -> int:
@@ -68,6 +150,15 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
     conn = open_readonly(db_path)
     try:
         counts = {name: dict(conn.execute(sql)) for name, sql in _COUNT_SQL.items()}
+        tags, tag_ids = {}, {}
+        for content_id, name, tag_id in conn.execute(_TAG_SQL):
+            tags.setdefault(content_id, []).append(name)
+            tag_ids.setdefault(content_id, []).append(str(tag_id))
+        places = {}
+        for content_id, playlist_id, name, position in conn.execute(_PLACE_SQL):
+            places.setdefault(content_id, {}).setdefault(
+                str(playlist_id), {"id": str(playlist_id), "name": name, "positions": []}
+            )["positions"].append(position)
         rows = []
         for (
             content_id, title, artist, remixer, length, isrc, bit_rate, folder_path,
@@ -100,7 +191,7 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
                         else spotify_track_id is None
                     ),
                     "ownership": (
-                        classify_ownership(folder_path, storage_root)
+                        classify_ownership(folder_path, storage_root, resolved)
                         if folder_path
                         else "external"
                     ),
@@ -118,7 +209,10 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
                     "analysed": analysed,
                     "cue_count": counts["cue_count"].get(content_id, 0),
                     "playlist_count": counts["playlist_count"].get(content_id, 0),
-                    "tag_count": counts["tag_count"].get(content_id, 0),
+                    "tags": tags.get(content_id, []),
+                    # in the same order: two tags can have the same name
+                    "tag_ids": tag_ids.get(content_id, []),
+                    "playlists": list(places.get(content_id, {}).values()),
                 }
             )
         return rows
@@ -126,25 +220,51 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
         conn.close()
 
 
+def _places(storage_root):
+    """What file_missing depends on besides master.db: a drive that comes or
+    goes makes the rows old, and does not touch the collection."""
+    try:
+        mounted = sorted(os.listdir("/Volumes"))
+    except OSError:
+        mounted = []
+    return str(storage_root), os.path.isdir(storage_root), mounted
+
+
+def _files_changed(rows) -> bool:
+    """A file deleted, moved or put back leaves no trace in master.db either:
+    without this a track sent back to 'missing' would match its old row again.
+
+    ponytail: one stat a row at each read, 10 ms for 1500 on a local disk; ask
+    once per request if a network drive ever makes it felt."""
+    return any(
+        row.get("resolved_path")
+        and tcc_exists(Path(row["resolved_path"])) == row["file_missing"]
+        for row in rows
+    )
+
+
 class SnapshotCache:
     """Read-once cache keyed on the (mtime,size) fingerprint of
     master.db(+wal) - the same normalized fingerprint the mutate freshness
     guard uses, so 'what the dry-run saw' and 'what mutate re-asserts' can
-    never diverge. Plug .invalidate into mutate(invalidate_cache=...)."""
+    never diverge - and on the drives and files present, as the rows say which
+    files are missing. Plug .invalidate into mutate(invalidate_cache=...)."""
 
     def __init__(self, db_path, loader=load_snapshot):
         self._db_path = Path(db_path)
         self._loader = loader
         self._fingerprint = None
-        self._storage_root = None
+        self._places = None
         self._rows = None
 
     def get(self, storage_root) -> list[dict]:
         current = fingerprint(self._db_path)
+        places = _places(storage_root)
         if (
             self._rows is None
             or current != self._fingerprint
-            or str(storage_root) != self._storage_root
+            or places != self._places
+            or _files_changed(self._rows)
         ):
             for _ in range(3):
                 rows = self._loader(self._db_path, storage_root)
@@ -152,7 +272,7 @@ class SnapshotCache:
                 if current == after:
                     self._rows = rows
                     self._fingerprint = after
-                    self._storage_root = str(storage_root)
+                    self._places = places
                     break
                 current = after
             else:

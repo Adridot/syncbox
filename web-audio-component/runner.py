@@ -23,7 +23,6 @@ MAX_MANIFEST = 4 * 1024 * 1024
 MAX_AUDIO = 512 * 1024 * 1024
 TIMEOUTS = {"check": 30, "metadata": 120, "download": 600}
 RUNTIME = Path(__file__).resolve().parent / "vendor"
-SUPPORTED = {"mp3", "m4a", "flac", "wav", "aiff", "aif"}
 SUPPORTED_CODECS = {
     "mp3": {"mp3"}, "m4a": {"aac", "alac"}, "flac": {"flac"},
     "wav": {"pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le"},

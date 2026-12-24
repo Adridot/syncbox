@@ -1,176 +1,171 @@
 <script setup lang="ts">
-// Apply preview (SPEC-DESIGN §6): what the write will do, from the REAL
-// track counts. Creates the smart playlist under "Event Imports" and tags
-// ready tracks; missing tracks are skipped. RB guard re-checked on the CTA.
-import { ref } from 'vue'
+// The last look at an event before Rekordbox: its plan, frozen as it was read.
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { ApiError, api } from '../api/client'
+import { api } from '../api/client'
 import type { EventSummary } from '../api/types'
-import type { EventCounts } from '../lib/events'
-import { useJobsStore } from '../stores/jobs'
+import { type EventRow, WORKS, inSet } from '../lib/eventWork'
+import { wasApplied } from '../lib/groups'
+import { useReviewedWrite } from '../lib/reviewedWrite'
+import { formatDuration, trackName } from '../lib/tracks'
 import { useStatusStore } from '../stores/status'
 import ModalShell from './ModalShell.vue'
+import PlannedTracks from './PlannedTracks.vue'
+import RefusedPlan from './RefusedPlan.vue'
 
-const props = defineProps<{ event: EventSummary; counts: EventCounts }>()
-const emit = defineEmits<{ close: []; applied: [] }>()
+const props = defineProps<{
+  event: EventSummary
+  /** every row of the event, as it stands now */
+  rows: EventRow[]
+  /** how many of the ready ones the filter or the search hides */
+  hidden: number
+  /** reads the event again: what the engine refused is then in `rows`. False
+      when it could not be read. */
+  reload: () => Promise<boolean>
+}>()
+const emit = defineEmits<{ close: []; applied: [n: number, ids: number[]] }>()
 const { t } = useI18n()
 const status = useStatusStore()
-const jobs = useJobsStore()
 
-const busy = ref(false)
-const error = ref<string | null>(null)
-
-async function confirm() {
-  busy.value = true
-  error.value = null
-  try {
-    await api.post(`/api/events/${props.event.id}/apply`)
-    emit('applied')
-  } catch (cause) {
-    // B1: 423/409/… surfaced in place, never a silent no-op
-    error.value = cause instanceof ApiError ? cause.message : t('common.networkError')
-  } finally {
-    busy.value = false
+// a download that ends meanwhile is no change: it waits for the next send
+const freeze = (agreed?: { ready: EventRow[] }) => {
+  const ready = props.rows.filter(
+    (row) => row.work === 'ready' && (!agreed || agreed.ready.some((one) => one.id === row.id)),
+  )
+  return {
+    ready,
+    hidden: props.hidden,
+    before: props.rows.filter((row) => row.work === 'applied').length,
+    total: props.rows.filter(inSet).length,
+    // what stays out, and why
+    out: WORKS.filter((work) => work !== 'ready')
+      .map((work) => ({ work, rows: props.rows.filter((row) => row.work === work) }))
+      .filter((group) => group.rows.length),
+    review: {
+      name: props.event.name,
+      default_tag: props.event.default_tag,
+      created_at: props.event.created_at,
+      tracks: ready.map(({ track: { id, status, content_id, staging_file_path } }) => ({
+        id, status, content_id, staging_file_path,
+      })),
+    },
   }
 }
+const again = wasApplied(props.event)
+const { plan, busy, error, refused, changed, message, review, apply } = useReviewedWrite({
+  freeze,
+  reload: props.reload,
+  close: () => emit('close'),
+  async send({ ready, review: agreed }) {
+    const { applied } = await api.post<{ applied: number }>(
+      `/api/events/${props.event.id}/${again ? 'reapply' : 'apply'}`,
+      { review: agreed },
+    )
+    emit('applied', applied, ready.map((row) => row.id))
+  },
+  found({ ready }) {
+    const ids = ready.map((row) => row.id)
+    const sent = props.rows.filter((row) => ids.includes(row.id) && row.work === 'applied')
+    if (sent.length) emit('applied', sent.length, ids)
+    return sent.length > 0
+  },
+})
+const difference = (row: EventRow, why: string) =>
+  ({ key: row.id, n: row.n, name: trackName(row.track) || t('track.untitled'), why })
+/** What is not as reviewed any more, title by title. */
+const differences = computed(() => {
+  if (!changed.value) return []
+  const now = new Map(props.rows.map((row) => [row.id, row]))
+  const planned = new Map(plan.value.ready.map((row) => [row.id, row]))
+  return [
+    ...plan.value.ready.flatMap((row) => {
+      const { track, work } = now.get(row.id) ?? {}
+      const why = !track || !work ? t('apply.gone')
+        : work !== 'ready' ? t(`work.${work}`)
+        : track.status !== row.track.status || track.content_id !== row.track.content_id ||
+          track.staging_file_path !== row.track.staging_file_path ? t('apply.otherFile')
+        : ''
+      return why ? [difference(row, why)] : []
+    }),
+    ...props.rows.filter((row) => row.work === 'ready' && !planned.has(row.id))
+      .map((row) => difference(row, t('apply.added'))),
+  ]
+})
+const names = (rows: EventRow[]) =>
+  rows.slice(0, 3).map((row) => row.track.title || t('track.untitled')).join(', ') + (rows.length > 3 ? '…' : '')
 </script>
 
 <template>
-  <ModalShell width="540px" @close="emit('close')">
-    <div class="body">
-      <div class="head">
-        <div class="glyph">✓</div>
-        <h3>{{ t('events.apply.title', { name: event.name }) }}</h3>
-      </div>
-      <i18n-t tag="p" class="lead" keypath="events.apply.lead">
-        <template #parent>
-          <b>Event Imports</b>
-        </template>
-      </i18n-t>
-      <div class="preview">
-        <div class="line">
-          <span>{{ t('events.apply.playlistLine') }}</span>
-          <span class="mono teal">{{ event.name }}</span>
+  <ModalShell :title="t('apply.title', { name: plan.review.name })" :busy="busy" @close="emit('close')">
+    <template v-if="changed">
+      <RefusedPlan
+        :message="message"
+        :differences="differences"
+        :lost="refused === 'lost'"
+        :busy="busy"
+        @again="review"
+      />
+    </template>
+    <template v-else>
+      <p v-if="!plan.ready.length" class="cue" role="status">{{ t('apply.nothing') }}</p>
+      <template v-else>
+        <p>
+          {{ t('apply.tracks', plan.ready.length) }}
+          {{ t(again ? 'apply.playlistUpdated' : 'apply.playlistCreated', { name: plan.review.name }) }}
+        </p>
+        <div class="summary">
+          <strong>My Tag · Situation / {{ plan.review.default_tag }}</strong>
+          <span v-if="plan.hidden" class="cue">{{ t('next.hidden', plan.hidden) }}</span>
         </div>
-        <div class="line">
-          <span>{{ t('events.apply.taggedLine', { tag: event.default_tag }) }}</span>
-          <span class="mono">{{ counts.ready }}</span>
-        </div>
-        <div class="line">
-          <span>{{ t('events.apply.missingLine') }}</span>
-          <span class="mono danger">{{ counts.missing }}</span>
-        </div>
+        <PlannedTracks v-slot="{ row: { n, track } }" :rows="plan.ready">
+          <span class="dim">#{{ n }}</span>
+          <span class="what">
+            {{ trackName(track.matched_version ?? track) || t('track.untitled') }}
+            <span v-if="track.status === 'matched' && !track.matched_version" class="cue">
+              · {{ t('apply.unknownVersion') }}
+            </span>
+            <span class="effect dim">{{ t(track.status === 'ready' ? 'apply.imports' : 'apply.tags') }}</span>
+          </span>
+          <span class="dim">{{ formatDuration(track.status === 'matched' ? track.matched_version?.duration_ms ?? null : track.duration_ms) }}</span>
+        </PlannedTracks>
+        <p>{{ t('apply.expected', { before: plan.before, after: plan.before + plan.ready.length, total: plan.total }) }}</p>
+      </template>
+      <div v-if="plan.out.length" class="out">
+        <p>{{ t('apply.left') }}</p>
+        <p v-for="group of plan.out" :key="group.work" class="cue">
+          {{ t(`work.count.${group.work}`, group.rows.length) }} <span class="dim">· {{ names(group.rows) }}</span>
+        </p>
       </div>
-      <div class="note">{{ t('events.apply.backupNote') }}</div>
-      <div v-if="error" class="error-row">{{ error }}</div>
-      <div class="actions">
-        <button class="btn-secondary" @click="emit('close')">{{ t('common.cancel') }}</button>
-        <button
-          class="confirm"
-          :disabled="status.rbOpen || busy || jobs.jobRunning"
-          @click="confirm"
-        >
-          {{ status.rbOpen ? t('rbGuard.blocked') : t('events.apply.confirm') }}
-        </button>
-      </div>
-    </div>
+      <p v-if="plan.ready.length">{{ t('apply.unchanged') }} {{ t('apply.backup') }}</p>
+    </template>
+    <p v-if="error" class="field-error" role="alert">{{ error }}</p>
+    <template #foot>
+      <button class="btn-secondary" :disabled="busy" @click="emit('close')">
+        {{ t('common.cancel') }}
+      </button>
+      <button
+        v-if="!changed && plan.ready.length"
+        class="btn-play"
+        :disabled="busy || status.rbOpen || status.recoveryPending"
+        @click="apply"
+      >
+        {{ t(status.rbOpen ? 'status.closeToApply' : busy ? 'apply.busy' : 'apply.confirm') }}
+      </button>
+    </template>
   </ModalShell>
 </template>
 
 <style scoped>
-.body {
-  padding: 22px;
-}
-.head {
+.summary {
   display: flex;
-  align-items: center;
-  gap: 9px;
-}
-.glyph {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  background: var(--success-tint);
-  border: 1px solid var(--success-border);
-  display: grid;
-  place-content: center;
-  font-size: 18px;
-  color: var(--success);
-}
-h3 {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 0;
-}
-.lead {
-  color: var(--text-muted-bright);
-  font-size: 13px;
-  margin: 11px 0 0;
-  line-height: 1.5;
-}
-.lead b {
-  color: var(--text-secondary-bright);
-}
-.preview {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 13px;
-  margin-top: 13px;
-  font-size: 13px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.line {
-  display: flex;
+  align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  color: var(--text-secondary);
 }
-.mono {
-  font-family: var(--font-mono);
-  color: var(--text-secondary-bright);
-}
-.mono.teal {
-  color: #5fe0b0;
-}
-.mono.danger {
-  color: var(--danger-text);
-}
-.note {
-  font-size: 12px;
-  color: var(--text-muted-bright);
-  margin-top: 11px;
-}
-.error-row {
-  margin-top: 12px;
-  background: var(--danger-tint);
-  border: 1px solid var(--danger-border);
-  border-radius: 9px;
-  padding: 9px 12px;
-  color: var(--danger-text);
-  font-size: 12.5px;
-}
-.actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 18px;
-}
-.confirm {
-  background: var(--success);
-  border: none;
-  color: #06131f;
-  padding: 9px 18px;
-  border-radius: 9px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.confirm:disabled {
-  opacity: 0.55;
-  cursor: default;
+.summary strong {
+  flex: 1;
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 </style>

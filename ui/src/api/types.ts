@@ -11,6 +11,25 @@ export interface Source {
   status: string
   created_at: string
   cover_url: string | null
+  last_synced_at: string | null
+}
+
+export interface PlaylistSyncResult {
+  results: Array<{
+    source_id: number
+    outcome: 'changed' | 'unchanged' | 'failed' | 'not_attempted'
+    error?: string
+    error_code?: string
+  }>
+  summary: {
+    status: 'completed' | 'partial' | 'failed'
+    total: number
+    synced: number
+    changed: number
+    unchanged: number
+    failed: number
+    not_attempted: number
+  }
 }
 
 export interface LibraryTrack {
@@ -28,8 +47,11 @@ export interface LibraryTrack {
   staging_file_path: string | null
   tags: string[]
   prior_status: string | null
-  /** joined from the RB snapshot for matched rows; null otherwise */
-  bit_rate?: number | null
+  /** Only a checked link can confirm that no tag is missing. */
+  tag_status: 'checked' | 'unavailable' | 'missing_link' | 'not_applicable'
+  missing_tags: string[]
+  /** what its Rekordbox entry carries, whoever put it there */
+  current_tags: string[]
 }
 
 export interface MyTag {
@@ -58,12 +80,13 @@ export interface EventSummary {
   status: string
   applied_at: string | null
   created_at: string
-  n_tracks: number
-  pending_delta: number
-  /** Tracks a refresh found gone from the Spotify playlist. NOT part of
-      `pending_delta`: a departure is a decision to make, not work re-apply
-      will do — the two are counted, and shown, apart. */
-  removed_upstream: number
+  /** the day of the gig, 'YYYY-MM-DD'; null as long as nobody gave it */
+  held_on: string | null
+  pinned: number
+  /** set once its deletion started: it can only be finished */
+  delete_phase?: string | null
+  /** how many tracks in each status */
+  counts: Record<string, number>
 }
 
 export interface EventTrack {
@@ -80,6 +103,8 @@ export interface EventTrack {
   artist: string | null
   duration_ms: number | null
   isrc: string | null
+  /** artwork at Spotify or Deezer, when the source gives one */
+  cover_url?: string | null
   status: string
   content_id: string | null
   confidence: number | null
@@ -102,6 +127,10 @@ export interface EventTrack {
       notice falls back to its generic wording. */
   duplicate_title: string | null
   duplicate_artist: string | null
+  /** Set once the user picked the version; an automatic match leaves it empty. */
+  chosen_content_id?: string | null
+  /** The linked collection entry can differ from the original request. */
+  matched_version?: Pick<MatchCandidate, 'title' | 'artist' | 'duration_ms'> | null
 }
 
 export interface LinkImportEntry {
@@ -140,6 +169,10 @@ export interface EventDeleteTrackPlan {
   source_path: string | null
   ownership: FileOwnership
   retaining_mytags: string[]
+  /** other events and playlists that count on it, sent there or not */
+  used_by?: string[]
+  /** the playlists of the user it is in, in Rekordbox */
+  playlists?: string[]
   action: EventDeleteTrackAction
   destination_path: string | null
   anlz_update_required: boolean
@@ -151,6 +184,8 @@ export interface EventDeletePreview {
   event_id: number
   event_name: string
   fingerprint: Fingerprint
+  /** false when the event was never sent: nothing to write there, nor back up */
+  needs_rekordbox: boolean
   tag_id: string | null
   tracks: EventDeleteTrackPlan[]
   playlists: Array<{ playlist_id: string; name: string }>
@@ -158,7 +193,25 @@ export interface EventDeletePreview {
   staging_artifacts: string[]
   expected_file_deletions: string[]
   unresolved?: EventDeleteIssue[]
+  /** an interrupted deletion: Rekordbox has it and the folder is left, or
+      nothing was written yet */
+  resume?: 'cleanup' | 'retry'
+  /** cleanup: what goes to the trash now, and what stays in the folder */
+  left?: { trash: string[]; keep: EventFileKept[] }
   validation: unknown
+}
+
+export interface EventFileKept {
+  path: string
+  reason: 'added' | 'changed' | 'used' | 'copy_missing'
+  used_by: string[]
+}
+
+/** A file of the event folder that nothing uses, and what tells it from another
+    put at the same place since. */
+export interface UnlistedFile {
+  path: string
+  mark: string
 }
 
 export interface EventDeleteIssue {
@@ -168,6 +221,7 @@ export interface EventDeleteIssue {
   artist: string | null
   job_id?: number
   status?: string
+  used_by?: string[]
   resolution_options: string[]
 }
 
@@ -181,6 +235,8 @@ export interface EventTrackRemovalPlan {
       no closed-Rekordbox guard for that batch. */
   needs_rekordbox: boolean
   tracks: EventRemovalTrackPlan[]
+  /** the Rekordbox entries that lose the tag of the event */
+  entries: Array<{ content_id: string; soft_delete: boolean }>
   expected_file_deletions: string[]
   unresolved?: EventRemovalIssue[]
   validation?: unknown
@@ -201,12 +257,11 @@ export interface EventRemovalTrackPlan {
   action: EventRemovalAction
   source_path: string | null
   file_deleted: boolean
-  /** One of this row's two groups refused the removal — its Rekordbox entry or
-      its staged file is still held by a track staying in the event (the
-      same-ISRC shared-file case). The row leaves the event and NOTHING else
-      happens: no untag, no delete, no file. Rendered as its own group, since
-      the `keep_in_place` wording would promise an untag that will not occur. */
+  /** Its Rekordbox entry or its staged file is still used by a track staying in
+      the event, by another event or by the library: that one stays. */
   shared_with_kept_track?: boolean
+  /** the other events and playlists that keep its file */
+  used_by?: string[]
 }
 
 export interface EventRemovalIssue {
@@ -215,48 +270,113 @@ export interface EventRemovalIssue {
   title: string | null
   artist: string | null
   content_id: string | null
-  retaining_mytags: string[]
+  retaining_mytags?: string[]
+  playlists?: string[]
+  used_by?: string[]
   resolution_options: string[]
+}
+
+/** What reading the playlist again changed, row by row. */
+export interface PlaylistChange {
+  track_id: number
+  kind: 'added' | 'updated' | 'returned' | 'removed'
+  was: { title: string | null; artist: string | null } | null
+}
+export interface PlaylistRefresh {
+  added: number
+  updated: number
+  removed: number
+  changes: PlaylistChange[]
+  /** in the playlist, but refused or taken out by the user: they stay out */
+  set_aside: number
 }
 
 export interface MatchCandidate {
   content_id: string
+  same_title_artist?: boolean
   title: string | null
   artist: string | null
   duration_ms: number | null
   bit_rate: number | null
   confidence: number
+  format?: string
+  /** null = Rekordbox does not say */
+  analysed?: boolean | null
+}
+
+/** What was checked just now about one track; null = could not be. */
+export interface TrackFacts {
+  file: boolean | null
+  /** false = it was linked to an entry that Rekordbox no longer has */
+  entry: boolean | null
+  analysed: boolean | null
+  /** its entry carries the tag of the event */
+  tagged: boolean | null
+  version: Pick<MatchCandidate, 'title' | 'artist' | 'duration_ms'> | null
 }
 
 /** mutate() freshness fingerprint — echoed back VERBATIM (JSON arrays). */
 export type Fingerprint = unknown
 
+/** Why nothing can be said of a file that is not found: it is not lost, and
+    can be neither removed nor downloaded. The reason is also an `errors.*`. */
+export interface Unreachable {
+  reason: 'drive_unplugged' | 'storage_unavailable' | 'file_unreadable'
+  /** of the drive, the folder or the file */
+  name: string
+}
+
+/** How many tracks each check of the collection found. */
+export interface CollectionSummary {
+  tracks: number
+  duplicates: number
+  missing: number
+  /** out of reach, see Unreachable: not missing */
+  unreachable: number
+  untagged: number
+  metadata: number
+}
+
 export interface DuplicateMember {
   content_id: string
   title: string | null
   artist: string | null
+  duration_ms: number | null
   bit_rate: number | null
+  file_path: string | null
   file_missing: boolean
-  ownership: FileOwnership
-  playlist_count: number
+  play_count: number | null
   cue_count: number
-  resolved_path: string | null
-  quality_verdict: 'ok' | 'lossy_source_probable' | 'incertain'
-  quality_reason: string
+  tags: string[]
+  /** in the same order: two tags can have the same name */
+  tag_ids: string[]
+  /** where it is, in order: the same playlist can hold it twice */
+  playlists?: Array<{ id: string; name: string; positions: number[] }>
+  unreachable?: Unreachable | null
+  /** the user chose another copy for a followed track or an event: this one
+      cannot take its place */
+  replaces_selection?: boolean
 }
 
 export interface DuplicateGroup {
   key: string
-  method: string
-  confidence: number
+  /** Recording identity is uncertain even if the group shares an ISRC. */
   warning: boolean
+  blocked_reason:
+    | 'incompatible_metadata'
+    | 'multiple_cued_tracks'
+    | 'no_available_file'
+    | 'cued_file_unavailable'
+    | null
   members: DuplicateMember[]
-  keeper: { content_id: string; reason: string }
+  keeper: {
+    content_id: string
+    reason: 'file_present' | 'quality' | 'cues' | 'plays' | 'date' | 'content_id' | 'identical'
+  }
 }
 
-export interface DuplicateScan {
+export interface DuplicateList {
   groups: DuplicateGroup[]
-  scanned: number
   fingerprint: Fingerprint
 }
 
@@ -273,6 +393,7 @@ export interface MissingEntry {
   status?: string
   file_path?: string | null
   resolved_path?: string | null
+  unreachable?: Unreachable | null
   purchase_links: Array<{ store: string; url: string }>
   relink_candidates: Array<{
     path: string
@@ -301,19 +422,26 @@ export interface UntaggedTrack {
   content_id: string
   title: string | null
   artist: string | null
-  ownership: FileOwnership
   category: 'junk' | 'dup_of_tagged' | 'alt_version' | 'review'
+  unreachable?: Unreachable | null
 }
 
-export interface SmartFixChange {
+export interface UntaggedList {
+  tracks: UntaggedTrack[]
+  fingerprint: Fingerprint
+}
+
+export interface TitleFix {
   content_id: string
   field: 'title' | 'artist' | 'remixer'
   before: string | null
   after: string
 }
 
-export interface SmartFixesDryRun {
-  payload: SmartFixChange[]
+export interface TitleFixes {
+  payload: TitleFix[]
+  /** the tracks concerned, as they are now, by content id */
+  tracks: Record<string, { title: string | null; artist: string | null }>
   fingerprint: Fingerprint
 }
 
@@ -326,6 +454,9 @@ export interface PerformanceSummary {
   id: number
   name: string | null
   hidden: number
+  favorite: number
+  /** the day the gig was really played, for the ones copied from a USB stick */
+  played_on: string | null
   /** UTC 'YYYY-MM-DD HH:MM:SS' — render in local time */
   started_at: string
   ended_at: string
@@ -347,57 +478,76 @@ export interface PerformanceTrack {
   rb_history_name: string
 }
 
+export interface PerformanceDetail extends PerformanceSummary {
+  tracks: PerformanceTrack[]
+  /** the event most of whose tracks were played, when one stands out */
+  event: { id: number; name: string; played: number; total: number } | null
+}
+
+/** What the export would write now. Sent back whole to confirm it: the engine
+    refuses any other. */
+export interface PerformanceExportPlan {
+  folder: string
+  playlist: string
+  /** each play, in order. revive and stream: no file, a Spotify reference */
+  tracks: Array<{
+    uuid: string
+    content_id: string | null
+    action: 'keep' | 'revive' | 'stream' | 'missing'
+    /** stream: what is written in place of the file */
+    spotify_track_id?: string
+  }>
+}
+export interface PerformanceExport {
+  playlist: string
+  folder: string
+  tracks: number
+}
+
 export interface PerformanceLive {
   active: boolean
   performance: PerformanceSummary | null
   tracks: PerformanceTrack[]
 }
 
-/** GET/POST /api/events/source-reconciliation: exact-source downloads that
-    duplicate an ISRC-equal collection content. Execute echoes the plan. */
-export interface SourceReconciliationRow {
-  track_id: number
-  event_id: number
-  event_name: string
-  title: string | null
-  artist: string | null
-  isrc: string | null
-  status: string
-}
-export interface SourceReconciliationPlan {
-  dry_run: boolean
-  plan_version: number
-  fingerprint: unknown
-  items: Array<
-    SourceReconciliationRow & {
-      action: 'rematch' | 'replace' | 'cleanup'
-      content_id: string
-      duplicate_content_id: string | null
-      tag_id: string | null
-      file: { path: string }
-    }
-  >
-  skipped: Array<SourceReconciliationRow & { reason: string }>
-  isrc_coverage: {
-    rows_with_isrc: number
-    rows_without_isrc: number
-    rows_with_candidate: number
-    downloads_without_isrc: Array<{ content_id: string; title: string | null; path: string }>
-    non_alphanumeric_isrcs: number
-  }
-}
-export interface SourceReconciliationResult extends SourceReconciliationPlan {
-  trashed_files: string[]
-  cleanup_pending: Array<{ track_id: number; path: string; reason: string }>
-  consent_required: boolean
-}
-
 export interface BackupInfo {
   name: string
-  files: string[]
   size_bytes: number
-  reason?: string | null
-  verified?: boolean
-  coherent?: boolean
-  pinned?: boolean
+  /** what Syncbox was about to do */
+  reason: string | null
+  /** Both databases are present. This alone does not verify their contents. */
+  coherent: boolean
+  verification: 'unchecked' | 'verified' | 'invalid' | 'newer' | 'unavailable'
+  verified: boolean
+  pinned: boolean
+}
+/** How much a database holds. A number that could not be read is not there. */
+export type Holdings = Partial<
+  Record<'tracks' | 'playlists' | 'events' | 'sources' | 'performances', number>
+>
+/** A backup read in full. Without its proof, there is nothing to compare. */
+export interface BackupCheck {
+  verification: 'verified' | 'invalid' | 'newer'
+  now?: Holdings
+  then?: Holdings
+  /** Rekordbox is already, byte for byte, as in this backup */
+  live?: boolean
+  /** the tracks that are not the same in both */
+  changed?: number | null
+  /** stands for the Rekordbox database as it is: another one, and it was written */
+  state?: string
+}
+
+interface AddOn {
+  installed: boolean
+  /** bytes to download */
+  size?: number
+  /** why there is nothing to download */
+  reason?: string
+}
+export interface DownloadServices {
+  enabled: boolean
+  has_arl: boolean
+  component: AddOn
+  web_audio: { enabled: boolean; component: AddOn }
 }

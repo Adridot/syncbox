@@ -5,7 +5,6 @@ from urllib.parse import parse_qs, urlsplit
 
 from syncbox.spotify import spotify_id_from_path
 
-PROVIDERS = {"spotify", "deezer", "youtube", "soundcloud"}
 SHARE_HOSTS = {"spotify.link": "spotify", "deezer.page.link": "deezer",
                "link.deezer.com": "deezer", "on.soundcloud.com": "soundcloud",
                "snd.sc": "soundcloud", "soundcloud.app.goo.gl": "soundcloud"}

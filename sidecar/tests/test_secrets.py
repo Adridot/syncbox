@@ -1,10 +1,11 @@
 """Tests for the encrypted secrets store - unsigned path (SPEC-UNIFIED 6.7/3.6)."""
 
 import stat
-from concurrent.futures import ThreadPoolExecutor
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+import sqlcipher3
 
 from syncbox.secrets import SecretsStore
 
@@ -133,3 +134,17 @@ def test_store_survives_cross_thread_access(tmp_path):
     worker.start()
     worker.join()
     assert results == ["tok"]
+
+
+def test_failed_batch_never_publishes_a_partial_session(tmp_path):
+    store = SecretsStore(tmp_path)
+    try:
+        store.set_many({"first": "a", "second": "b"})
+        with pytest.raises(sqlcipher3.IntegrityError):
+            store.set_many({"first": "new", "second": None})
+        assert (store.get("first"), store.get("second")) == ("a", "b")
+        store.set("other", "ok")
+        store.close()
+        assert store.get("first") == "a"
+    finally:
+        store.close()

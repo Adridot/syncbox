@@ -13,24 +13,17 @@ Rules that are load-bearing here:
 import json
 from pathlib import Path
 
+from syncbox.safety.paths import unmounted_volume
+
 DEFAULTS = {
     "spotify_client_id": "",
     "rekordbox_db_path": "",
     "storage_root": "",
     "backup_retention": 20,
-    "language": "en",
-    # G4 matching knobs (SPEC-DESIGN 4): thresholds/weights/policy only -
-    # the algorithm (ISRC-first, D19 pipeline, buckets) is locked. Defaults
-    # mirror the SPEC-01 2.1 constants in matching.py; reset = PUT defaults.
-    "match_confidence_threshold": 82,
-    "match_ambiguity_margin": 6,
-    "match_weights": {"title": 0.52, "artist": 0.36, "duration": 0.12},
-    "isrc_collision_policy": "guarded",
+    "language": "",  # until the user picks one, the window follows the system
     "deezer_acquisition_enabled": False,
     "web_audio_enabled": False,
 }
-
-ISRC_COLLISION_POLICIES = ("guarded", "trust_isrc", "strict")
 
 # Blank-preserving keys: an empty incoming value means "leave as stored",
 # because settings forms round-trip masked/empty credential fields.
@@ -38,29 +31,6 @@ CREDENTIAL_KEYS = frozenset({"spotify_client_id"})
 
 # Unknown keys are rejected so a typo cannot silently create a parallel
 # setting.
-
-
-def _validate(key: str, value) -> None:
-    """G4 value rules (trust boundary: PUT /api/settings)."""
-    if key == "match_weights":
-        if set(value) != {"title", "artist", "duration"}:
-            raise ValueError(
-                "match_weights needs exactly the keys title/artist/duration"
-            )
-        for weight in value.values():
-            if isinstance(weight, bool) or not isinstance(weight, (int, float)):
-                raise ValueError("match_weights values must be numbers")
-            if weight < 0:
-                raise ValueError("match_weights values must be >= 0")
-        if round(sum(value.values()), 2) != 1.0:
-            raise ValueError("match_weights must sum to 1.00")
-    elif key == "isrc_collision_policy" and value not in ISRC_COLLISION_POLICIES:
-        raise ValueError(
-            f"isrc_collision_policy must be one of {ISRC_COLLISION_POLICIES}"
-        )
-    elif key in ("match_confidence_threshold", "match_ambiguity_margin"):
-        if not 0 <= value <= 100:
-            raise ValueError(f"{key} must be between 0 and 100")
 
 
 class Settings:
@@ -90,11 +60,12 @@ class Settings:
             for key, value in values.items():
                 if key in CREDENTIAL_KEYS and (value is None or value == ""):
                     continue  # blank credential preserves the stored value
-                if not isinstance(value, type(DEFAULTS[key])):
+                if type(value) is not type(DEFAULTS[key]):  # True is not a number
                     raise TypeError(
                         f"setting {key!r} expects {type(DEFAULTS[key]).__name__}"
                     )
-                _validate(key, value)
+                if key == "backup_retention" and value < 0:
+                    raise ValueError("backup_retention must be 0 (keep them all) or more")
                 self._conn.execute(
                     "INSERT INTO settings (key, value) VALUES (?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -114,6 +85,6 @@ def validate_directory(raw: str) -> tuple[bool, str]:
     p = Path(raw).expanduser()
     if not p.is_absolute():
         return False, "not absolute"
-    if not p.is_dir():
+    if not p.is_dir() or unmounted_volume(p.resolve()):
         return False, "not found"
     return True, "ok"

@@ -2,9 +2,8 @@
 
 Four categories, sorted junk(0) < dup_of_tagged(1) < alt_version(2) <
 review(3), then artist, then title. Junk detection uses UNIVERSAL
-structural rules (spotify:track: stub, empty title, artist 'rekordbox')
-plus user-configurable patterns - never personal/French-specific patterns
-(D7). song_key keeps the FULL normalized artist (fix B5), and the feat
+structural rules only (spotify:track: stub, empty title, artist
+'rekordbox'). song_key keeps the FULL normalized artist (fix B5), and the feat
 clause is cut non-greedily (fix B7).
 """
 
@@ -31,26 +30,15 @@ def base_title(title) -> str:
     return _FEAT.sub("", normalize(title)).strip()
 
 
-def is_junk(track, user_patterns=()) -> bool:
+def is_junk(track) -> bool:
     title = (track.get("title") or "").strip()
     artist = (track.get("artist") or "").strip()
     if not title:
         return True
-    if title.startswith(SPOTIFY_TRACK_PREFIX):
-        return True
-    if artist.lower() == "rekordbox":
-        return True
-    for pattern in user_patterns:
-        if re.search(pattern, title, re.IGNORECASE) or re.search(
-            pattern, artist, re.IGNORECASE
-        ):
-            return True
-    return False
+    return title.startswith(SPOTIFY_TRACK_PREFIX) or artist.lower() == "rekordbox"
 
 
-def categorize(
-    untagged_tracks: list[dict], tagged_tracks: list[dict], user_patterns=()
-) -> list[dict]:
+def categorize(untagged_tracks: list[dict], tagged_tracks: list[dict]) -> list[dict]:
     """Return [{**track, category}] sorted by (rank, artist, title)."""
     tagged_keys = {song_key(t.get("artist"), t.get("title")) for t in tagged_tracks}
     tagged_bases = {
@@ -62,7 +50,7 @@ def categorize(
     for track in untagged_tracks:
         key = song_key(track.get("artist"), track.get("title"))
         base = (key[0], base_title(track.get("title")))
-        if is_junk(track, user_patterns):
+        if is_junk(track):
             category = "junk"
         elif key in tagged_keys:
             category = "dup_of_tagged"

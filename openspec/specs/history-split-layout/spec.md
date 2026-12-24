@@ -2,19 +2,19 @@
 
 ## Purpose
 
-Make the Prestations screen's two panes behave as one coherent surface, matching the Library master/detail pattern: a window-height frame with independent internal scrolls.
+Make the Performances screen's two panes behave as one coherent surface, matching the Library master/detail pattern: a window-height frame with independent internal scrolls.
 
 ## Requirements
 
 ### Requirement: The screen occupies the window height with no page-level scroll
-The Prestations screen SHALL be pinned to the window height like the Library screen. The header, live banner, and filter chips SHALL stay in place; the page itself SHALL NOT scroll.
+The Performances screen SHALL be pinned to the window height like the Library screen. The live banner and the filters SHALL stay in place; the page itself SHALL NOT scroll.
 
 #### Scenario: Long tracklist is open
 - **WHEN** a performance with a long tracklist is selected
-- **THEN** the window shows no page-level scrollbar and the screen frame (header, chips, both panes) keeps its position
+- **THEN** the window shows no page-level scrollbar and the screen frame (filters, both panes) keeps its position
 
 ### Requirement: Each pane scrolls independently inside the shared frame
-The performance list (left) and the tracklist workspace (right) SHALL each scroll internally, filling the available frame height. Scrolling one pane SHALL never move the other, and the left list SHALL remain fully visible while the user browses a tracklist. The `70vh` cap on the left list is removed in favor of the frame height.
+The performance list (left) and the tracklist workspace (right) SHALL each scroll internally, filling the available frame height. Scrolling one pane SHALL never move the other, and the left list SHALL remain fully visible while the user browses a tracklist.
 
 #### Scenario: Scrolling the tracklist
 - **WHEN** the user scrolls a long tracklist in the right pane

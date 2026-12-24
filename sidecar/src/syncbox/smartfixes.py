@@ -50,6 +50,7 @@ _RESERVED_REMIXERS = {
     "vocal",
 }
 _MAX_ARTIST_NAME_LENGTH = 255
+_GUEST_SEPARATOR = re.compile(r"\s*(?:,|&|\band\b|\bet\b)\s*", re.IGNORECASE)
 
 
 def decode_entities(value: str) -> str:
@@ -193,12 +194,25 @@ def extract_featured_artist(
     if not cleaned_title or not any(character.isalnum() for character in cleaned_title):
         return title, artist
 
+    guests = [name for name in _GUEST_SEPARATOR.split(guest) if name]
+    credited = [name for name in guests if _credits(artist, name)]
+    if len(credited) == len(guests):
+        return cleaned_title, artist
+    if credited:
+        return title, artist  # half credited already: not ours to guess
+
     marker = credit.group("marker").casefold().rstrip(".")
     joiner = "featuring" if marker == "featuring" else "feat."
     credited_artist = f"{artist} {joiner} {guest}"
     if len(credited_artist) > _MAX_ARTIST_NAME_LENGTH:
         return title, artist
     return cleaned_title, credited_artist
+
+
+def _credits(artist: str, name: str) -> bool:
+    return bool(
+        re.search(rf"(?<!\w){re.escape(_name_key(name))}(?!\w)", _name_key(artist))
+    )
 
 
 def _name_key(value: str) -> str:
@@ -220,16 +234,10 @@ def _unique_known_artists(names) -> dict[str, str]:
     }
 
 
-def extract_remixer(title: str | None, remixer: str | None, known_artists) -> str | None:
-    """Fill an empty remixer from one terminal ``(Known Name Remix)`` block."""
-    return _extract_remixer(
-        title, remixer, _unique_known_artists(known_artists)
-    )
-
-
-def _extract_remixer(
+def extract_remixer(
     title: str | None, remixer: str | None, known_artists: dict[str, str]
 ) -> str | None:
+    """Fill an empty remixer from one terminal ``(Known Name Remix)`` block."""
     if not title or (remixer is not None and remixer.strip()):
         return remixer
 
@@ -268,7 +276,7 @@ def plan(rows: list[dict]) -> list[dict]:
 
     payload = []
     for row, before, after in prepared:
-        after["remixer"] = _extract_remixer(
+        after["remixer"] = extract_remixer(
             after["title"], after["remixer"], known_artists
         )
 

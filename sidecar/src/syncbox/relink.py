@@ -16,8 +16,11 @@ from pathlib import Path
 from mutagen import File as MutagenFile
 
 from syncbox.matching import similarity
+from syncbox.safety.paths import is_macos_litter
 
 AUDIO_EXTS = {".mp3", ".flac", ".wav", ".aiff", ".aif", ".m4a", ".ogg"}
+# found in a folder, but neither an apply nor a relink would take it
+NEVER_OFFERED = {".ogg"}
 ISRC_SCORE = 100
 MIN_SCORE = 70
 CANDIDATE_CAP = 8
@@ -58,15 +61,26 @@ def iter_audio_files(roots, *, max_files: int = MAX_SCANNED_FILES):
                 scanned += 1
                 if scanned > max_files:
                     return
-                if entry.suffix.lower() in AUDIO_EXTS and entry.is_file():
+                if (
+                    entry.suffix.lower() in AUDIO_EXTS
+                    and not is_macos_litter(entry)  # "._song.mp3" holds no sound
+                    and entry.is_file()
+                ):
                     yield entry
         except OSError:
             continue
 
 
-def score_candidate(track: dict, path: Path) -> int:
-    """track: {title, artist, isrc}. Returns 0 when below MIN_SCORE."""
-    file_isrc, file_title = _file_tags(path)
+def read_files(roots, *, max_files: int = MAX_SCANNED_FILES) -> list[tuple]:
+    """(path, ISRC, title) of each file. Read once for a whole list of tracks:
+    opening every file again for each one took ten seconds."""
+    return [(path, *_file_tags(path)) for path in iter_audio_files(roots, max_files=max_files)]
+
+
+def score_candidate(track: dict, file: tuple) -> int:
+    """track: {title, artist, isrc}; file: one of read_files. Returns 0 when
+    below MIN_SCORE."""
+    path, file_isrc, file_title = file
     wanted_isrc = (track.get("isrc") or "").strip().upper()
     if wanted_isrc and file_isrc and file_isrc.strip().upper() == wanted_isrc:
         return ISRC_SCORE
@@ -79,15 +93,16 @@ def score_candidate(track: dict, path: Path) -> int:
     return round(best) if best >= MIN_SCORE else 0
 
 
-def find_candidates(
-    track: dict, roots, *, cap: int = CANDIDATE_CAP, max_files: int = MAX_SCANNED_FILES
-) -> list[dict]:
-    """Top candidates [{path, score, duration_s?, format}] sorted by score
+def find_candidates(track: dict, files: list[tuple]) -> list[dict]:
+    """Top candidates [{path, score, format}] of read_files, sorted by score
     desc then path for determinism."""
     scored = []
-    for path in iter_audio_files(roots, max_files=max_files):
-        score = score_candidate(track, path)
+    for file in files:
+        path = file[0]
+        if path.suffix.lower() in NEVER_OFFERED:
+            continue
+        score = score_candidate(track, file)
         if score:
             scored.append({"path": str(path), "score": score, "format": path.suffix[1:]})
     scored.sort(key=lambda c: (-c["score"], c["path"]))
-    return scored[:cap]
+    return scored[:CANDIDATE_CAP]

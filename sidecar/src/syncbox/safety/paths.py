@@ -16,12 +16,14 @@ from pathlib import Path, PurePosixPath
 __all__ = [
     "SYNC_DIR_NAME",
     "canonical_key",
+    "is_macos_litter",
     "classify_ownership",
     "path_lookup_keys",
     "paths_equal",
     "resolve_stored_path",
     "stored_form",
     "tcc_exists",
+    "unmounted_volume",
 ]
 
 # The Syncbox data directory under the storage root. Only its events and inbox
@@ -112,11 +114,12 @@ def resolve_stored_path(raw, storage_root) -> Path:
     return path.resolve(strict=False)
 
 
-def classify_ownership(raw, storage_root) -> str:
-    """Classify audio ownership from its canonical storage location."""
+def classify_ownership(raw, storage_root, resolved: Path | None = None) -> str:
+    """Classify audio ownership from its canonical storage location. ``resolved``:
+    raw by resolve_stored_path, when it is known already."""
     root = _storage_root(storage_root)
     try:
-        rel = resolve_stored_path(raw, storage_root).relative_to(root)
+        rel = (resolved or resolve_stored_path(raw, storage_root)).relative_to(root)
     except ValueError:
         return "external"
     if rel.parts and rel.parts[0] == "rekordbox":
@@ -128,6 +131,22 @@ def classify_ownership(raw, storage_root) -> str:
     ):
         return "app_managed"
     return "external"
+
+
+def unmounted_volume(path) -> str | None:
+    """The name of the drive a resolved path is on, when it is not plugged in.
+    macOS can leave the empty folder of a drive behind: it is no drive."""
+    parts = Path(path).parts
+    if parts[:2] == ("/", "Volumes") and len(parts) > 2 and not os.path.ismount(Path(*parts[:3])):
+        return parts[2]
+    return None
+
+
+def is_macos_litter(path) -> bool:
+    """A file macOS leaves by itself: the Finder's own, or the ``._name`` that
+    holds the attributes of ``name`` on a drive that has no place for them."""
+    name = Path(path).name
+    return name == ".DS_Store" or name.startswith("._")
 
 
 def tcc_exists(path) -> bool:

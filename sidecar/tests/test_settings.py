@@ -14,7 +14,7 @@ def settings(tmp_path):
 
 def test_defaults_apply_at_read_without_writing(settings):
     assert settings.get("backup_retention") == 20
-    assert settings.get("language") == "en"
+    assert settings.get("language") == ""
     assert settings.get("deezer_acquisition_enabled") is False
     assert settings.all() == DEFAULTS
     # Reading must not have persisted anything (never re-saved at boot).
@@ -52,12 +52,19 @@ def test_unknown_key_rejected(settings):
 def test_wrong_type_rejected_and_rolled_back(settings):
     with pytest.raises(TypeError):
         settings.update({"language": "fr", "backup_retention": "many"})
+    with pytest.raises(TypeError):
+        settings.update({"language": "fr", "backup_retention": True})
+    with pytest.raises(ValueError):
+        settings.update({"language": "fr", "backup_retention": -1})
     # the whole update rolled back - language untouched
-    assert settings.get("language") == "en"
+    assert settings.get("language") == ""
 
 
-def test_validate_directory(tmp_path):
+def test_validate_directory(tmp_path, monkeypatch):
     assert validate_directory("") == (False, "empty")
     assert validate_directory("relative/path") == (False, "not absolute")
     assert validate_directory(str(tmp_path / "missing")) == (False, "not found")
     assert validate_directory(str(tmp_path)) == (True, "ok")
+    # the empty folder macOS can leave in /Volumes is not the drive
+    monkeypatch.setattr("syncbox.settings.unmounted_volume", lambda path: "TOUR")
+    assert validate_directory(str(tmp_path)) == (False, "not found")

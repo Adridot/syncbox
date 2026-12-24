@@ -6,9 +6,10 @@
   the single mutate unit-of-work, with the dry-run's fingerprint as the
   freshness guard: if the DB changed since the preview, it ABORTS with
   StaleSnapshotError before any backup or write;
-- execute() requires exact JSON-structural equality with the freshly derived complete
-  plan. Missing, reordered, duplicated, enriched, or changed entries are
-  refused before any backup. The real-fixture POC remains a release gate.
+- execute() requires exact JSON-structural equality with the freshly derived
+  plan of the tracks kept by the user. A track is kept or left out as a whole
+  (its credit moves from one field to another); reordered, duplicated,
+  enriched, or changed entries are refused before any backup.
 - ownership does not affect this metadata-only operation.
 - an empty direct plan still runs the Rekordbox guard, then returns without
   opening the database or creating a backup.
@@ -22,8 +23,16 @@ from syncbox.smartfixes import plan
 
 def dry_run(cache, storage_root) -> dict:
     rows = cache.get(storage_root)
+    payload = plan(rows)
+    changed = {change["content_id"] for change in payload}
     return {
-        "payload": plan(rows),
+        "payload": payload,
+        # what each change is about: the payload only names the fields it edits
+        "tracks": {
+            str(row["content_id"]): {"title": row["title"], "artist": row["artist"]}
+            for row in rows
+            if str(row["content_id"]) in changed
+        },
         "fingerprint": cache.current_fingerprint,
     }
 
@@ -39,7 +48,7 @@ def execute(
     open_db=open_rekordbox,
     app_db_path=None,
 ) -> dict:
-    """Apply the complete confirmed plan after exact server-side revalidation."""
+    """Apply the confirmed plan after exact server-side revalidation."""
     if dry.get("fingerprint") is None:
         raise ValueError("the dry-run fingerprint is required")
     rows = cache.get(storage_root)
@@ -48,10 +57,13 @@ def execute(
             "master.db changed since the dry-run snapshot; nothing was "
             "written and no backup was created. Run a fresh dry-run and retry."
         )
-    expected_payload = plan(rows)
+    kept = {
+        str(change.get("content_id")) for change in dry["payload"] if isinstance(change, dict)
+    }
+    expected_payload = [c for c in plan(rows) if c["content_id"] in kept]
     if dry["payload"] != expected_payload:
         raise ValueError(
-            "payload must exactly match the complete current server-side plan"
+            "payload must exactly match the current server-side plan of its tracks"
         )
     if not expected_payload:
         process_guard.assert_mutation_ready(db_path)

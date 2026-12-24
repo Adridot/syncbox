@@ -43,8 +43,14 @@ def test_edge_cases_never_crash_never_malform():
             assert " " not in link["url"]
 
 
+def test_non_latin_search_keeps_the_artist_and_title():
+    links = purchase_links("宇多田ヒカル", "光")
+    assert len(links) == 2
+    for link in links:
+        assert parse_qs(urlsplit(link["url"]).query)["q"] == ["宇多田ヒカル 光"]
+
+
 def test_nothing_usable_yields_no_links():
-    assert purchase_links("宇多田ヒカル", "光") == []  # D19 drops non-ASCII
     assert purchase_links("🎵", "🔥") == []
     assert purchase_links("", "") == []
     assert purchase_links(None, None) == []

@@ -192,10 +192,6 @@ NATIVE_ARTIFACT_LICENSE_OWNERS = {
         "Contents/Resources/sidecar/_internal/libpython3.14.dylib": (
             "python-build-standalone-cpython",
         ),
-        "Contents/Resources/sidecar/_internal/_miniaudio.abi3.so": ("miniaudio",),
-        "Contents/Resources/sidecar/_internal/_cffi_backend.cpython-314-darwin.so": (
-            "cffi",
-        ),
         "Contents/Resources/sidecar/_internal/sqlcipher3/_sqlite3.cpython-314-darwin.so": (
             "sqlcipher3-wheels",
             "SQLCipher Community Edition",
@@ -219,38 +215,23 @@ NATIVE_ARTIFACT_LICENSE_OWNERS = {
             "rapidfuzz",
         ),
         **{
-            f"Contents/Resources/sidecar/_internal/{path}": (
-                "numpy",
-                "NumPy macOS Accelerate wheel native extensions",
-            )
-            for path in (
-                "numpy/linalg/_umath_linalg.cpython-314-darwin.so",
-                "numpy/_core/_multiarray_tests.cpython-314-darwin.so",
-                "numpy/_core/_multiarray_umath.cpython-314-darwin.so",
-                "numpy/fft/_pocketfft_umath.cpython-314-darwin.so",
-                "numpy/random/bit_generator.cpython-314-darwin.so",
-                "numpy/random/_mt19937.cpython-314-darwin.so",
-                "numpy/random/_philox.cpython-314-darwin.so",
-                "numpy/random/_bounded_integers.cpython-314-darwin.so",
-                "numpy/random/_pcg64.cpython-314-darwin.so",
-                "numpy/random/_sfc64.cpython-314-darwin.so",
-                "numpy/random/_common.cpython-314-darwin.so",
-                "numpy/random/mtrand.cpython-314-darwin.so",
-                "numpy/random/_generator.cpython-314-darwin.so",
-            )
-        },
-        **{
-            f"Contents/Resources/sidecar/_internal/sqlalchemy/cyextension/{name}.cpython-314-darwin.so": (
+            f"Contents/Resources/sidecar/_internal/sqlalchemy/{name}.cpython-314-darwin.so": (
                 "sqlalchemy",
             )
-            for name in ("util", "processors", "collections", "resultproxy", "immutabledict")
+            for name in (
+                "engine/_processors_cy",
+                "engine/_result_cy",
+                "engine/_row_cy",
+                "engine/_util_cy",
+                "sql/_cache_key_cy",
+                "sql/_util_cy",
+                "util/_collections_cy",
+                "util/_immutabledict_cy",
+            )
         },
     },
     "optional": {
         "syncbox-deezer-component": ("pyinstaller-bootloader",),
-        "_internal/ada92cb5d92a588d1b93__mypyc.cpython-313-darwin.so": (
-            "charset-normalizer",
-        ),
         "_internal/libpython3.13.dylib": ("python-build-standalone-cpython",),
         "_internal/_cffi_backend.cpython-313-darwin.so": ("cffi",),
         "_internal/aiohttp/_http_writer.cpython-313-darwin.so": (
@@ -272,10 +253,6 @@ NATIVE_ARTIFACT_LICENSE_OWNERS = {
         "_internal/charset_normalizer/md.cpython-313-darwin.so": (
             "charset-normalizer",
         ),
-        "_internal/PIL/_imaging.cpython-313-darwin.so": (
-            "pillow",
-            "Pillow macOS arm64 wheel native libraries",
-        ),
         "_internal/multidict/_multidict.cpython-313-darwin.so": ("multidict",),
         "_internal/yarl/_quoting_c.cpython-313-darwin.so": ("yarl",),
         **{
@@ -286,21 +263,6 @@ NATIVE_ARTIFACT_LICENSE_OWNERS = {
                 "Cipher/_raw_aes.abi3.so",
                 "Cipher/_raw_ecb.abi3.so",
                 "Cipher/_raw_blowfish.abi3.so",
-            )
-        },
-        **{
-            f"_internal/PIL/.dylibs/{filename}": (
-                "pillow",
-                component,
-            )
-            for filename, component in (
-                ("libxcb.1.1.0.dylib", "libxcb"),
-                ("libjpeg.62.4.0.dylib", "libjpeg-turbo"),
-                ("libXau.6.0.0.dylib", "libXau"),
-                ("libz.1.3.1.dylib", "zlib"),
-                ("libopenjp2.2.5.2.dylib", "OpenJPEG"),
-                ("liblzma.5.dylib", "XZ liblzma"),
-                ("libtiff.6.dylib", "libtiff"),
             )
         },
     },
@@ -901,7 +863,7 @@ def validate_source_secrets() -> int:
         assert not ARL_SHAPED.search(raw), f"ARL-shaped value in source file {path}"
         assert not ARL_ASSIGNMENT.search(raw), f"ARL value in source file {path}"
         assert str(Path.home()).encode() not in raw, f"local home path in source file {path}"
-        if "tests" not in relative.parts:
+        if not {"tests", "__tests__"}.intersection(relative.parts):
             assert not PERSONAL_HOME_PATH.search(raw), (
                 f"personal macOS home path in source file {path}"
             )
@@ -941,14 +903,7 @@ def validate_optional_component(archive: Path, manifest_path: Path) -> dict:
             assert check["result"] == "CHECK_PASSED"
             assert check["streamrip_commit"] == manifest["streamrip_commit"]
             assert check["streamrip_version"] == manifest["streamrip_version"]
-            assert check["certifi_version"] == manifest["certifi_version"]
-            assert check["pillow_version"] == manifest["pillow_version"]
-            assert check["pillow_wheel"] == manifest["pillow_wheel"]
-            assert (
-                check["pillow_wheel_sha256"]
-                == manifest["pillow_wheel_sha256"]
-            )
-            assert check["artwork"] == "pillow_jpeg_ready"
+            assert check["artwork"] == "jpeg_ready"
             assert check["cryptography"] == "aes_blowfish_ready"
 
             help_text = run(str(executable), "--help").stdout.lower()
@@ -982,31 +937,7 @@ def validate_optional_component(archive: Path, manifest_path: Path) -> dict:
                 if path.is_file()
             }
             assert cryptodome_binaries == EXPECTED_OPTIONAL_CRYPTODOME_BINARIES
-            pillow_binaries = {
-                path.relative_to(internal).as_posix()
-                for path in (internal / "PIL").rglob("*")
-                if path.is_file()
-            }
-            pillow_entry = next(
-                entry
-                for entry in license_inventory["entries"]
-                if entry["name"] == "Pillow macOS arm64 wheel native libraries"
-            )
-            expected_pillow_binaries = {
-                artifact
-                for item in bundled_items(pillow_entry)
-                for artifact in item.get("artifact_paths", [])
-            }
-            assert pillow_binaries == expected_pillow_binaries
-            pillow_aliases = {
-                alias: target
-                for item in bundled_items(pillow_entry)
-                for alias, target in item.get("artifact_aliases", {}).items()
-            }
-            for alias, target in pillow_aliases.items():
-                alias_path = internal / alias
-                assert alias_path.is_symlink(), alias_path
-                assert os.readlink(alias_path) == target, alias_path
+            assert not (internal / "PIL").exists()
 
             native = list(mach_o_files(root))
             assert native, "optional component has no Mach-O files"
@@ -1059,7 +990,6 @@ def validate_optional_component(archive: Path, manifest_path: Path) -> dict:
                 license_alignment["frozen_distributions"],
                 {
                     "certifi": check["certifi_version"],
-                    "pillow": check["pillow_version"],
                     "streamrip": check["streamrip_version"],
                 },
             )
@@ -1082,8 +1012,6 @@ def validate_optional_component(archive: Path, manifest_path: Path) -> dict:
                 "ffmpeg_binary": False,
                 "soundcloud_interface": False,
                 "provider_client_modules": ["deezer"],
-                "pillow_native_files": sorted(expected_pillow_binaries),
-                "pillow_native_aliases": pillow_aliases,
                 "cryptodome_native_files": sorted(
                     EXPECTED_OPTIONAL_CRYPTODOME_BINARIES
                 ),
@@ -1167,9 +1095,9 @@ def validate(
     assert runtime["ok"] is True and runtime["architecture"] == "arm64"
     assert runtime["streamrip_importable"] is False
     assert runtime["packages"]["sqlcipher3-wheels"] == (
-        "0.6.2+syncbox.commoncrypto.1"
+        "0.7.0+syncbox.commoncrypto.1"
     )
-    assert runtime["sqlcipher"] == "4.12.0 community"
+    assert runtime["sqlcipher"] == "4.22.0 community"
     assert runtime["sqlcipher_provider"] == "commoncrypto"
     assert runtime["sqlcipher_provider_version"]
     assert runtime["sqlcipher_status"] == "1"

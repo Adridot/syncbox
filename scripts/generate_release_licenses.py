@@ -21,7 +21,7 @@ from packaging.markers import Marker, default_environment
 REPO = Path(__file__).resolve().parents[1]
 OUTPUT = REPO / "release" / "licenses"
 PYTHON_RUNTIME_LICENSES = (
-    REPO / "release/license-overrides/python-build-standalone-20260127"
+    REPO / "release/license-overrides/python-build-standalone"
 )
 LICENSE_NAMES = re.compile(
     r"^(?:licen[cs]e|copying|notice|copyright|authors|unlicense)", re.IGNORECASE
@@ -42,11 +42,6 @@ LICENSE_OVERRIDES = {
     "python-dateutil": "Apache-2.0 OR BSD-3-Clause",
     "sqlcipher3-wheels": "Zlib",
     "streamrip": "GPL-3.0-only",
-}
-NPM_LICENSE_OVERRIDES = {
-    ("@vue/devtools-api", "6.6.4"): (
-        REPO / "release/license-overrides/vue-devtools-api-6.6.4-LICENSE"
-    )
 }
 RUST_LICENSE_OVERRIDE_DIR = REPO / "release/license-overrides/rust"
 RUST_LICENSE_OVERRIDE_GROUPS = {
@@ -79,6 +74,7 @@ for _framework in (
     "core-video",
     "exception-helper",
     "quartz-core",
+    "uniform-type-identifiers",
     "web-kit",
 ):
     RUST_LICENSE_OVERRIDE_GROUPS[f"objc2-{_framework}"] = (
@@ -258,17 +254,16 @@ def source_from_lock(package: dict, lock_path: Path) -> dict:
         if canonical(package["name"]) == "sqlcipher3-wheels":
             result.update(
                 {
-                    "upstream_declared_license": "MIT",
                     "upstream_source": (
-                        "https://files.pythonhosted.org/packages/ae/c1/"
-                        "414003d77549c444bafd636149ab3ace6f4e2cb4666c9955d54ad62096cb/"
-                        "sqlcipher3-0.6.2.tar.gz"
+                        "https://files.pythonhosted.org/packages/40/cf/"
+                        "5ea192a45c79e93a1a05fed799e502ceb1bd728479d3dfeb7bd5cc7a661c/"
+                        "sqlcipher3-0.7.0.tar.gz"
                     ),
                     "upstream_source_sha256": (
-                        "a2b675289ba8889f389625a21f3a01f1ff159a551b5b88fba8fd92da0e02380a"
+                        "715dca2516237cd0511b0ba1e14ec2091cb32bf7f0b5988b04115b4f908d4b66"
                     ),
-                    "upstream_source_size": 2663213,
-                    "upstream_version": "0.6.2",
+                    "upstream_source_size": 2796505,
+                    "upstream_version": "0.7.0",
                 }
             )
         return result
@@ -466,61 +461,35 @@ def pnpm_integrities() -> dict[tuple[str, str], str]:
     return result
 
 
-def pinned_pnpm() -> str:
-    declarations = {
-        json.loads((REPO / path).read_text())["packageManager"]
-        for path in ("shell/package.json", "ui/package.json")
-    }
-    if len(declarations) != 1:
-        raise SystemExit(f"pnpm package-manager declarations differ: {declarations}")
-    declaration = declarations.pop()
-    name, separator, expected = declaration.partition("@")
-    if name != "pnpm" or not separator or not expected:
-        raise SystemExit(f"invalid pnpm package-manager declaration: {declaration}")
-
-    checked = set()
-    for directory in os.environ.get("PATH", "").split(os.pathsep):
-        candidate = Path(directory) / "pnpm"
-        if not candidate.is_file() or not os.access(candidate, os.X_OK):
-            continue
-        resolved = candidate.resolve()
-        if resolved in checked:
-            continue
-        checked.add(resolved)
-        result = subprocess.run(
-            [str(candidate), "--version"], capture_output=True, text=True
+def bundled_npm_packages() -> list[tuple[str, str]]:
+    """What Vite puts in the interface, not what its dependencies install."""
+    with tempfile.TemporaryDirectory(prefix="syncbox-ui-") as raw:
+        subprocess.run(
+            [
+                "node",
+                "--input-type=module",
+                "--eval",
+                "import { build } from 'vite'; await build({ logLevel: 'error', build: "
+                "{ outDir: process.env.SYNCBOX_UI_OUT, emptyOutDir: true, "
+                "license: { fileName: 'licenses.json' } } })",
+            ],
+            cwd=REPO / "ui",
+            env={**os.environ, "SYNCBOX_UI_OUT": raw},
+            check=True,
         )
-        if result.returncode == 0 and result.stdout.strip() == expected:
-            return str(candidate)
-    raise SystemExit(f"pnpm {expected} is not available on PATH")
+        packages = json.loads((Path(raw) / "licenses.json").read_text())
+    return sorted((item["name"], item["version"]) for item in packages)
 
 
 def node_inventory(output: Path) -> list[dict]:
-    data = json.loads(
-        command(
-            pinned_pnpm(),
-            "list",
-            "--prod",
-            "--recursive",
-            "--depth",
-            "Infinity",
-            "--json",
-        )
-    )
-    packages: dict[tuple[str, str], dict] = {}
-
-    def walk(node: dict) -> None:
-        for dependency in node.get("dependencies", {}).values():
-            key = (dependency["from"], dependency["version"])
-            packages[key] = dependency
-            walk(dependency)
-
-    for importer in data:
-        walk(importer)
     integrities = pnpm_integrities()
     entries = []
-    for (name, version), dependency in sorted(packages.items()):
-        package_root = Path(dependency["path"])
+    for name, version in bundled_npm_packages():
+        package_root = next(
+            (REPO / "node_modules/.pnpm").glob(
+                f"{name.replace('/', '+')}@{version}*/node_modules/{name}"
+            )
+        )
         metadata = json.loads((package_root / "package.json").read_text())
         license_name = metadata.get("license")
         if not isinstance(license_name, str) or not license_name:
@@ -530,8 +499,6 @@ def node_inventory(output: Path) -> list[dict]:
             for path in sorted(package_root.iterdir())
             if path.is_file() and not path.is_symlink() and LICENSE_NAMES.match(path.name)
         ]
-        if not files and (name, version) in NPM_LICENSE_OVERRIDES:
-            files = [NPM_LICENSE_OVERRIDES[(name, version)]]
         if not files:
             raise SystemExit(f"missing npm license file for {name}@{version}")
         copied = [
@@ -553,7 +520,7 @@ def node_inventory(output: Path) -> list[dict]:
                 "name": name,
                 "source_integrity": integrities[(name, version)],
                 "scope": "base-production",
-                "source": dependency["resolved"],
+                "source": f"https://registry.npmjs.org/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz",
                 "version": version,
             }
         )
@@ -712,10 +679,9 @@ def build_runtime_entries(target: str, output: Path, site_packages: Path) -> lis
         "pyinstaller-bootloader",
         pyinstaller.version,
     )
-    python_version = "3.14.2" if target == "base" else "3.13.11"
-    provenance = json.loads((REPO / "release-build.json").read_text())[
-        "python_build_standalone"
-    ]
+    metadata = json.loads((REPO / "release-build.json").read_text())
+    python_version = metadata[f"{target}_python"]["python"]
+    provenance = metadata["python_build_standalone"]
     archive_key = "base_archive" if target == "base" else "optional_archive"
     components = [
         {
@@ -724,9 +690,9 @@ def build_runtime_entries(target: str, output: Path, site_packages: Path) -> lis
             "name": "CPython",
             "source": f"https://www.python.org/ftp/python/{python_version}/Python-{python_version}.tar.xz",
             "source_sha256": (
-                "ce543ab854bc256b61b71e9b27f831ffd1bfd60a479d639f8be7f9757cf573e9"
+                "de414a57119abef52784d8993e341d53aed635fc2b05c2607d9f98a2c5b72032"
                 if target == "base"
-                else "16ede7bb7cdbfa895d11b0642fa0e523f291e6487194d53cf6d3b338c3a17ea2"
+                else "abb0102e6d4ae027509bcb82327d9dd85515b44a3ba8ad538cfc5e9847029f68"
             ),
             "version": python_version,
         },
@@ -742,25 +708,25 @@ def build_runtime_entries(target: str, output: Path, site_packages: Path) -> lis
             "license": "MIT",
             "license_file": "LICENSE.expat.txt",
             "name": "Expat",
-            "source": "https://github.com/libexpat/libexpat/releases/download/R_2_6_3/expat-2.6.3.tar.xz",
-            "source_sha256": "274db254a6979bde5aad404763a704956940e465843f2a9bd9ed7af22e2c0efc",
-            "version": "2.6.3",
+            "source": "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz",
+            "source_sha256": "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa",
+            "version": "2.11.0",
         },
         {
             "license": "MIT",
             "license_file": "LICENSE.libffi.txt",
             "name": "libffi",
-            "source": "https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz",
-            "source_sha256": "b0dea9df23c863a7a50e825440f3ebffabd65df1497108e5d437747843895a4e",
-            "version": "3.4.6",
+            "source": "https://github.com/libffi/libffi/releases/download/v3.8.2/libffi-3.8.2.tar.gz",
+            "source_sha256": "a699fda2b090c4b46cb79cf60c4dacfce480eb05742c0de66acf3af174a47f92",
+            "version": "3.8.2",
         },
         {
             "license": "ISC",
             "license_file": "LICENSE.liblzma.txt",
             "name": "XZ liblzma",
-            "source": "https://github.com/tukaani-project/xz/releases/download/v5.8.1/xz-5.8.1.tar.gz",
-            "source_sha256": "507825b599356c10dca1cd720c9d0d0c9d5400b9de300af00e4d1ea150795543",
-            "version": "5.8.1",
+            "source": "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz",
+            "source_sha256": "0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9",
+            "version": "5.8.4",
         },
         {
             "license": "BSD-3-Clause",
@@ -782,17 +748,17 @@ def build_runtime_entries(target: str, output: Path, site_packages: Path) -> lis
             "license": "Apache-2.0",
             "license_file": "LICENSE.openssl-3.txt",
             "name": "OpenSSL",
-            "source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.5/openssl-3.5.5.tar.gz",
-            "source_sha256": "b28c91532a8b65a1f983b4c28b7488174e4a01008e29ce8e69bd789f28bc2a89",
-            "version": "3.5.5",
+            "source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+            "source_sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+            "version": "3.5.10",
         },
         {
             "license": "LicenseRef-SQLite-Public-Domain",
             "license_file": "LICENSE.sqlite.txt",
             "name": "SQLite",
-            "source": "https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz",
-            "source_sha256": "a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18",
-            "version": "3.50.4",
+            "source": "https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
+            "source_sha256": "926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e",
+            "version": "3.54.1",
         },
     ]
     if target == "base":
@@ -801,9 +767,9 @@ def build_runtime_entries(target: str, output: Path, site_packages: Path) -> lis
                 "license": "BSD-3-Clause",
                 "license_file": "LICENSE.zstd.txt",
                 "name": "Zstandard",
-                "source": "https://github.com/python/cpython-source-deps/archive/refs/tags/zstd-1.5.7.tar.gz",
-                "source_sha256": "f24b52470d12f466e9fa4fcc94e6c530625ada51d7b36de7fdc6ed7e6f499c8e",
-                "version": "1.5.7",
+                "source": "https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz",
+                "source_sha256": "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8",
+                "version": "1.6.0",
             }
         )
     runtime_files = []
@@ -824,7 +790,7 @@ def build_runtime_entries(target: str, output: Path, site_packages: Path) -> lis
             "scope": f"{target}-embedded-runtime",
             "source": (
                 "https://github.com/astral-sh/python-build-standalone/"
-                "releases/tag/20260127"
+                f"releases/tag/{provenance['release']}"
             ),
             "source_archive_sha256": provenance["source_archive_sha256"],
             "statically_linked_components": components,
@@ -834,7 +800,7 @@ def build_runtime_entries(target: str, output: Path, site_packages: Path) -> lis
                 "libpanel.5.4.dylib",
                 "libz.1.dylib 1.2.12",
             ],
-            "version": f"{python_version}+20260127",
+            "version": f"{python_version}+{provenance['release']}",
         },
         {
             "ecosystem": "native-runtime",
@@ -842,7 +808,7 @@ def build_runtime_entries(target: str, output: Path, site_packages: Path) -> lis
             "license_files": bootloader_files,
             "name": "pyinstaller-bootloader",
             "scope": f"{target}-executable-loader",
-            "source": "https://github.com/pyinstaller/pyinstaller/tree/v6.21.0",
+            "source": f"https://github.com/pyinstaller/pyinstaller/tree/v{pyinstaller.version}",
             "version": pyinstaller.version,
             "package_source": source_from_lock(pyinstaller_lock, lock_path),
         },
@@ -872,39 +838,6 @@ def native_entries(target: str, output: Path, entries: list[dict]) -> list[dict]
     if target == "base":
         return [
             {
-                "ecosystem": "bundled-native",
-                "license": "MIT",
-                "license_files": entry_license_files(entries, "python", "miniaudio"),
-                "name": "miniaudio",
-                "scope": "base-static-extension",
-                "source": "https://github.com/mackron/miniaudio/tree/0.11.25",
-                "version": "0.11.25",
-            },
-            {
-                "ecosystem": "bundled-native",
-                "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
-                "license_files": entry_license_files(entries, "python", "numpy"),
-                "name": "NumPy macOS Accelerate wheel native extensions",
-                "scope": "base-native-extensions",
-                "source": (
-                    "https://files.pythonhosted.org/packages/b5/59/"
-                    "2b844c7a6e9deff69b404a66221e1542937734f65d5e6e39411876053862/"
-                    "numpy-2.5.1-cp314-cp314-macosx_14_0_arm64.whl"
-                ),
-                "version": "2.5.1",
-                "wheel_sha256": "efd736408cc97c79b9e6917338dfc8f06013b2274f992e96b1d9a81a71e2a2c2",
-                "wheel_size": 5335944,
-                "system_dependencies": [
-                    {
-                        "artifact_reference": "/System/Library/Frameworks/Accelerate.framework",
-                        "distributed": False,
-                        "name": "Apple Accelerate",
-                        "source": "https://developer.apple.com/accelerate/",
-                        "version": "macOS 14+ system framework",
-                    }
-                ],
-            },
-            {
                 "bundled_components": [
                     {
                         "license": "LicenseRef-SQLite-Public-Domain",
@@ -918,8 +851,8 @@ def native_entries(target: str, output: Path, entries: list[dict]) -> list[dict]
                             if Path(item["path"]).name == "LICENSE.sqlite.txt"
                         ],
                         "name": "SQLite",
-                        "source": "https://www.sqlite.org/2025/sqlite-src-3510100.zip",
-                        "version": "3.51.1",
+                        "source": "https://www.sqlite.org/2026/sqlite-src-3550000.zip",
+                        "version": "3.55.0",
                     },
                 ],
                 "ecosystem": "bundled-native",
@@ -927,12 +860,12 @@ def native_entries(target: str, output: Path, entries: list[dict]) -> list[dict]
                 "license_files": (
                     entry_license_files(entries, "python", "sqlcipher3-wheels")
                     + native_override_files(
-                        output, "sqlcipher-4.12.0", ("sqlcipher-4.12.0-LICENSE.txt",)
+                        output, "sqlcipher", ("sqlcipher-LICENSE.txt",)
                     )
                 ),
                 "name": "SQLCipher Community Edition",
                 "scope": "base-static-extension",
-                "source": "https://github.com/sqlcipher/sqlcipher/tree/v4.12.0",
+                "source": "https://github.com/sqlcipher/sqlcipher/tree/v4.22.0",
                 "system_dependencies": [
                     {
                         "artifact_reference": "/usr/lib/libSystem.B.dylib",
@@ -966,7 +899,7 @@ def native_entries(target: str, output: Path, entries: list[dict]) -> list[dict]
                         "version": "macOS 14+ system framework",
                     },
                 ],
-                "version": "4.12.0",
+                "version": "4.22.0",
             },
         ]
     return [
@@ -976,7 +909,7 @@ def native_entries(target: str, output: Path, entries: list[dict]) -> list[dict]
             "license_files": (
                 entry_license_files(entries, "python", "pycares")
                 + native_override_files(
-                    output, "c-ares-1.34.5", ("c-ares-1.34.5-LICENSE.md",)
+                    output, "c-ares", ("c-ares-LICENSE.md",)
                 )
             ),
             "name": "c-ares",
@@ -997,110 +930,9 @@ def native_entries(target: str, output: Path, entries: list[dict]) -> list[dict]
             "scope": "optional-static-extension",
             "source": (
                 "https://github.com/nodejs/llhttp/tree/"
-                "96b15fb3bc00117d2db3df8e87fa6d3e9bcff328"
+                "01e105a30fd06e248bc8ac73c4adb34a63d4114a"
             ),
-            "version": "9.4.1 (aiohttp 3.14.1 submodule 96b15fb3bc00117d2db3df8e87fa6d3e9bcff328)",
-        },
-        {
-            "artifact_paths": ["PIL/_imaging.cpython-313-darwin.so"],
-            "bundled_components": [
-                {
-                    "artifact_aliases": {
-                        "libXau.6.0.0.dylib": "PIL/.dylibs/libXau.6.0.0.dylib"
-                    },
-                    "artifact_paths": ["PIL/.dylibs/libXau.6.0.0.dylib"],
-                    "license": "MIT-open-group",
-                    "license_files": entry_license_files(entries, "python", "pillow"),
-                    "name": "libXau",
-                    "source": "https://www.x.org/archive/individual/lib/libXau-1.0.11.tar.xz",
-                    "version": "1.0.11",
-                },
-                {
-                    "artifact_aliases": {
-                        "libjpeg.62.4.0.dylib": "PIL/.dylibs/libjpeg.62.4.0.dylib"
-                    },
-                    "artifact_paths": ["PIL/.dylibs/libjpeg.62.4.0.dylib"],
-                    "license": "IJG",
-                    "license_files": entry_license_files(entries, "python", "pillow"),
-                    "name": "libjpeg-turbo",
-                    "source": "https://github.com/libjpeg-turbo/libjpeg-turbo/tree/3.0.3",
-                    "version": "3.0.3",
-                },
-                {
-                    "artifact_aliases": {
-                        "liblzma.5.dylib": "PIL/.dylibs/liblzma.5.dylib"
-                    },
-                    "artifact_paths": ["PIL/.dylibs/liblzma.5.dylib"],
-                    "license": "LicenseRef-XZ-Utils-Public-Domain",
-                    "license_files": entry_license_files(entries, "python", "pillow"),
-                    "name": "XZ liblzma",
-                    "source": "https://github.com/tukaani-project/xz/tree/v5.4.5",
-                    "version": "5.4.5",
-                },
-                {
-                    "artifact_aliases": {
-                        "libopenjp2.2.5.2.dylib": "PIL/.dylibs/libopenjp2.2.5.2.dylib"
-                    },
-                    "artifact_paths": ["PIL/.dylibs/libopenjp2.2.5.2.dylib"],
-                    "license": "BSD-2-Clause",
-                    "license_files": entry_license_files(entries, "python", "pillow"),
-                    "name": "OpenJPEG",
-                    "source": "https://github.com/uclouvain/openjpeg/tree/v2.5.2",
-                    "version": "2.5.2",
-                },
-                {
-                    "artifact_aliases": {
-                        "libtiff.6.dylib": "PIL/.dylibs/libtiff.6.dylib"
-                    },
-                    "artifact_paths": ["PIL/.dylibs/libtiff.6.dylib"],
-                    "license": "libtiff AND LicenseRef-libtiff-LZW",
-                    "license_files": (
-                        entry_license_files(entries, "python", "pillow")
-                        + native_override_files(
-                            output,
-                            "libtiff-4.6.0",
-                            ("libtiff-4.6.0-LZW-LICENSE.txt",),
-                        )
-                    ),
-                    "name": "libtiff",
-                    "source": "https://gitlab.com/libtiff/libtiff/-/tree/v4.6.0",
-                    "version": "4.6.0",
-                },
-                {
-                    "artifact_aliases": {
-                        "libxcb.1.1.0.dylib": "PIL/.dylibs/libxcb.1.1.0.dylib"
-                    },
-                    "artifact_paths": ["PIL/.dylibs/libxcb.1.1.0.dylib"],
-                    "license": "X11",
-                    "license_files": entry_license_files(entries, "python", "pillow"),
-                    "name": "libxcb",
-                    "source": "https://www.x.org/archive/individual/lib/libxcb-1.17.0.tar.xz",
-                    "version": "1.17.0",
-                },
-                {
-                    "artifact_aliases": {
-                        "libz.1.3.1.dylib": "PIL/.dylibs/libz.1.3.1.dylib"
-                    },
-                    "artifact_paths": ["PIL/.dylibs/libz.1.3.1.dylib"],
-                    "license": "Zlib",
-                    "license_files": entry_license_files(entries, "python", "pillow"),
-                    "name": "zlib",
-                    "source": "https://github.com/madler/zlib/tree/v1.3.1",
-                    "version": "1.3.1",
-                },
-            ],
-            "ecosystem": "bundled-native",
-            "license": "HPND",
-            "license_files": entry_license_files(entries, "python", "pillow"),
-            "name": "Pillow macOS arm64 wheel native libraries",
-            "scope": "optional-dynamic-libraries",
-            "source": (
-                "https://files.pythonhosted.org/packages/cf/76/"
-                "f658cbfa49405e5ecbfb9ba42d07074ad9792031267e782d409fd8fe7c69/"
-                "pillow-10.4.0-cp313-cp313-macosx_11_0_arm64.whl"
-            ),
-            "version": "10.4.0",
-            "wheel_sha256": "6209bb41dc692ddfee4942517c19ee81b86c864b626dbfca272ec0f7cff5d9fb",
+            "version": "9.4.2 (aiohttp 3.14.5 submodule 01e105a30fd06e248bc8ac73c4adb34a63d4114a)",
         },
     ]
 
@@ -1161,18 +993,6 @@ def notice(target: str, entries: list[dict], reviewed: list[dict]) -> str:
     lines.extend(
         f"- {item['name']}: {item['license']} ({item['decision']})" for item in reviewed
     )
-    if target == "base":
-        lines.extend(
-            [
-                "",
-                "Recorded upstream metadata discrepancy",
-                "",
-                "- sqlcipher3 0.6.2 declares MIT in its PyPI core metadata, while",
-                "  the source distribution ships a Zlib LICENSE. The Syncbox fork",
-                "  preserves that exact Zlib text and records both facts without",
-                "  asserting an invented composite license expression.",
-            ]
-        )
     lines.extend(["", "Dependency inventory", ""])
     for entry in sorted(entries, key=lambda item: (item["ecosystem"], item["name"].lower(), item["version"])):
         lines.append(
@@ -1211,29 +1031,6 @@ def notice(target: str, entries: list[dict], reviewed: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def font_asset_entries(entries: list[dict]) -> list[dict]:
-    result = []
-    for name in ("@fontsource/geist-mono", "@fontsource/geist-sans"):
-        package = next(
-            entry
-            for entry in entries
-            if entry["ecosystem"] == "javascript" and entry["name"] == name
-        )
-        result.append(
-            {
-                "ecosystem": "font-asset",
-                "license": "OFL-1.1",
-                "license_files": package["license_files"],
-                "name": name.removeprefix("@fontsource/"),
-                "scope": "base-bundled-fonts",
-                "source": package["source"],
-                "source_integrity": package["source_integrity"],
-                "version": package["version"],
-            }
-        )
-    return result
-
-
 def project_assets(target: str) -> list[dict[str, str]]:
     if target == "optional":
         return []
@@ -1261,6 +1058,7 @@ def generate(root: Path) -> None:
     shutil.copyfile(REPO / "LICENSE", base / "LICENSE")
     shutil.copyfile(REPO / "LICENSE", optional / "LICENSE")
 
+    versions = json.loads((REPO / "release-build.json").read_text())
     base_site = next((REPO / "sidecar/.venv/lib").glob("python*/site-packages"))
     optional_site = next(
         (REPO / "optional-component/.venv/lib").glob("python*/site-packages")
@@ -1270,12 +1068,11 @@ def generate(root: Path) -> None:
         base,
         REPO / "sidecar/uv.lock",
         "syncbox",
-        "3.14.2",
+        versions["base_python"]["python"],
         base_site,
     )
     base_entries += build_runtime_entries("base", base, base_site)
     base_entries += node_inventory(base)
-    base_entries += font_asset_entries(base_entries)
     base_entries += rust_inventory(base)
     base_entries += native_entries("base", base, base_entries)
     optional_entries = python_inventory(
@@ -1283,7 +1080,7 @@ def generate(root: Path) -> None:
         optional,
         REPO / "optional-component/uv.lock",
         "syncbox-deezer-component",
-        "3.13.11",
+        versions["optional_python"]["python"],
         optional_site,
     )
     optional_entries += build_runtime_entries("optional", optional, optional_site)

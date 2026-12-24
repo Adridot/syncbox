@@ -55,12 +55,17 @@ This classification SHALL be the same one the full event deletion applies, so th
 
 ### Requirement: A track retained by another Rekordbox tag blocks the batch
 
-A track in the batch whose audio was staged for this event but which carries another active Rekordbox tag SHALL be reported as unresolved in the preview, and its presence SHALL prevent the batch from executing. The report SHALL name the retaining tags and SHALL offer the actions that clear the situation. Moving such a file into the permanent collection SHALL remain exclusive to full event deletion.
+A track in the batch whose audio was staged for this event but which carries another active Rekordbox tag, or sits in a Rekordbox playlist of the user, SHALL be reported as unresolved in the preview, and its presence SHALL prevent the batch from executing. The report SHALL name the retaining tags or playlists and SHALL offer the actions that clear the situation. Moving such a file into the permanent collection SHALL remain exclusive to full event deletion.
 
 #### Scenario: A staged track was tagged by the user
 
 - **WHEN** the user previews the removal of a track whose staged file also carries a MyTag they added in Rekordbox
 - **THEN** the preview reports it as unresolved, naming that tag, and the batch cannot be executed
+
+#### Scenario: A staged track is in a playlist of the user
+
+- **WHEN** the user previews the removal of a track that they placed in one of their Rekordbox playlists
+- **THEN** the preview names that playlist and the batch cannot be executed
 
 #### Scenario: The blocker is cleared
 
@@ -71,6 +76,20 @@ A track in the batch whose audio was staged for this event but which carries ano
 
 - **WHEN** a batch contains both resolvable and unresolved tracks
 - **THEN** nothing is executed until the unresolved ones are cleared or excluded from the batch
+
+### Requirement: What another event or the library counts on is never destroyed
+
+An entry or a staged file that another event or a followed playlist counts on, applied or not, SHALL be reported as unresolved in a removal when removing it would delete it. The report SHALL name who counts on it. A full event deletion SHALL move such a file into the permanent collection instead of deleting it. A file that another event is about to send without a Rekordbox entry SHALL block the full deletion.
+
+#### Scenario: Another event matched the entry but has not sent it
+
+- **WHEN** the user previews the removal of a track that another event is about to send
+- **THEN** the preview names that event and the batch cannot be executed
+
+#### Scenario: The event is deleted instead
+
+- **WHEN** the user deletes the whole event that brought the track in
+- **THEN** the entry survives, its file moves into the permanent collection, and the other event can still send it
 
 ### Requirement: A track that was never applied is removed without touching Rekordbox
 
@@ -121,7 +140,7 @@ A removal SHALL leave the event's MyTag, its smart playlist, its staging directo
 
 ### Requirement: A removal is recoverable and never leaves a half-written state
 
-A removal that writes to Rekordbox SHALL take a backup beforehand, as every other Rekordbox write does. Files SHALL only be deleted after the Rekordbox change has been durably committed, so a failure during the write leaves both the database and the files intact. A failure after the commit SHALL leave the files in place and report the incomplete cleanup rather than losing them.
+A removal that writes to Rekordbox SHALL take a backup beforehand, as every other Rekordbox write does. Its files SHALL only be deleted after the Rekordbox change has been durably committed, so a failure during the write leaves both the database and the files intact. A removal that writes nothing to Rekordbox SHALL delete the files first and take the tracks out of the list last, so that a cut leaves them listed. A removal SHALL be refused while the music folder is not there. A failure after the commit SHALL leave the files in place and report the incomplete cleanup rather than losing them.
 
 #### Scenario: Failure during the Rekordbox write
 
@@ -132,3 +151,33 @@ A removal that writes to Rekordbox SHALL take a backup beforehand, as every othe
 
 - **WHEN** the Rekordbox change is committed but the file cleanup cannot complete
 - **THEN** the remaining files are kept and the incomplete cleanup is reported to the user
+
+#### Scenario: The process stops after the commit
+
+- **WHEN** Syncbox stops between the Rekordbox commit and its own update
+- **THEN** the next start proves the removal and updates the event without writing to Rekordbox again
+- **AND** the files left behind are listed as files outside the list
+
+#### Scenario: The process stops before the commit
+
+- **WHEN** Syncbox stops before the Rekordbox commit
+- **THEN** the event is unchanged, no file is deleted, and the user is told that nothing was received
+
+### Requirement: An interrupted deletion can always be finished, on what is true now
+
+A full deletion that was cut before its Rekordbox commit SHALL be planned and reviewed again. One that was cut after SHALL only clean the folder up, and SHALL keep any file that was added or changed since, that is used elsewhere by now, or whose moved copy is missing. The preview SHALL name each kept file with its reason, and the confirmation SHALL be refused if that has changed. Until then the event SHALL accept no other change.
+
+#### Scenario: Another event took the file in the meantime
+
+- **WHEN** a deletion was cut after its commit, another event then took one of the files, and the user finishes the deletion
+- **THEN** that file stays where it is, the preview names who uses it, and the event is deleted
+
+#### Scenario: Nothing was written
+
+- **WHEN** a deletion was cut before its commit and the collection has changed since
+- **THEN** the user reviews a new plan and nothing is done on the old one
+
+#### Scenario: The drive is not there
+
+- **WHEN** the user finishes a deletion while the music folder is not there
+- **THEN** it is refused, and the event stays to be finished

@@ -23,6 +23,25 @@ def test_migrate_is_idempotent(tmp_path):
     assert conn.execute("PRAGMA user_version").fetchone()[0] == before
 
 
+def test_an_update_leaves_a_copy_the_older_version_can_open(tmp_path, monkeypatch):
+    scripts = appdb._scripts()
+    db_path = tmp_path / "syncbox.db"
+    with monkeypatch.context() as older:
+        older.setattr(appdb, "_scripts", lambda: scripts[:12])
+        conn = appdb.open_app_db(db_path)
+        conn.execute("INSERT INTO settings (key, value) VALUES ('language', '\"fr\"')")
+        conn.close()
+    assert [p.name for p in tmp_path.glob("*.v*")] == []  # a new database: no copy
+
+    appdb.open_app_db(db_path).close()
+    appdb.open_app_db(db_path).close()  # up to date: nothing more to keep
+    assert [p.name for p in tmp_path.glob("*.v*")] == ["syncbox.db.v12"]
+
+    monkeypatch.setattr(appdb, "_scripts", lambda: scripts[:12])
+    kept = appdb.open_app_db(tmp_path / "syncbox.db.v12")
+    assert kept.execute("SELECT value FROM settings").fetchone()[0] == '"fr"'
+
+
 def test_failing_migration_rolls_back_atomically(tmp_path, monkeypatch):
     conn = appdb.open_app_db(tmp_path / "app.db")
     v1 = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -254,3 +273,21 @@ def test_export_refuses_overwrite(tmp_path):
 
     with pytest.raises(_sq.OperationalError):
         appdb.export_data(conn, dest)
+
+
+def test_a_status_no_screen_shows_any_more_goes_back_to_missing(tmp_path, monkeypatch):
+    scripts = appdb._scripts()
+    path = tmp_path / "syncbox.db"
+    with monkeypatch.context() as old:
+        old.setattr(appdb, "_scripts", lambda: scripts[:15])  # 0.10.0
+        conn = appdb.open_app_db(path)
+        conn.execute("INSERT INTO events (name, slug, default_tag) VALUES ('E', 'e', 'E')")
+        conn.executemany(
+            "INSERT INTO event_tracks (event_id, title, status, prior_status) VALUES (1, ?, ?, ?)",
+            [("a", "relinked", None), ("b", "manual_relink_needed", None), ("c", "applied", None),
+             ("d", "ignored", "purchase_linked")])
+        conn.close()
+    conn = appdb.open_app_db(path)
+    assert [tuple(row) for row in conn.execute("SELECT status, prior_status FROM event_tracks ORDER BY id")] == [
+        ("missing", None), ("missing", None), ("applied", None), ("ignored", "missing")]
+    conn.close()

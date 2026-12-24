@@ -19,14 +19,14 @@ Two other facts constrain the design. `events.delete_plan` is a single column �
 **Non-Goals:**
 
 - Migrating a retained staged file into the permanent collection. Owner decision: blocked and reported instead.
-- Any change to the behaviour of full event deletion.
+- Any change to the behaviour of full event deletion. (Revised 2026-12-23: see “Who counts on a track” and “A deletion that was cut”.)
 - Per-track removal as a one-click action. Batch only.
 
 ## Decisions
 
 ### Block the retained case instead of migrating it — and thereby avoid the state machine
 
-Owner decision, and it is what makes the rest of the design small. With migration out of scope, a removal is: open `mutate()`, untag, soft-delete the entries the event alone brought in, commit, then trash the staged files. There is no copy preceding the commit, therefore no torn window, therefore nothing to recover across a crash — a failure before the commit rolls back to the backup with every file still in place, and `delete_file`'s existing contract ("call only AFTER the owning DB transaction committed") covers the rest.
+Owner decision, and it is what makes the rest of the design small. With migration out of scope, a removal is: open `mutate()`, untag, soft-delete the entries the event alone brought in, commit, then trash the staged files. There is no copy preceding the commit, therefore no torn window between a copy and the commit. (Revised 2026-12-23: Rekordbox and Syncbox still commit apart, so a removal is journaled like a send, kind `removal`, and proven at the next start.) A failure before the commit rolls back to the backup with every file still in place, and `delete_file`'s existing contract ("call only AFTER the owning DB transaction committed") covers the rest.
 
 This is the shape of `apply_event`, which is the correct precedent: a single `mutate()` unit of work followed by application-database bookkeeping. Alternative considered: thread `partial=True` through `delete_event`. Rejected — it would add branch points in the preview cache, the resume path, the committed-detection, the cleanup tail and the terminal event deletion, all sharing one persisted plan slot, inside the most safety-critical module of the repository.
 
@@ -51,6 +51,14 @@ A batch entry with no `content_id` has no Rekordbox footprint: the row goes and 
 ### The plan is not persisted
 
 Full deletion persists its plan because it must survive a crash mid-migration. This one does not migrate, so the plan lives only in the request/response round trip, exactly like the freshness fingerprint it carries. That is also what keeps it clear of the `delete_plan` slot.
+
+### Who counts on a track
+
+Decided 2026-12-23, for the removal, the full deletion and the files outside the list alike. An entry or a file is kept when another event or a followed playlist counts on it, applied or not, or when the entry carries another My Tag or sits in a playlist of the user. A track set aside elsewhere counts on nothing. One function answers for all three, so that they cannot disagree.
+
+### A deletion that was cut
+
+Decided 2026-12-23. The commit is proven from the collection: any surviving trace of what had to go means that it was not written. Not written: the deletion is planned again and reviewed again, never replayed on an old plan. Written: only the files are left, and they are checked against what is used now. A file that must not go stays in the folder and is named, instead of blocking the event for ever. The deletion never rewrites nor restores the playlist XML file.
 
 ### The removed track's row
 

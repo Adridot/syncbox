@@ -1,5 +1,6 @@
 """Base-side invocation of the separately installed web-audio component."""
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -8,11 +9,10 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 from syncbox import acquisition
 
 NAME = "syncbox-web-audio-component"
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 
 
 def component_root(data_dir):
@@ -39,16 +39,18 @@ def component_status(data_dir):
         return {"installed": False, "reason": "unsupported_platform"}
     try:
         expected = manifest()
+    except ValueError:
+        return {"installed": False, "reason": "web_audio_release_unavailable"}
+    try:
         marker = json.loads((component_root(data_dir) / "syncbox-component.json").read_text())
-        installed = marker.get("sha256") == expected["sha256"] and marker.get("protocol_version") == 1 and (component_root(data_dir) / NAME).is_file()
-        return {"installed": installed, "component_version": VERSION, "protocol_version": marker.get("protocol_version")}
-    except ValueError as error:
-        return {"installed": False, "reason": str(error) if str(error).startswith("web_audio_") else "web_audio_component_missing", "component_version": VERSION}
-    except OSError:
-        return {"installed": False, "reason": "web_audio_component_missing", "component_version": VERSION}
+    except OSError, ValueError:
+        marker = {}
+    installed = marker.get("sha256") == expected["sha256"] and marker.get("protocol_version") == 1 and (component_root(data_dir) / NAME).is_file()
+    return {"installed": installed, "size": expected["size"]}
 
 
-def install_component(data_dir):
+def install_component(data_dir, *, swapping=nullcontext):
+    """``swapping`` surrounds the only moment when the version in place goes away."""
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         raise ValueError("unsupported_platform")
     expected = manifest()
@@ -67,50 +69,35 @@ def install_component(data_dir):
         (staged / "syncbox-component.json").write_text(json.dumps({"sha256": expected["sha256"], "protocol_version": 1}))
         backup = root.with_name(root.name + ".previous")
         shutil.rmtree(backup, ignore_errors=True)
-        if root.exists():
-            root.rename(backup)
-        try:
-            staged.rename(root)
-        except BaseException:
-            if backup.exists() and not root.exists():
-                backup.rename(root)
-            raise
-        shutil.rmtree(backup, ignore_errors=True)
+        with swapping():
+            if root.exists():
+                root.rename(backup)
+            try:
+                staged.rename(root)
+            except BaseException:
+                if backup.exists() and not root.exists():
+                    backup.rename(root)
+                raise
+        # nothing starts the earlier versions any more, and each takes 140 MB
+        for earlier in root.parent.iterdir():
+            if earlier not in (root, temporary):
+                shutil.rmtree(earlier, ignore_errors=True)
     return component_status(data_dir)
 
 
 def invoke(executable, request, *, cancelled=lambda: False):
-    process = subprocess.Popen([str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, env={**os.environ, "PATH": "/usr/bin:/bin"})
-    deadline = time.monotonic() + (620 if request["operation"] == "download" else 140)
-    data = json.dumps(request).encode()
-    try:
-        while True:
-            if cancelled():
-                raise ValueError("operation_cancelled")
-            if time.monotonic() >= deadline:
-                raise ValueError("operation_timeout")
-            try:
-                output, _ = process.communicate(input=data, timeout=.2)
-                break
-            except subprocess.TimeoutExpired:
-                data = None
-        if process.returncode or len(output) > 4 * 1024 * 1024:
-            raise ValueError("web_audio_component_failed")
-        result = json.loads(output)
-        if result.get("result") != "ok":
-            error = result.get("error", "web_audio_component_failed")
-            raise ValueError(error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,100}", error) else "web_audio_component_failed")
-        return result
-    finally:
-        if process.poll() is None:
-            # The installed supervisor forwards TERM to its complete worker group.
-            process.terminate()
-            try:
-                process.communicate(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
+    done = acquisition.run_component(
+        [str(executable)], input=json.dumps(request).encode(), cancelled=cancelled,
+        timeout=620 if request["operation"] == "download" else 140,
+        stderr=subprocess.DEVNULL, env={**os.environ, "PATH": "/usr/bin:/bin"},
+    )
+    if done.returncode or len(done.stdout) > 4 * 1024 * 1024:
+        raise ValueError("web_audio_component_failed")
+    result = json.loads(done.stdout)
+    if result.get("result") != "ok":
+        error = result.get("error", "web_audio_component_failed")
+        raise ValueError(error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,100}", error) else "web_audio_component_failed")
+    return result
 
 
 def run(data_dir, request, *, cancelled=lambda: False):

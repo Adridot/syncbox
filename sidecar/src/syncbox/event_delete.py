@@ -6,10 +6,11 @@ import ctypes
 import errno
 import hashlib
 import json
+import logging
 import os
-import shutil
 import stat
 import tempfile
+import unicodedata
 from pathlib import Path
 
 from pyrekordbox.anlz import get_anlz_paths
@@ -19,6 +20,7 @@ from syncbox.rb import open_readonly
 from syncbox.rb_write import (
     migrate_content_path,
     open_rekordbox,
+    smartlist_payload,
     soft_delete_content,
     soft_delete_mytag,
     soft_delete_playlist,
@@ -29,13 +31,18 @@ from syncbox.safety.mutate import StaleSnapshotError, fingerprint, mutate
 from syncbox.safety.paths import (
     canonical_key,
     classify_ownership,
+    is_macos_litter,
     paths_equal,
     resolve_stored_path,
     stored_form,
 )
 from syncbox.safety.process_guard import assert_mutation_ready
 
-DELETE_PLAN_VERSION = 1
+log = logging.getLogger(__name__)
+
+# 2: a plan says who else counts on each track. An older build must refuse it,
+# and a version 1 cut after its write can still be finished.
+DELETE_PLAN_VERSION = 2
 SITUATION_CATEGORY = "Situation"
 EVENT_FOLDER_NAME = "Event Imports"
 XML_NAME = "masterPlaylists6.xml"
@@ -48,6 +55,14 @@ class EventMigrationError(ValueError):
 class EventCleanupError(ValueError):
     """The Rekordbox commit succeeded but app-managed cleanup is incomplete."""
 
+    code = "event_cleanup_unfinished"
+
+
+class EventDeletionUncertain(EventCleanupError):
+    """Nobody can tell whether the commit succeeded. Nothing was cleaned."""
+
+    code = "event_deletion_uncertain"
+
 
 _TAG_SQL = """
 SELECT t.ID FROM djmdMyTag t JOIN djmdMyTag c ON c.ID = t.ParentID
@@ -55,7 +70,7 @@ WHERE t.Name = :tag AND c.Name = :category AND c.ParentID = 'root'
   AND t.rb_local_deleted = 0
 """
 _TAGGED_SQL = """
-SELECT c.ID, c.Title, a.Name, c.FolderPath, c.AnalysisDataPath
+SELECT DISTINCT c.ID, c.Title, a.Name, c.FolderPath, c.AnalysisDataPath
 FROM djmdSongMyTag l
 JOIN djmdContent c ON c.ID = l.ContentID
 LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
@@ -63,19 +78,32 @@ WHERE l.MyTagID = :tag_id AND l.rb_local_deleted = 0 AND c.rb_local_deleted = 0
 ORDER BY c.ID
 """
 _OTHER_TAGS_SQL = """
-SELECT t.ID, t.Name FROM djmdSongMyTag l
+SELECT DISTINCT t.ID, t.Name FROM djmdSongMyTag l
 JOIN djmdMyTag t ON t.ID = l.MyTagID
 WHERE l.ContentID = :content_id AND l.MyTagID != :tag_id
   AND l.rb_local_deleted = 0 AND t.rb_local_deleted = 0
 ORDER BY t.Name, t.ID
 """
+# Rekordbox can hold the same link twice: one that is active is a tag.
+TAG_LINK_SQL = """
+SELECT MIN(COALESCE(rb_local_deleted, 0)) FROM djmdSongMyTag
+WHERE ContentID = :content_id AND MyTagID = :tag_id
+"""
 _PLAYLISTS_SQL = """
-SELECT p.ID, p.Name FROM djmdPlaylist p
-JOIN djmdPlaylist f ON f.ID = p.ParentID
-WHERE p.Name IN (:name, :legacy) AND p.Attribute = 4
-  AND p.rb_local_deleted = 0 AND f.Name = :folder
+SELECT p.ID, p.Name, p.SmartList, f.ID IS NOT NULL FROM djmdPlaylist p
+LEFT JOIN djmdPlaylist f ON f.ID = p.ParentID AND f.Name = :folder
   AND f.Attribute = 1 AND f.ParentID = 'root' AND f.rb_local_deleted = 0
+WHERE p.Name IN (:name, :legacy) AND p.Attribute = 4 AND p.rb_local_deleted = 0
 ORDER BY p.ID
+"""
+# An event only has a smart playlist: any place in an ordinary one was given by
+# the user.
+_IN_PLAYLISTS_SQL = """
+SELECT DISTINCT p.Name FROM djmdSongPlaylist l
+JOIN djmdPlaylist p ON p.ID = l.PlaylistID
+WHERE l.ContentID = :content_id
+  AND l.rb_local_deleted = 0 AND p.rb_local_deleted = 0
+ORDER BY p.Name
 """
 _ACTIVE_PATHS_SQL = """
 SELECT ID, FolderPath FROM djmdContent
@@ -83,7 +111,82 @@ WHERE rb_local_deleted = 0 AND FolderPath IS NOT NULL
 ORDER BY ID
 """
 
+_ENTRY_SQL = """
+SELECT c.ID, c.Title, a.Name, c.FolderPath, c.AnalysisDataPath
+FROM djmdContent c LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
+WHERE c.ID = :content_id
+"""
+
 _FILE_STATE_KEYS = ("path", "exists", "kind", "size", "mtime_ns", "sha256")
+
+
+def _event_playlists(query, name: str, tag_id) -> list[dict]:
+    """The smart playlists of the event: those of its folder, and one the user
+    moved elsewhere, which still shows the tag of this event and nothing else."""
+    return [
+        {"playlist_id": str(playlist_id), "name": found}
+        for playlist_id, found, rule, in_folder in query(
+            _PLAYLISTS_SQL,
+            {"name": name, "legacy": f"{name} - Smart", "folder": EVENT_FOLDER_NAME},
+        )
+        if in_folder or (tag_id is not None and rule == smartlist_payload(playlist_id, tag_id))
+    ]
+
+
+def _same_name(path) -> str:
+    """Macs write accents in two ways, and mostly ignore the case."""
+    return unicodedata.normalize("NFC", Path(path).name).casefold()
+
+
+def _file_id(path):
+    """What tells one file from another, whatever the path to it, or None."""
+    try:
+        found = os.stat(path)
+    except (OSError, TypeError):
+        return None
+    return found.st_dev, found.st_ino
+
+
+def outside_uses(conn, event_id, names=None) -> tuple[dict, dict]:
+    """Who else counts on a Rekordbox entry or on a file: the tracks of the other
+    events and of the library, sent or not. Rekordbox knows nothing of a track
+    chosen elsewhere and not sent yet, so its My Tags alone cannot tell.
+
+    Returns names by entry and by file. A track taken out or set aside counts on
+    nothing: restored, it looks for its file again. ``names`` limits the files
+    looked at to those called like that."""
+    entries, files = {}, {}
+    for name, content_id, *paths in conn.execute(
+        "SELECT e.name, t.content_id, t.staging_file_path, t.selected_local_path "
+        "FROM event_tracks t JOIN events e ON e.id = t.event_id "
+        "WHERE t.event_id != ? AND t.status NOT IN ('removed', 'ignored') "
+        "UNION SELECT s.name, t.content_id, t.staging_file_path, t.selected_local_path "
+        "FROM library_tracks t JOIN sources s ON s.id = t.source_id "
+        "WHERE t.status != 'ignored' ORDER BY 1",
+        (event_id,),
+    ):
+        keys = [(entries, str(content_id))] if content_id else []
+        paths = [path for path in paths if path and (names is None or _same_name(path) in names)]
+        keys += [(files, found) for found in map(_file_id, paths) if found]
+        for known, key in keys:
+            if name not in known.setdefault(key, []):
+                known[key].append(name)
+    return entries, files
+
+
+def entries_playing(query, files, storage_root) -> dict:
+    """The active Rekordbox entries that play each of these files, whoever made
+    them and whatever their tags. The names only spare a look at every file of
+    the collection: another file called the same is not one of these."""
+    names, playing = {_same_name(path) for path in files}, {}
+    wanted = {_file_id(resolve_stored_path(path, storage_root)) for path in files} - {None}
+    if wanted:
+        for content_id, path in query(_ACTIVE_PATHS_SQL, {}):
+            if _same_name(path) in names:
+                found = _file_id(resolve_stored_path(path, storage_root))
+                if found in wanted:
+                    playing.setdefault(found, []).append(str(content_id))
+    return playing
 
 
 def _serial_fingerprint(db_path) -> list[list[str]]:
@@ -142,6 +245,7 @@ def _assert_state(expected: dict, *, with_hash: bool = False) -> None:
 
 
 def _staging_files(staging_dir, cap: int = 10_000) -> list[Path]:
+    """What a deletion takes away. The files macOS leaves go with the folder."""
     root = Path(staging_dir)
     if root.is_symlink():
         raise EventMigrationError(f"event staging directory is a symbolic link: {root}")
@@ -157,7 +261,7 @@ def _staging_files(staging_dir, cap: int = 10_000) -> list[Path]:
             raise EventMigrationError(
                 f"event staging contains a symbolic link that will not be deleted: {path}"
             )
-        if path.is_file():
+        if path.is_file() and not is_macos_litter(path):
             files.append(path)
     return sorted(files)
 
@@ -263,9 +367,11 @@ def event_staging(event, storage_root) -> Path | None:
 def _referenced_by_other_content(
     candidate: Path, content_id: str, active_paths, storage_root
 ) -> bool:
+    name = _same_name(candidate)
     return any(
         str(other_id) != content_id
         and folder_path
+        and _same_name(folder_path) == name  # spares resolving the whole collection
         and paths_equal(folder_path, candidate, storage_root)
         for other_id, folder_path in active_paths
     )
@@ -314,8 +420,11 @@ def _migration_destination(
     )
 
 
-def build_plan(query, event, storage_root, db_path, db_fingerprint) -> dict:
-    """Build the deterministic payload that the confirmation must echo."""
+def build_plan(query, event, storage_root, db_path, db_fingerprint, uses) -> dict:
+    """Build the deterministic payload that the confirmation must echo.
+
+    ``uses`` is outside_uses(): what another event, the library or a playlist of
+    the user counts on is kept like what another My Tag keeps."""
     db_path = Path(db_path)
     root = Path(storage_root).expanduser().resolve(strict=False)
     staging = event_staging(event, storage_root)
@@ -329,20 +438,41 @@ def build_plan(query, event, storage_root, db_path, db_fingerprint) -> dict:
         _TAG_SQL, {"tag": event["default_tag"], "category": SITUATION_CATEGORY}
     )
     tag_id = str(tag_rows[0][0]) if tag_rows else None
-    active_paths = query(_ACTIVE_PATHS_SQL, {}) if tag_id is not None else []
+    staging_files = _staging_files(staging) if staging is not None else []
+    active_paths = (
+        query(_ACTIVE_PATHS_SQL, {}) if tag_id is not None or staging_files else []
+    )
     tracks = []
     source_states = []
     destination_states = []
     active_mytags = []
     anlz_states = []
     reserved_destinations = set()
-    if tag_id is not None:
-        for content_id, title, artist, folder_path, analysis_path in query(
-            _TAGGED_SQL, {"tag_id": tag_id}
-        ):
+    tagged = (
+        [tuple(row) for row in query(_TAGGED_SQL, {"tag_id": tag_id})]
+        if tag_id is not None
+        else []
+    )
+    tagged_ids = {str(row[0]) for row in tagged}
+    # Rekordbox can play a file of this folder without the tag of this event:
+    # sent by another event, or untagged by hand. It is moved, never lost.
+    others = sorted(
+        {
+            content_id
+            for playing in entries_playing(query, staging_files, storage_root).values()
+            for content_id in playing
+        }
+        - tagged_ids
+    )
+    rows = tagged + [
+        tuple(query(_ENTRY_SQL, {"content_id": content_id})[0]) for content_id in others
+    ]
+    used_entries, used_files = uses
+    if rows:
+        for content_id, title, artist, folder_path, analysis_path in rows:
             content_id = str(content_id)
             other_tags = query(
-                _OTHER_TAGS_SQL, {"content_id": content_id, "tag_id": tag_id}
+                _OTHER_TAGS_SQL, {"content_id": content_id, "tag_id": tag_id or ""}
             )
             retaining_ids = [str(row[0]) for row in other_tags]
             retaining_names = [row[1] for row in other_tags]
@@ -354,8 +484,16 @@ def build_plan(query, event, storage_root, db_path, db_fingerprint) -> dict:
                 if folder_path
                 else "external"
             )
+            used_by = sorted(
+                {*used_entries.get(content_id, ()), *used_files.get(_file_id(source), ())}
+            )
+            playlists = [
+                row[0] for row in query(_IN_PLAYLISTS_SQL, {"content_id": content_id})
+            ]
             action = classify_removal(
-                ownership, _inside_staging(source, staging), retaining_ids
+                ownership,
+                _inside_staging(source, staging),
+                retaining_ids or used_by or playlists or content_id not in tagged_ids,
             )
 
             destination = None
@@ -405,6 +543,9 @@ def build_plan(query, event, storage_root, db_path, db_fingerprint) -> dict:
                     "source_path": str(source) if source is not None else None,
                     "ownership": ownership,
                     "retaining_mytags": retaining_names,
+                    "used_by": used_by,
+                    "playlists": playlists,
+                    "tagged": content_id in tagged_ids,
                     "action": action,
                     "destination_path": str(destination) if destination else None,
                     "destination_reused": destination_reused,
@@ -412,21 +553,12 @@ def build_plan(query, event, storage_root, db_path, db_fingerprint) -> dict:
                 }
             )
 
-    playlists = [
-        {"playlist_id": str(playlist_id), "name": name}
-        for playlist_id, name in query(
-            _PLAYLISTS_SQL,
-            {
-                "name": event["name"],
-                "legacy": f"{event['name']} - Smart",
-                "folder": EVENT_FOLDER_NAME,
-            },
-        )
-    ]
-    staging_files = _staging_files(staging) if staging is not None else []
+    playlists = _event_playlists(query, event["name"], tag_id)
     cleanup_states = [_file_state(path, with_hash=True) for path in staging_files]
     xml_path = db_path.with_name(XML_NAME)
-    needs_rekordbox_mutation = tag_id is not None or bool(playlists)
+    needs_rekordbox_mutation = _writes_rekordbox(
+        {"tag_id": tag_id, "playlists": playlists, "tracks": tracks}
+    )
     xml_artifacts = (
         [str(xml_path)] if needs_rekordbox_mutation and xml_path.is_file() else []
     )
@@ -442,6 +574,8 @@ def build_plan(query, event, storage_root, db_path, db_fingerprint) -> dict:
         "event_id": int(event["id"]),
         "event_name": event["name"],
         "fingerprint": db_fingerprint,
+        # False when the event was never sent: nothing is written nor backed up
+        "needs_rekordbox": needs_rekordbox_mutation,
         "tag_id": tag_id,
         "event_mytag": (
             {"tag_id": tag_id, "name": event["default_tag"]} if tag_id else None
@@ -462,7 +596,15 @@ def build_plan(query, event, storage_root, db_path, db_fingerprint) -> dict:
     }
 
 
-def read_plan(db_path, event, storage_root) -> dict:
+def _writes_rekordbox(plan: dict) -> bool:
+    return bool(
+        plan["tag_id"] is not None
+        or plan["playlists"]
+        or any(track["action"] == "migrate_to_collection" for track in plan["tracks"])
+    )
+
+
+def read_plan(db_path, event, storage_root, uses) -> dict:
     before = _serial_fingerprint(db_path)
     ro = open_readonly(db_path)
     try:
@@ -470,7 +612,7 @@ def read_plan(db_path, event, storage_root) -> dict:
         def query(sql, params):
             return ro.execute(sql, params).fetchall()
 
-        plan = build_plan(query, event, storage_root, db_path, before)
+        plan = build_plan(query, event, storage_root, db_path, before, uses)
     finally:
         ro.close()
     after = _serial_fingerprint(db_path)
@@ -541,9 +683,7 @@ def _fsync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
-def _copy_migration(
-    track: dict, expected_source: dict, *, resume_existing: bool = False
-) -> tuple[Path, bool, str]:
+def _copy_migration(track: dict, expected_source: dict) -> tuple[Path, bool, str]:
     source = Path(track["source_path"])
     destination = Path(track["destination_path"])
     _assert_state(expected_source)
@@ -552,17 +692,6 @@ def _copy_migration(
             f"retained track source is missing or not a regular file: {source}"
         )
     source_digest = _sha256(source)
-    if resume_existing:
-        destination_state = _file_state(destination, with_hash=True)
-        if destination_state["exists"] and (
-            destination_state.get("kind") != "file"
-            or destination_state.get("sha256") != source_digest
-        ):
-            raise EventMigrationError(
-                f"stored migration destination differs from its source: {destination}"
-            )
-        if destination_state["exists"]:
-            return destination, False, source_digest
     if track.get("destination_reused"):
         destination_state = _file_state(destination, with_hash=True)
         if (
@@ -659,22 +788,6 @@ def _verify_precommit_files(plan: dict) -> list[Path]:
     return backup_files
 
 
-def _verify_migration_destinations(plan: dict) -> None:
-    sources = _state_by_content(plan, "sources")
-    for track in plan["tracks"]:
-        if track["action"] != "migrate_to_collection":
-            continue
-        source = sources[track["content_id"]]
-        digest = source.get("sha256")
-        destination = Path(track["destination_path"])
-        state = _file_state(destination, with_hash=True)
-        if not digest or state.get("kind") != "file" or state.get("sha256") != digest:
-            raise EventCleanupError(
-                "retained-track destination is missing or changed; staging was "
-                f"kept for recovery: {destination}"
-            )
-
-
 def _verify_live_plan(db, plan: dict, storage_root) -> None:
     from sqlalchemy import text
 
@@ -695,26 +808,22 @@ def _verify_live_plan(db, plan: dict, storage_root) -> None:
             raise StaleSnapshotError(
                 f"content path changed after preview: {track['content_id']}"
             )
-        link = db.session.execute(
-            text(
-                "SELECT rb_local_deleted FROM djmdSongMyTag "
-                "WHERE ContentID = :content_id AND MyTagID = :tag_id"
-            ),
-            {"content_id": track["content_id"], "tag_id": tag_id},
-        ).one_or_none()
-        if link is None or int(link[0] or 0):
+        deleted = db.session.execute(
+            text(TAG_LINK_SQL), {"content_id": track["content_id"], "tag_id": tag_id or ""}
+        ).scalar()
+        if (deleted == 0) != track.get("tagged", True):
             raise StaleSnapshotError(
                 f"event MyTag link changed after preview: {track['content_id']}"
             )
         rows = db.session.execute(
             text(
-                "SELECT l.MyTagID FROM djmdSongMyTag l "
+                "SELECT DISTINCT l.MyTagID FROM djmdSongMyTag l "
                 "JOIN djmdMyTag t ON t.ID = l.MyTagID "
                 "WHERE l.ContentID = :content_id AND l.MyTagID != :tag_id "
                 "AND l.rb_local_deleted = 0 AND t.rb_local_deleted = 0 "
                 "ORDER BY l.MyTagID"
             ),
-            {"content_id": track["content_id"], "tag_id": tag_id},
+            {"content_id": track["content_id"], "tag_id": tag_id or ""},
         ).all()
         current = sorted(str(row[0]) for row in rows)
         if current != sorted(expected_tags[track["content_id"]]["tag_ids"]):
@@ -730,81 +839,59 @@ def _execute_rekordbox_plan(db, plan: dict, storage_root) -> None:
     for state in plan["validation"].get("support_files", []):
         if state.get("role") == "anlz":
             anlz_paths.setdefault(str(state["content_id"]), []).append(state["path"])
-    if tag_id is not None:
-        for track in plan["tracks"]:
-            if track["action"] == "migrate_to_collection":
-                migrate_content_path(
-                    db,
-                    track["content_id"],
-                    stored_form(track["destination_path"], storage_root),
-                    update_anlz=track["anlz_update_required"],
-                    anlz_paths=anlz_paths.get(track["content_id"], ()),
-                )
+    for track in plan["tracks"]:
+        if track["action"] == "migrate_to_collection":
+            migrate_content_path(
+                db,
+                track["content_id"],
+                stored_form(track["destination_path"], storage_root),
+                update_anlz=track["anlz_update_required"],
+                anlz_paths=anlz_paths.get(track["content_id"], ()),
+            )
+        if track.get("tagged", True):
             untag_content(db, track["content_id"], tag_id)
-            if track["action"] == "delete_with_event":
-                soft_delete_content(db, track["content_id"])
+        if track["action"] == "delete_with_event":
+            soft_delete_content(db, track["content_id"])
+    if tag_id is not None:
         soft_delete_mytag(db, tag_id)
     for playlist in plan["playlists"]:
         soft_delete_playlist(db, playlist["playlist_id"])
 
 
 def _db_plan_committed(db_path, plan: dict, storage_root) -> bool:
+    """Did Rekordbox get this deletion? It was written whole or not at all, so
+    one trace of what should be gone is enough to say no. What happened since to
+    the tracks that stay proves nothing either way."""
     ro = open_readonly(db_path)
     try:
-        tag_id = plan["tag_id"]
-        if tag_id is not None:
+
+        def active(table, row_id):
             row = ro.execute(
-                "SELECT rb_local_deleted FROM djmdMyTag WHERE ID = ?", (tag_id,)
+                f"SELECT rb_local_deleted FROM {table} WHERE ID = ?", (row_id,)
             ).fetchone()
-            if row is not None and not int(row[0] or 0):
-                return False
-        for playlist in plan["playlists"]:
-            row = ro.execute(
-                "SELECT rb_local_deleted FROM djmdPlaylist WHERE ID = ?",
-                (playlist["playlist_id"],),
-            ).fetchone()
-            if row is not None and not int(row[0] or 0):
-                return False
+            return row is not None and not int(row[0] or 0)
+
+        if plan["tag_id"] is not None and active("djmdMyTag", plan["tag_id"]):
+            return False
+        if any(active("djmdPlaylist", one["playlist_id"]) for one in plan["playlists"]):
+            return False
         for track in plan["tracks"]:
-            row = ro.execute(
-                "SELECT FolderPath, rb_local_deleted FROM djmdContent WHERE ID = ?",
-                (track["content_id"],),
-            ).fetchone()
-            if row is None:
-                return False
             if track["action"] == "delete_with_event":
-                if not int(row[1] or 0):
+                if active("djmdContent", track["content_id"]):
                     return False
-            else:
-                if int(row[1] or 0):
-                    return False
-                expected_path = (
-                    track["destination_path"]
-                    if track["action"] == "migrate_to_collection"
-                    else track["source_path"]
-                )
-                if expected_path and not paths_equal(
-                    row[0], expected_path, storage_root
+            elif track["action"] == "migrate_to_collection":
+                row = ro.execute(
+                    "SELECT FolderPath, rb_local_deleted FROM djmdContent WHERE ID = ?",
+                    (track["content_id"],),
+                ).fetchone()
+                # still played from the folder of the event
+                if row is not None and not int(row[1] or 0) and paths_equal(
+                    row[0], track["source_path"], storage_root
                 ):
                     return False
         return True
     finally:
         ro.close()
-
-
-def _atomic_restore(source: Path, destination: Path) -> None:
-    fd, temp_name = tempfile.mkstemp(prefix=".syncbox-restore-", dir=destination.parent)
-    os.close(fd)
-    temp = Path(temp_name)
-    try:
-        shutil.copy2(source, temp)
-        with temp.open("rb") as stream:
-            os.fsync(stream.fileno())
-        os.replace(temp, destination)
-        _fsync_directory(destination.parent)
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        raise
 
 
 def _restore_plan_support(plan: dict, db_path: Path, backup_path) -> None:
@@ -829,109 +916,112 @@ def _restore_plan_support(plan: dict, db_path: Path, backup_path) -> None:
         _assert_state(state, with_hash=True)
 
 
-def _restore_playlist_xml(plan: dict, db_path: Path, backup_path) -> None:
-    state = next(
-        (
-            item
-            for item in plan["validation"].get("support_files", [])
-            if item.get("role") == "playlist_xml"
-        ),
-        None,
-    )
-    if state is None:
-        return
-    current = _file_state(state["path"], with_hash=True)
-    expected = _expected_file_state(state)
-    if {key: current.get(key) for key in expected} == expected:
-        return
-    if not backup_path:
-        raise EventCleanupError(
-            "playlist XML needs restoration but no backup is recorded"
-        )
+def _still_played(db_path, files, storage_root) -> dict:
+    ro = open_readonly(db_path)
     try:
-        relative = (
-            Path(state["path"])
-            .resolve(strict=False)
-            .relative_to(db_path.parent.resolve(strict=False))
+        return entries_playing(
+            lambda sql, params: ro.execute(sql, params).fetchall(), files, storage_root
         )
-    except ValueError as exc:
-        raise EventCleanupError(
-            "playlist XML path escapes the database directory"
-        ) from exc
-    source = Path(backup_path) / "extra" / relative
-    if source.is_symlink() or not source.is_file():
-        raise EventCleanupError(f"playlist XML backup is missing: {source}")
-    _atomic_restore(source, Path(state["path"]))
+    finally:
+        ro.close()
 
 
-def _cleanup_planned_files(event, plan: dict, *, consent: bool) -> list[str]:
-    staging = (
-        Path(event["staging_dir"]).resolve(strict=False)
-        if event.get("staging_dir")
-        else None
+def _folder_files(staging: Path) -> list[Path]:
+    """Everything in the folder but what macOS leaves there, links included."""
+    return sorted(
+        path
+        for path in staging.rglob("*")
+        if not is_macos_litter(path) and (path.is_symlink() or not path.is_dir())
     )
-    cleanup_states = {
-        state["path"]: state for state in plan["validation"].get("cleanup_files", [])
+
+
+def _left(conn, db_path, storage_root, event, plan: dict) -> dict:
+    """What is left of the cleanup once Rekordbox is up to date, looked at again
+    now: days can pass between a cut and its end.
+
+    ``trash`` is what was agreed to and is still safe to take. ``keep`` stays in
+    the folder, each file with its reason, whatever the reviewed plan said."""
+    staging = event_staging(event, storage_root)
+    files = _folder_files(staging) if staging is not None and staging.is_dir() else []
+    planned = {
+        state["path"]: _expected_file_state(state)
+        for state in plan["validation"].get("cleanup_files", [])
+        if state["path"] in plan["expected_file_deletions"]
     }
-    ready = []
-    for value in plan["expected_file_deletions"]:
-        path = Path(value)
-        if staging is None or not _inside_staging(path, staging):
-            raise EventCleanupError(
-                f"planned cleanup path escapes event staging: {path}"
+    sources = _state_by_content(plan, "sources")
+    copies = {}  # two entries can play one file: each has its own copy
+    for track in plan["tracks"]:
+        if track["action"] == "migrate_to_collection":
+            copies.setdefault(track["source_path"], []).append(
+                (track["destination_path"], sources[track["content_id"]].get("sha256"))
             )
-        expected = cleanup_states.get(str(path))
-        if expected is None:
-            raise EventCleanupError(f"planned cleanup has no file state: {path}")
-        current = _file_state(path, with_hash=True)
-        if not current["exists"]:
-            continue
-        expected_state = _expected_file_state(expected)
-        if {key: current.get(key) for key in expected_state} != expected_state:
-            raise EventCleanupError(
-                f"planned cleanup file changed and was kept for recovery: {path}"
-            )
-        ready.append(path)
-    removed = []
-    for path in ready:
-        delete_file(path, consent_to_permanent_delete=consent)
-        removed.append(str(path))
-    if staging is not None and staging.is_dir():
-        for folder in sorted(
-            (path for path in staging.rglob("*") if path.is_dir()),
-            key=lambda path: len(path.parts),
-            reverse=True,
+    known = [path for path in files if str(path) in planned]
+    uses = outside_uses(conn, event["id"], {_same_name(path) for path in known})[1]
+    playing = _still_played(db_path, known, storage_root) if known else {}
+    trash, keep = [], []
+    for path in files:
+        found, used_by, reason = _file_id(path), [], None
+        if str(path) not in planned:
+            reason = "added"
+        elif found in playing:
+            reason = "used"
+        elif found in uses and str(path) not in copies:  # they follow a copy
+            reason, used_by = "used", uses[found]
+        elif any(
+            not digest or _file_state(copy, with_hash=True).get("sha256") != digest
+            for copy, digest in copies.get(str(path), ())
         ):
+            reason = "copy_missing"
+        else:
+            current = _file_state(path, with_hash=True)
+            expected = planned[str(path)]
+            if {key: current.get(key) for key in expected} != expected:
+                reason = "changed"
+        if reason:
+            keep.append({"path": str(path), "reason": reason, "used_by": used_by})
+        else:
+            trash.append(str(path))
+    return {"trash": trash, "keep": keep}
+
+
+def _cleanup_planned_files(event, left: dict, *, consent: bool) -> list[str]:
+    removed = []
+    for path in left["trash"]:
+        delete_file(Path(path), consent_to_permanent_delete=consent)
+        removed.append(path)
+    staging = Path(event["staging_dir"]) if event.get("staging_dir") else None
+    if staging is not None and staging.is_dir():
+        for path in staging.rglob("*"):
+            if is_macos_litter(path):
+                path.unlink(missing_ok=True)
+        folders = [path for path in staging.rglob("*") if path.is_dir() and not path.is_symlink()]
+        for folder in [*sorted(folders, key=lambda path: -len(path.parts)), staging]:
             try:
                 folder.rmdir()
             except OSError:
-                pass
-        try:
-            staging.rmdir()
-        except OSError:
-            remaining = [str(path) for path in _staging_files(staging)]
-            raise EventCleanupError(
-                "event deletion committed, but staging cleanup is incomplete: "
-                + ", ".join(remaining or [str(staging)])
-            )
+                pass  # what stays in it was named
     return removed
 
 
-def _plan_requires_rekordbox_guard(plan: dict) -> bool:
-    return bool(
-        plan.get("tag_id")
-        or plan.get("playlists")
-        or plan.get("validation", {}).get("support_files")
-        or any(
-            track.get("action") == "migrate_to_collection"
-            for track in plan.get("tracks", [])
-        )
-    )
-
-
-def _assert_guarded_cleanup(db_path: Path, plan: dict) -> None:
-    if _plan_requires_rekordbox_guard(plan):
+def _finish_deletion(
+    conn, db_path, storage_root, event, plan: dict, agreed: list, *, consent: bool
+) -> list[str]:
+    """Empty the folder, then forget the event. ``agreed`` is what the user was
+    told stays there: anything else asks to look again, with the event kept."""
+    if _writes_rekordbox(plan):
         assert_mutation_ready(db_path)
+    left = _left(conn, db_path, storage_root, event, plan)
+    if left["keep"] != agreed:
+        raise EventCleanupError(
+            "Rekordbox is up to date, but files of the event folder changed, are "
+            "used elsewhere, or lost their destination, and were kept: "
+            + ", ".join(one["path"] for one in left["keep"])
+        )
+    _relocate_source_provenance(conn, plan, {one["path"] for one in left["keep"]})
+    removed = _cleanup_planned_files(event, left, consent=consent)
+    conn.execute("DELETE FROM events WHERE id = ?", (event["id"],))
+    _release_backup(event.get("delete_backup"))
+    return removed
 
 
 def _support_files_match(plan: dict) -> bool:
@@ -943,43 +1033,21 @@ def _support_files_match(plan: dict) -> bool:
     return True
 
 
-def _verify_resume_files(plan: dict) -> None:
-    for state in plan["validation"].get("sources", []):
-        _assert_state(state, with_hash="sha256" in state)
-    for state in plan["validation"].get("cleanup_files", []):
-        _assert_state(state, with_hash=True)
-
-
-def _recover_precommit(event: dict, plan: dict, db_path: Path) -> None:
-    """Validate an interrupted plan without deleting ambiguous files."""
-    _assert_guarded_cleanup(db_path, plan)
-    phase = event.get("delete_phase")
-    if phase == "mutating":
-        _restore_plan_support(plan, db_path, event.get("delete_backup"))
-    elif not _support_files_match(plan):
-        raise EventMigrationError(
-            "interrupted event deletion has ambiguous support-file changes; "
-            "the event and every audio file were kept"
-        )
-    sources = _state_by_content(plan, "sources")
-    for track in plan["tracks"]:
-        if track["action"] != "migrate_to_collection":
-            continue
-        digest = sources[track["content_id"]].get("sha256")
-        if not digest:
-            raise EventMigrationError(
-                f"stored migration plan has no source digest: {track['content_id']}"
-            )
-        destination = Path(track["destination_path"])
-        destination_state = _file_state(destination, with_hash=True)
-        if destination_state["exists"] and (
-            destination_state.get("kind") != "file"
-            or destination_state.get("sha256") != digest
-        ):
-            raise EventMigrationError(
-                "interrupted migration destination is ambiguous and was kept: "
-                f"{destination}"
-            )
+def _undo_partial_write(conn, event: dict, plan: dict, db_path: Path) -> None:
+    """A cut inside the write leaves the database as it was, but maybe not the
+    analysis files, written before its commit. As long as the database did not
+    move, any difference is ours. Otherwise they are left alone: the new plan
+    writes them again."""
+    if (
+        event.get("delete_phase") == "mutating"
+        and not _support_files_match(plan)
+        and fingerprint(db_path) == _fingerprint_tuple(plan["fingerprint"])
+    ):
+        assert_mutation_ready(db_path)
+        try:
+            _restore_plan_support(plan, db_path, event.get("delete_backup"))
+        except (EventMigrationError, OSError) as error:
+            log.warning("Analysis files not restored (%s)", type(error).__name__)
 
 
 def _assert_event_tag_exclusive(conn, event: dict) -> None:
@@ -1034,91 +1102,81 @@ def delete_event(
     db_path = Path(db_path)
     backups_root = Path(backups_root)
 
+    stored = json.loads(event["delete_plan"]) if event.get("delete_plan") else None
+    # Read in Rekordbox, never trusted from a state a cut may have left unwritten.
+    committed = stored is not None and _db_plan_committed(db_path, stored, storage_root)
+
     if dry_run:
-        stored = json.loads(event["delete_plan"]) if event.get("delete_plan") else None
-        if stored:
-            return stored
+        if committed:
+            return {
+                **stored,
+                "resume": "cleanup",
+                "left": _left(conn, db_path, storage_root, event, stored),
+            }
+        if stored and event.get("delete_phase") not in ("mutating", "committed"):
+            # The write never began: the event is whole again. The copies made
+            # for it are found and reused.
+            _clear_delete_state(conn, event["id"])
+            _release_backup(event.get("delete_backup"))
         _assert_event_tag_exclusive(conn, event)
-        preview = read_plan(db_path, event, storage_root)
-        preview["unresolved"] = _unresolved_issues(conn, event, preview)
-        return preview
+        fresh = _fresh_plan(conn, db_path, event, storage_root)
+        return {**fresh, "resume": "retry"} if stored else fresh
 
     if not isinstance(plan, dict):
         raise ValueError("event deletion execution requires the exact preview plan")
-    if plan.get("plan_version") != DELETE_PLAN_VERSION:
+    # said to the user, not part of what is stored
+    agreed = (plan.get("left") or {}).get("keep") or []
+    plan = {key: value for key, value in plan.items() if key not in ("resume", "left")}
+    if plan.get("plan_version") not in (1, DELETE_PLAN_VERSION):
         raise ValueError("unsupported event deletion plan version")
     if int(plan.get("event_id", -1)) != int(event["id"]):
         raise ValueError("event deletion plan targets a different event")
     if plan.get("unresolved"):
         raise ValueError("event deletion has unresolved cases")
 
-    stored = json.loads(event["delete_plan"]) if event.get("delete_plan") else None
-    if stored is not None and stored != plan:
-        raise StaleSnapshotError(
-            "another event deletion plan is already in progress; reopen the preview"
-        )
-    committed = bool(event.get("delete_committed"))
-    resuming = False
-    if stored is not None and not committed:
-        committed = _db_plan_committed(db_path, stored, storage_root)
-        if committed:
-            try:
-                conn.execute(
-                    "UPDATE events SET delete_committed = 1, "
-                    "delete_phase = 'committed' WHERE id = ?",
-                    (event["id"],),
-                )
-            except BaseException as error:
-                raise EventCleanupError(
-                    "Rekordbox deletion committed, but Syncbox could not record "
-                    "the cleanup state; retry with the same preview"
-                ) from error
-        else:
-            _assert_event_tag_exclusive(conn, event)
-            if fingerprint(db_path) != _fingerprint_tuple(plan["fingerprint"]):
-                raise StaleSnapshotError(
-                    "master.db changed after the interrupted event deletion; "
-                    "sources and destinations were kept"
-                )
-            _verify_resume_files(plan)
-            _recover_precommit(event, stored, db_path)
-            resuming = True
     if committed:
-        if not _db_plan_committed(db_path, plan, storage_root):
-            raise EventCleanupError(
-                "stored event deletion state does not match Rekordbox; cleanup was not run"
+        if stored != plan:
+            raise StaleSnapshotError(
+                "another event deletion plan is already in progress; reopen the preview"
             )
-        _assert_guarded_cleanup(db_path, plan)
-        _verify_migration_destinations(plan)
-        _restore_playlist_xml(plan, db_path, event.get("delete_backup"))
-        _relocate_source_provenance(conn, plan)
-        removed = _cleanup_planned_files(
-            event, plan, consent=consent_to_permanent_delete
+        try:
+            conn.execute(
+                "UPDATE events SET delete_committed = 1, "
+                "delete_phase = 'committed' WHERE id = ?",
+                (event["id"],),
+            )
+        except BaseException as error:
+            raise EventCleanupError(
+                "Rekordbox deletion committed, but Syncbox could not record "
+                "the cleanup state; retry with the same preview"
+            ) from error
+        removed = _finish_deletion(
+            conn, db_path, storage_root, event, plan, agreed,
+            consent=consent_to_permanent_delete,
         )
-        conn.execute("DELETE FROM events WHERE id = ?", (event["id"],))
-        _release_backup(event.get("delete_backup"))
         return {
             **plan,
             "dry_run": False,
             "deleted_event": True,
             "removed_files": removed,
+            "kept_files": agreed,
             "cleanup_only": True,
         }
 
-    if not resuming:
-        _assert_event_tag_exclusive(conn, event)
-        fresh = read_plan(db_path, event, storage_root)
-        fresh["unresolved"] = _unresolved_issues(conn, event, fresh)
-        if fresh != plan:
-            _clear_delete_state(conn, event["id"])
-            raise StaleSnapshotError(
-                "the event deletion preview is stale; reopen it before deleting"
-            )
-        conn.execute(
-            "UPDATE events SET delete_plan = ?, delete_backup = NULL, "
-            "delete_committed = 0, delete_phase = 'planned' WHERE id = ?",
-            (json.dumps(plan, sort_keys=True, separators=(",", ":")), event["id"]),
+    # Nothing was written, even if a first try was cut: the plan is made again on
+    # what is there now, never replayed.
+    if stored:
+        _undo_partial_write(conn, event, stored, db_path)
+    _assert_event_tag_exclusive(conn, event)
+    if _fresh_plan(conn, db_path, event, storage_root) != plan:
+        raise StaleSnapshotError(
+            "the event deletion preview is stale; reopen it before deleting"
         )
+    conn.execute(
+        "UPDATE events SET delete_plan = ?, delete_backup = NULL, "
+        "delete_committed = 0, delete_phase = 'planned' WHERE id = ?",
+        (json.dumps(plan, sort_keys=True, separators=(",", ":")), event["id"]),
+    )
 
     sources = _state_by_content(plan, "sources")
     created_destinations = []
@@ -1133,9 +1191,7 @@ def delete_event(
                 continue
             try:
                 destination, created, digest = _copy_migration(
-                    track,
-                    sources[track["content_id"]],
-                    resume_existing=resuming,
+                    track, sources[track["content_id"]]
                 )
             except BaseException as exc:
                 raise EventMigrationError(
@@ -1148,8 +1204,7 @@ def delete_event(
             (event["id"],),
         )
         backup_files = _verify_precommit_files(plan)
-        needs_mutation = plan["tag_id"] is not None or bool(plan["playlists"])
-        if needs_mutation:
+        if _writes_rekordbox(plan):
 
             def remember_backup(path):
                 pin_backup(path)
@@ -1184,7 +1239,7 @@ def delete_event(
             try:
                 commit_detected = _db_plan_committed(db_path, plan, storage_root)
             except BaseException as detection_error:
-                raise EventCleanupError(
+                raise EventDeletionUncertain(
                     "event deletion outcome is uncertain; sources and migration "
                     "destinations were kept for an exact retry"
                 ) from detection_error
@@ -1205,7 +1260,7 @@ def delete_event(
         restore_error = None
         if backup_paths:
             try:
-                _assert_guarded_cleanup(db_path, plan)
+                assert_mutation_ready(db_path)
                 _restore_plan_support(plan, db_path, backup_paths[-1])
             except BaseException as exc:
                 restore_error = exc
@@ -1245,15 +1300,10 @@ def delete_event(
         ) from error
 
     cache.invalidate()
-    event = _get_event(conn, event["id"])
-    backup_path = event.get("delete_backup") if event else None
-    _assert_guarded_cleanup(db_path, plan)
-    _verify_migration_destinations(plan)
-    _restore_playlist_xml(plan, db_path, backup_path)
-    _relocate_source_provenance(conn, plan)
-    removed = _cleanup_planned_files(event, plan, consent=consent_to_permanent_delete)
-    conn.execute("DELETE FROM events WHERE id = ?", (event["id"],))
-    _release_backup(backup_path)
+    removed = _finish_deletion(
+        conn, db_path, storage_root, _get_event(conn, event["id"]), plan, [],
+        consent=consent_to_permanent_delete,
+    )
     return {
         **plan,
         "dry_run": False,
@@ -1263,12 +1313,18 @@ def delete_event(
     }
 
 
-def _relocate_source_provenance(conn, plan):
+def _relocate_source_provenance(conn, plan, kept=()):
     from syncbox.source_identity import relocate_provenance
     for track in plan["tracks"]:
-        if track["action"] == "migrate_to_collection":
+        if track["action"] == "migrate_to_collection" and track["source_path"] not in kept:
             relocate_provenance(conn, track["source_path"], track["destination_path"],
                                 collection_content_id=track["content_id"])
+            # a file used in place by another event, with no proof of its source
+            for table in ("event_tracks", "library_tracks"):
+                conn.execute(
+                    f"UPDATE {table} SET staging_file_path = ? WHERE staging_file_path = ?",
+                    (track["destination_path"], track["source_path"]),
+                )
 
 
 def _get_event(conn, event_id):
@@ -1276,7 +1332,14 @@ def _get_event(conn, event_id):
     return dict(row) if row is not None else None
 
 
-def _unresolved_issues(conn, event, plan: dict) -> list[dict]:
+def _fresh_plan(conn, db_path, event, storage_root) -> dict:
+    uses = outside_uses(conn, event["id"])
+    plan = read_plan(db_path, event, storage_root, uses)
+    plan["unresolved"] = _unresolved_issues(conn, event, plan, uses[1])
+    return plan
+
+
+def _unresolved_issues(conn, event, plan: dict, used_files: dict) -> list[dict]:
     """Every blocker the preview can already prove, not only active jobs.
 
     A retained track whose source is missing or not a regular file would
@@ -1310,6 +1373,27 @@ def _unresolved_issues(conn, event, plan: dict) -> list[dict]:
                 "resolution_options": ["relink_in_rekordbox", "remove_from_rekordbox"],
             }
         )
+    # A file another event is about to send has no entry to move with: it goes
+    # to the Collection only once Rekordbox plays it.
+    moved = {
+        _file_id(track["source_path"])
+        for track in plan.get("tracks", [])
+        if track["action"] == "migrate_to_collection"
+    }
+    for path in plan.get("expected_file_deletions", []):
+        found = _file_id(path)
+        if found in used_files and found not in moved:
+            issues.append(
+                {
+                    "id": f"used_elsewhere-{path}",
+                    "kind": "used_elsewhere",
+                    "title": Path(path).name,
+                    "artist": None,
+                    "used_by": used_files[found],
+                    "source_path": path,
+                    "resolution_options": ["send_there", "remove_there"],
+                }
+            )
     return issues
 
 

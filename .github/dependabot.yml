@@ -1,6 +1,21 @@
+# One pull request a month for each kind of dependency. Security updates come
+# at once, on their own. When the licence test fails, the inventory must be
+# written again: sidecar/.venv/bin/python scripts/generate_release_licenses.py
 version: 2
 updates:
   - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/setup"]
+    schedule: { interval: monthly }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: npm
     directory: /
-    schedule:
-      interval: weekly
+    schedule: { interval: monthly }
+    groups: { npm: { patterns: ["*"] } }
+  - package-ecosystem: cargo
+    directory: /shell/src-tauri
+    schedule: { interval: monthly }
+    groups: { cargo: { patterns: ["*"] } }
+  - package-ecosystem: uv
+    directories: ["/sidecar", "/optional-component", "/web-audio-component"]
+    schedule: { interval: monthly }
+    groups: { python: { patterns: ["*"] } }

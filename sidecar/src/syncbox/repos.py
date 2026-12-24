@@ -1,9 +1,8 @@
 """Thin data access over the app DB (SPEC-UNIFIED 4/5.6, migration 0002).
 
 Plain SQL over the manual-transaction sqlite3 connection from
-appdb.open_app_db - no ORM. Multi-statement writes use explicit
-BEGIN/COMMIT (same pattern as settings.update); single statements ride
-autocommit. Tags/stats are JSON-encoded TEXT columns, decoded on read.
+appdb.open_app_db. Multi-statement writes use explicit transactions.
+Tags/stats are JSON-encoded TEXT columns, decoded on read.
 
 Load-bearing rules owned here:
 - add_source validates the Spotify playlist id SHAPE (22 base62 chars);
@@ -16,6 +15,7 @@ Load-bearing rules owned here:
 import json
 import re
 import sqlite3
+from contextlib import contextmanager
 
 _PLAYLIST_ID = re.compile(r"^[0-9A-Za-z]{22}$")
 
@@ -39,6 +39,24 @@ _TRACK_COLUMNS = (
     "tags",
     "prior_status",
 )
+
+
+@contextmanager
+def transaction(conn):
+    """Commit a unit of work, or join the caller's transaction if nested.
+
+    SQLite resolves identical savepoint names from innermost to outermost.
+    Releasing an inner savepoint never commits the outer transaction.
+    """
+    conn.execute("SAVEPOINT syncbox_write")
+    try:
+        yield
+        conn.execute("RELEASE syncbox_write")
+    except BaseException:
+        if conn.in_transaction:  # SQLite rolls some I/O failures back itself.
+            conn.execute("ROLLBACK TO syncbox_write")
+            conn.execute("RELEASE syncbox_write")
+        raise
 
 
 def _row_to_dict(row: sqlite3.Row, json_fields=("tags",)) -> dict:
@@ -68,7 +86,7 @@ def add_source(
             (spotify_playlist_id, name, json.dumps(list(tags)), cover_url),
         )
     except sqlite3.IntegrityError as exc:
-        raise ValueError(f"playlist {spotify_playlist_id} is already followed") from exc
+        raise ValueError("playlist_followed") from exc
     return get_source(conn, cursor.lastrowid)
 
 
@@ -78,7 +96,11 @@ def get_source(conn, source_id: int) -> dict | None:
 
 
 def list_sources(conn) -> list[dict]:
-    rows = conn.execute("SELECT * FROM sources ORDER BY id").fetchall()
+    rows = conn.execute(
+        "SELECT s.*, (SELECT MAX(finished_at) FROM sync_runs r "
+        "             WHERE r.source_id = s.id) AS last_synced_at "
+        "FROM sources s ORDER BY s.id"
+    ).fetchall()
     return [_row_to_dict(r) for r in rows]
 
 
@@ -110,14 +132,13 @@ def remove_source(conn, source_id: int) -> None:
 
 
 def replace_source_tracks(conn, source_id: int, rows: list[dict]) -> None:
-    """Upsert the full post-sync state for one source, one transaction.
+    """Upsert post-sync rows of one source, one transaction.
 
     Row keys follow the library_tracks columns; missing keys default to
     NULL. Keyed on (source_id, spotify_track_id), so existing row ids are
     stable across syncs.
     """
-    conn.execute("BEGIN")
-    try:
+    with transaction(conn):
         for row in rows:
             values = {column: row.get(column) for column in _TRACK_COLUMNS}
             values["tags"] = json.dumps(list(values["tags"] or []))
@@ -132,10 +153,6 @@ def replace_source_tracks(conn, source_id: int, rows: list[dict]) -> None:
                 """,
                 (source_id, *values.values()),
             )
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
 
 
 def list_source_tracks(conn, source_id: int) -> list[dict]:
@@ -143,6 +160,21 @@ def list_source_tracks(conn, source_id: int) -> list[dict]:
         "SELECT * FROM library_tracks WHERE source_id = ? ORDER BY id", (source_id,)
     ).fetchall()
     return [_row_to_dict(r) for r in rows]
+
+
+def list_tracks(conn) -> list[dict]:
+    rows = conn.execute("SELECT * FROM library_tracks ORDER BY source_id, id")
+    return [_row_to_dict(r) for r in rows]
+
+
+def retag_tracks(conn, source_id: int, old_tags, new_tags) -> None:
+    """New default tags reach the source's tracks, except those the user tagged
+    by hand (their tags differ from the default)."""
+    conn.execute(
+        "UPDATE library_tracks SET tags = ?, updated_at = datetime('now') "
+        "WHERE source_id = ? AND tags = ?",
+        (json.dumps(list(new_tags)), source_id, json.dumps(list(old_tags))),
+    )
 
 
 def get_track(conn, track_id: int) -> dict | None:
@@ -243,27 +275,3 @@ def list_dismissed_groups(conn) -> set[str]:
     consumes."""
     rows = conn.execute("SELECT group_key FROM dismissed_duplicate_groups").fetchall()
     return {r["group_key"] for r in rows}
-
-
-# --- untagged patterns ------------------------------------------------------------
-
-
-def add_untagged_pattern(conn, pattern: str) -> int:
-    """User-configurable junk pattern (D7). Must compile as a regex - a bad
-    pattern must fail here, not crash the untagged scan later."""
-    if not pattern or not pattern.strip():
-        raise ValueError("pattern must not be empty")
-    re.compile(pattern)  # raises re.error on an invalid pattern
-    cursor = conn.execute(
-        "INSERT INTO untagged_patterns (pattern) VALUES (?)", (pattern,)
-    )
-    return cursor.lastrowid
-
-
-def list_untagged_patterns(conn) -> list[dict]:
-    rows = conn.execute("SELECT * FROM untagged_patterns ORDER BY id").fetchall()
-    return [dict(r) for r in rows]
-
-
-def remove_untagged_pattern(conn, pattern_id: int) -> None:
-    conn.execute("DELETE FROM untagged_patterns WHERE id = ?", (pattern_id,))

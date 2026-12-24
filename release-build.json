@@ -2,56 +2,49 @@
   "base_python": {
     "build": [
       "main",
-      "Jan 27 2026 23:32:07"
+      "Dec  1 2026 15:46:37"
     ],
-    "distribution": "cpython-3.14.2-macos-aarch64-none",
-    "openssl": "OpenSSL 3.5.5 27 Jan 2026",
-    "pyinstaller": "6.21.0",
-    "python": "3.14.2",
-    "sqlite": "3.50.4",
+    "distribution": "cpython-3.14.10-macos-aarch64-none",
+    "openssl": "OpenSSL 3.5.10 1 Dec 2026",
+    "pyinstaller": "6.22.3",
+    "python": "3.14.10",
+    "sqlite": "3.54.1",
     "zlib": "1.2.12"
   },
   "optional_python": {
     "build": [
       "main",
-      "Jan 27 2026 23:31:20"
+      "Dec  1 2026 15:46:40"
     ],
-    "distribution": "cpython-3.13.11-macos-aarch64-none",
-    "openssl": "OpenSSL 3.5.5 27 Jan 2026",
-    "pillow": "10.4.0",
-    "pyinstaller": "6.21.0",
-    "python": "3.13.11",
-    "sqlite": "3.50.4",
+    "distribution": "cpython-3.13.18-macos-aarch64-none",
+    "openssl": "OpenSSL 3.5.10 1 Dec 2026",
+    "pyinstaller": "6.22.3",
+    "python": "3.13.18",
+    "sqlite": "3.54.1",
     "zlib": "1.2.12"
   },
   "python_build_standalone": {
-    "base_archive": "cpython-3.14.2+20260127-aarch64-apple-darwin-install_only_stripped.tar.gz",
-    "base_archive_sha256": "2f82ed0cf902c8a2863a3fc5864909645c761e4e0a96525850c9ef8f7e3b79e7",
-    "optional_archive": "cpython-3.13.11+20260127-aarch64-apple-darwin-install_only_stripped.tar.gz",
-    "optional_archive_sha256": "718a87bf84d81cb81355488ca37be1f66c2252304be2090721016948de96e7ca",
-    "release": "20260127",
-    "source_archive_sha256": "9c1fe39cfabe451f4ed2643894ecaf81270c01260ffed63e148d7b6b2f2b8483"
+    "base_archive": "cpython-3.14.10+20261201-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "base_archive_sha256": "3106ec6408d5b9ebbb759ca09a1206e5191223d571af57de5fb34fe8c30fa703",
+    "optional_archive": "cpython-3.13.18+20261201-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "optional_archive_sha256": "268742d897c489ab565f7d6d00079ddf27cf5960abae4901dfb9abe51a774474",
+    "release": "20261201",
+    "source_archive_sha256": "5de0c386507f65a9bc1c406540d1f5ce00b0ecf01f0e75dcd2fb19b32251795e"
   },
   "release": {
     "source_date_epoch_basis": "versioned-release-metadata",
-    "source_date_epoch_utc": "2026-10-09T00:00:00Z",
-    "version": "0.10.0"
+    "source_date_epoch_utc": "2026-12-24T00:00:00Z",
+    "version": "0.11.0"
   },
   "schema": 1,
-  "source_date_epoch": 1791504000,
+  "source_date_epoch": 1798070400,
   "toolchain": {
-    "apple_clang": "Apple clang version 21.0.0 (clang-2100.0.123.102)",
-    "apple_ld": "@(#)PROGRAM:ld PROJECT:ld-1266.8",
     "architecture": "arm64",
-    "cargo": "cargo 1.96.1 (356927216 2026-06-26)",
-    "developer_dir": "/Library/Developer/CommandLineTools",
-    "macos_build": "25F84",
-    "macos_sdk": "26.4.1",
-    "macos_sdk_path": "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
-    "node": "v24.13.0",
-    "pnpm": "10.29.3",
-    "rustc": "rustc 1.96.1 (31fca3adb 2026-06-26)",
-    "tauri_cli": "tauri-cli 2.11.4",
-    "uv": "uv 0.9.28 (0e1351e40 2026-01-29)"
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "node": "v24.24.0",
+    "pnpm": "12.30.1",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "tauri_cli": "tauri-cli 2.13.1",
+    "uv": "uv 0.13.12"
   }
 }

@@ -27,16 +27,15 @@ live "already played" view crash-proof.
 """
 
 import json
+import time
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 
 from syncbox.rb import open_readonly
 from syncbox.safety.mutate import fingerprint
 
-# NotConnectedError stays re-exported: refresh() callers and tests raise it
-# through this module when simulating a disconnected Spotify client.
 from syncbox.spotify import (
-    NotConnectedError,
     resolve_track_meta,
     scrub_obfuscated,
     spotify_id_from_path,
@@ -142,31 +141,49 @@ def ingest(conn, rb_rows) -> int:
     return conn.execute("SELECT COUNT(*) FROM plays").fetchone()[0] - before
 
 
-def resolve_spotify_titles(conn, client, transport=None, *, lock=None, current=lambda: True) -> int:
+def _due(asked: dict, track_id: str, attempts: int) -> bool:
+    """The history is read every 30 seconds, and Spotify may never know a track:
+    each failure doubles the wait, up to a day."""
+    last = asked.get(track_id)
+    return last is None or time.monotonic() - last >= min(30 * 2 ** min(attempts, 12), 86_400)
+
+
+def resolve_spotify_titles(
+    conn, client, transport=None, *, lock=None, current=lambda: True, asked: dict | None = None
+) -> int:
     """Fill title/artist of Spotify-in-Rekordbox plays through the shared
     spotify.resolve_track_meta ladder: an API result carries an artist and
     fills both fields (completing artist-less oEmbed rows later); a
     title-only oEmbed result fills title-less rows and nothing else.
-    Best-effort throughout; unresolved rows retry on a later refresh."""
+    Best-effort throughout; unresolved rows retry on a later refresh, further
+    and further apart when ``asked`` remembers the last time of each."""
+    asked = {} if asked is None else asked
     # Least-attempted IDs first, including failures. Title-less rows win ties,
     # but unavailable titles must not starve later titles or missing artists.
     with lock or nullcontext():
         if not current():
             return 0
-        pending = {
+        waiting = {
             row["spotify_track_id"]: row["attempts"]
             for row in conn.execute(
                 "SELECT spotify_track_id, MAX(spotify_metadata_attempts) AS attempts FROM plays "
-                "WHERE spotify_track_id IS NOT NULL AND (title IS NULL OR artist IS NULL) "
+                # without a session only titles can be found: asking again for
+                # an artist would never end
+                "WHERE spotify_track_id IS NOT NULL AND (title IS NULL OR (artist IS NULL AND ?)) "
                 "GROUP BY spotify_track_id "
-                "ORDER BY attempts, MIN(title IS NOT NULL), spotify_track_id LIMIT 50"
+                "ORDER BY attempts, MIN(title IS NOT NULL), spotify_track_id",
+                (client is not None,),
             )
         }
+    pending = dict(islice(
+        ((track, attempts) for track, attempts in waiting.items() if _due(asked, track, attempts)), 50
+    ))
     if not pending:
         return 0
     resolved = 0
     attempted = set()
     meta = resolve_track_meta(pending, client, transport=transport, on_attempt=attempted.add)
+    asked.update(dict.fromkeys(attempted, time.monotonic()))
     with lock or nullcontext():
         if not current():
             return 0
@@ -254,9 +271,9 @@ def _cluster(plays: list[dict]) -> list[dict]:
 
 
 def rebuild(conn) -> None:
-    """Recompute performances from plays; name/hidden survive through the
-    anchor (first play UUID). ponytail: full recluster every time - 6.5k plays
-    take ~50 ms; make it incremental only if the archive grows 100x."""
+    """Recompute performances from plays; what the user typed survives through
+    the anchor (first play UUID). Full recluster every time: 6.5k plays take
+    ~50 ms; make it incremental only if the archive grows 100x."""
     plays = [
         dict(row)
         for row in conn.execute(
@@ -268,10 +285,28 @@ def rebuild(conn) -> None:
     conn.execute("BEGIN")
     try:
         anchors = []
+        # should two become one: the one the user named or starred first, then
+        # one that shows, or a long set would vanish behind a short hidden one
+        known = [
+            row[0]
+            for row in conn.execute(
+                "SELECT anchor_uuid FROM performances"
+                " ORDER BY name IS NULL, favorite DESC, hidden, id"
+            )
+        ]
         for cluster in clusters:
             rows = cluster["plays"]
             anchor = rows[0]["uuid"]
             anchors.append(anchor)
+            # plays synced late can start a set earlier than it was known to, or
+            # join two sets: the row the user cares about gets the new anchor
+            uuids = {play["uuid"] for play in rows}
+            before = next((one for one in known if one in uuids), anchor)
+            if before != anchor:
+                conn.executemany(
+                    "UPDATE performances SET anchor_uuid = ? WHERE anchor_uuid = ?",
+                    [(f"joined:{anchor}", anchor), (anchor, before)],
+                )
             conn.execute(
                 "INSERT INTO performances (anchor_uuid, started_at, ended_at,"
                 " track_count, session_count, cuts, bulk_import, updated_at)"
@@ -300,8 +335,7 @@ def rebuild(conn) -> None:
                 "UPDATE plays SET performance_id = ? WHERE uuid = ?",
                 [(performance_id, p["uuid"]) for p in rows],
             )
-        # ponytail: a late-merging session can steal a cluster's anchor; the
-        # orphaned row (and its custom name) is dropped rather than re-matched
+        # What is left was swallowed by a set that already had its own row.
         placeholders = ",".join("?" for _ in anchors) or "''"
         conn.execute(
             f"DELETE FROM performances WHERE anchor_uuid NOT IN ({placeholders})",
@@ -331,9 +365,9 @@ def list_performances(conn, include_hidden=False) -> list[dict]:
     rows = [
         dict(row)
         for row in conn.execute(
-            "SELECT id, anchor_uuid, name, hidden, started_at, ended_at,"
+            "SELECT id, anchor_uuid, name, hidden, favorite, played_on, started_at, ended_at,"
             " track_count, session_count, cuts, bulk_import FROM performances"
-            " ORDER BY started_at DESC"
+            " ORDER BY COALESCE(played_on, started_at) DESC"
         )
     ]
     for row in rows:
@@ -354,7 +388,7 @@ def list_performances(conn, include_hidden=False) -> list[dict]:
 
 def get_performance(conn, performance_id: int) -> dict:
     row = conn.execute(
-        "SELECT id, anchor_uuid, name, hidden, started_at, ended_at,"
+        "SELECT id, anchor_uuid, name, hidden, favorite, played_on, started_at, ended_at,"
         " track_count, session_count, cuts, bulk_import FROM performances WHERE id = ?",
         (performance_id,),
     ).fetchone()
@@ -363,7 +397,40 @@ def get_performance(conn, performance_id: int) -> dict:
     performance = dict(row)
     performance["cuts"] = json.loads(performance.pop("cuts"))
     performance["tracks"] = performance_tracks(conn, performance_id)
+    performance["event"] = played_event(conn, performance_id)
     return performance
+
+
+# Measured on the owner's 12 named gigs (Dec 2026): this rule finds the right
+# event for 7 of the 8 gigs that had one and proposes none for the others
+# without a match; "the last event applied before the gig" is right 5 times
+# out of 10, and is meaningless for USB imports.
+EVENT_MIN_PLAYED = 10
+EVENT_MIN_SHARE = 0.25
+
+
+def played_event(conn, performance_id: int) -> dict | None:
+    """The event this performance was: the one most of whose tracks were
+    played. {id, name, played, total}, or None when nothing is convincing."""
+    row = conn.execute(
+        "SELECT e.id, e.name, COUNT(DISTINCT p.content_id) AS played,"
+        " (SELECT COUNT(DISTINCT content_id) FROM event_tracks"
+        "  WHERE event_id = e.id AND status IN ('applied', 'matched')) AS total"
+        " FROM plays p"
+        " JOIN event_tracks t ON t.content_id = p.content_id"
+        "  AND t.status IN ('applied', 'matched')"
+        " JOIN events e ON e.id = t.event_id"
+        " WHERE p.performance_id = ?"
+        " GROUP BY e.id ORDER BY played DESC, total LIMIT 1",
+        (performance_id,),
+    ).fetchone()
+    if (
+        row is None
+        or row["played"] < EVENT_MIN_PLAYED
+        or row["played"] < row["total"] * EVENT_MIN_SHARE
+    ):
+        return None
+    return dict(row)
 
 
 def performance_tracks(conn, performance_id: int) -> list[dict]:
@@ -378,40 +445,38 @@ def performance_tracks(conn, performance_id: int) -> list[dict]:
     ]
 
 
-def export_plan(tracks, content_states) -> tuple[list[dict], int]:
-    """Ordered export slots, first occurrence wins (Rekordbox refuses the
-    same track twice in one playlist). content_states maps content_id ->
-    {"deleted": bool, "spotify": bool}. Actions:
+def export_plan(tracks, content_states, links) -> list[dict]:
+    """What the export does with each play, in the order of the set. A track
+    played twice is there twice. content_states maps content_id ->
+    {"deleted": bool, "spotify": bool}, links is what spotify_links found.
     - "keep": content is active, straight into the playlist;
     - "revive": soft-deleted SPOTIFY content - Rekordbox soft-deletes
       streaming rows after playback, reactivating restores the reference;
-    - "missing": local file gone (or content row gone entirely) - the
-      caller may still recover it as a streaming reference through the
-      Syncbox spotify_links mapping (owner request 17/07).
-    Returns (slots, duplicates)."""
-    slots, seen = [], set()
-    duplicates = 0
+    - "stream": local file gone, but Syncbox remembers which Spotify track it
+      came from: a streaming reference, no audio (owner request 17/07). The
+      plan names that track, for what is written to be what was reviewed;
+    - "missing": nothing left to point at, the play stays out."""
+    plan = []
     for track in tracks:
-        content_id = track.get("content_id")
-        if content_id in seen:
-            duplicates += 1
-            continue
-        if content_id:
-            seen.add(content_id)
-        state = content_states.get(content_id) if content_id else None
-        if state is None or (state["deleted"] and not state["spotify"]):
-            slots.append({"content_id": content_id, "action": "missing"})
-        elif state["deleted"]:
-            slots.append({"content_id": content_id, "action": "revive"})
+        content_id = track["content_id"]
+        state = content_states.get(content_id)
+        if state and not state["deleted"]:
+            action = "keep"
+        elif state and state["spotify"]:
+            action = "revive"
         else:
-            slots.append({"content_id": content_id, "action": "keep"})
-    return slots, duplicates
+            action = "stream" if content_id in links else "missing"
+        plan.append({"uuid": track["uuid"], "content_id": content_id, "action": action})
+        if action == "stream":
+            plan[-1]["spotify_track_id"] = links[content_id][0]
+    return plan
 
 
 def spotify_links(conn, content_ids) -> dict:
     """content_id -> (spotify_track_id, duration_ms) from Syncbox's own
     event/library mappings - the deterministic memory of which Spotify track
-    a locally-deleted file came from. Event rows win over library rows."""
+    a locally-deleted file came from. Event rows win over library rows, then
+    the latest one: the same answer each time it is asked."""
     if not content_ids:
         return {}
     placeholders = ",".join("?" for _ in content_ids)
@@ -420,7 +485,7 @@ def spotify_links(conn, content_ids) -> dict:
         for content_id, track_id, duration in conn.execute(
             f"SELECT content_id, spotify_track_id, duration_ms FROM {table}"
             f" WHERE content_id IN ({placeholders})"
-            f" AND spotify_track_id IS NOT NULL",
+            f" AND spotify_track_id IS NOT NULL ORDER BY id",
             list(content_ids),
         ):
             links[str(content_id)] = (track_id, duration)
@@ -432,7 +497,7 @@ def live_status(conn, now=None) -> dict:
     This is the crash-proof 'already played tonight' view."""
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     row = conn.execute(
-        "SELECT id, name, hidden, started_at, ended_at, track_count,"
+        "SELECT id, name, hidden, favorite, played_on, started_at, ended_at, track_count,"
         " session_count, cuts, bulk_import FROM performances ORDER BY ended_at DESC LIMIT 1"
     ).fetchone()
     if row is None:

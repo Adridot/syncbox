@@ -1,104 +1,105 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { afterEach, expect, test, vi } from 'vitest'
 
+import { show } from '../../__tests__/engine'
 import { i18n } from '../../i18n'
+import { useDownloadsStore } from '../../stores/downloads'
 import { useJobsStore } from '../../stores/jobs'
 import { useStatusStore } from '../../stores/status'
-import JobRow from '../JobRow.vue'
+import MenuButton from '../MenuButton.vue'
 import ModalShell from '../ModalShell.vue'
-import QualityBadge from '../QualityBadge.vue'
-import RbGuardBanner from '../RbGuardBanner.vue'
-import StatusBadge from '../StatusBadge.vue'
+import TitleBar from '../TitleBar.vue'
 
-let pinia: ReturnType<typeof createPinia>
-beforeEach(() => {
-  pinia = createPinia()
-  setActivePinia(pinia)
-})
 afterEach(() => vi.unstubAllGlobals())
 
-const global = () => ({ global: { plugins: [i18n, pinia] } })
+const key = (name: string, shiftKey = false) =>
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: name, shiftKey, cancelable: true }))
 
-test('ModalShell closes on esc and backdrop click, not on inner click', async () => {
-  const wrapper = mount(ModalShell, {
-    ...global(),
-    attrs: { 'aria-labelledby': 'modal-title' },
-    slots: { default: '<h2 id="modal-title">Title</h2><p class="inner">content</p>' },
-    attachTo: document.body,
-  })
-  const backdrop = document.body.querySelector('.backdrop') as HTMLElement
-  const modal = document.body.querySelector('.modal') as HTMLElement
-  const inner = document.body.querySelector('.inner') as HTMLElement
+test('a sidebar menu stays inside the window and can realign on the next opening', async () => {
+  const wrapper = await show(MenuButton, { label: 'More' })
+  const trigger = wrapper.get('button').element
+  const menu = wrapper.get<HTMLElement>('[role="menu"]').element
+  function open(right: number) {
+    trigger.getBoundingClientRect = () => new DOMRect(right - 28, 52, 28, 28)
+    menu.getBoundingClientRect = () => new DOMRect(right - 230, 84, 230, 42)
+    for (const type of ['beforetoggle', 'toggle'])
+      menu.dispatchEvent(Object.assign(new Event(type), { newState: 'open' }))
+  }
+  open(150)
+  expect(menu.style.left).toBe('8px')
+  expect(menu.style.right).toBe('auto')
+  open(500)
+  expect(menu.style.left).toBe('auto')
+  expect(menu.style.right).toBe(`${window.innerWidth - 500}px`)
+  expect(menu.style.top).toBe('84px')
+  wrapper.unmount()
+})
 
-  expect(modal.getAttribute('aria-labelledby')).toBe('modal-title')
-  inner.click()
+test('a dialog closes on Escape and outside, never from the inside', async () => {
+  const wrapper = await show(ModalShell, { title: 'Title' })
+  const dialog = wrapper.get('[role="dialog"]')
+  expect(wrapper.get(`#${dialog.attributes('aria-labelledby')}`).text()).toBe('Title')
+
+  await dialog.trigger('mousedown')
   expect(wrapper.emitted('close')).toBeUndefined()
-
-  backdrop.click()
+  await wrapper.get('.backdrop').trigger('mousedown')
   expect(wrapper.emitted('close')).toHaveLength(1)
+  key('Escape')
+  expect(wrapper.emitted('close')).toHaveLength(2)
 
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  // its request is on the way: it stays, to tell how it ended
+  await wrapper.setProps({ busy: true })
+  key('Escape')
+  await wrapper.get('.backdrop').trigger('mousedown')
   expect(wrapper.emitted('close')).toHaveLength(2)
   wrapper.unmount()
 })
 
-test('JobRow width is the REAL SSE pct (F16), hidden when no active job', async () => {
-  const jobs = useJobsStore()
-  const wrapper = mount(JobRow, {
-    ...global(),
-    props: { kind: 'duplicates.scan', label: 'Scan' },
-  })
-  expect(wrapper.find('.job-row').exists()).toBe(false)
-
-  jobs.active['duplicates.scan'] = {
-    job: 'j1',
-    kind: 'duplicates.scan',
-    done: 37,
-    total: 100,
-    pct: 37,
-  }
-  await wrapper.vm.$nextTick()
-  expect(wrapper.get('.bar').attributes('style')).toContain('width: 37%')
-  expect(wrapper.get('.pct').text()).toBe('37%')
-})
-
-test('RB banner re-polls /api/status on "J\'ai fermé Rekordbox"', async () => {
+test('the bar says one thing at a time: a job, then Rekordbox, then Spotify', async () => {
+  const wrapper = await show(TitleBar)
   const status = useStatusStore()
+  const jobs = useJobsStore()
+  const downloads = useDownloadsStore()
+  const says = async () => {
+    await wrapper.vm.$nextTick()
+    return wrapper.get('.state').text()
+  }
+
+  // nothing is claimed before the engine has answered
+  expect(await says()).toBe('')
+  status.loaded = true
+  expect(await says()).toBe('Connect Spotify')
   status.rbOpen = true
-  const fetchMock = vi.fn().mockResolvedValue({
-    ok: true,
-    status: 200,
-    json: () => Promise.resolve({ rb_open: false, spotify_connected: true }),
+  expect(await says()).toBe('Rekordbox is open')
+  downloads.$patch({ done: 3, total: 12 })
+  expect(await says()).toBe('Downloading, 3 of 12')
+  expect(wrapper.get('progress').attributes('value')).toBe('25')
+  jobs.active['events.apply'] = { job: 'j', kind: 'events.apply', done: 37, total: 100, pct: 37 }
+  expect(await says()).toBe('Writing the event to Rekordbox')
+  expect(wrapper.get('progress').attributes('value')).toBe('37')
+
+  downloads.$reset()
+  jobs.$reset()
+  status.$patch({ rbOpen: false, spotifyConnected: true })
+  expect(await says()).toBe('')
+  wrapper.unmount()
+})
+
+test('while every button waits, the keyboard stays in the dialog and Escape still answers', async () => {
+  const wrapper = mount(ModalShell, {
+    props: { title: 'Title' },
+    slots: { foot: '<button disabled>Wait</button>' },
+    global: { plugins: [i18n], stubs: { teleport: true } },
+    attachTo: document.body,
   })
-  vi.stubGlobal('fetch', fetchMock)
-
-  const wrapper = mount(RbGuardBanner, global())
-  await wrapper.get('button').trigger('click')
-  await flushPromises()
-  expect(fetchMock).toHaveBeenCalledWith(
-    'http://127.0.0.1:8766/api/status',
-    expect.anything(),
-  )
-  expect(status.rbOpen).toBe(false)
-})
-
-test('StatusBadge maps the shared vocabulary to coherent tones', () => {
-  const tones: Record<string, string> = {
-    matched: 'accent',
-    ready: 'teal',
-    imported: 'success',
-    conflict: 'warning',
-    missing: 'danger',
-    ignored: 'muted',
-  }
-  for (const [status, tone] of Object.entries(tones)) {
-    const wrapper = mount(StatusBadge, { ...global(), props: { status } })
-    expect(wrapper.get('.badge').attributes('data-tone'), status).toBe(tone)
-  }
-})
-
-test('QualityBadge: uncertain is the cautious violet tone, never danger', () => {
-  const wrapper = mount(QualityBadge, { ...global(), props: { verdict: 'incertain' } })
-  expect(wrapper.get('.badge').attributes('data-tone')).toBe('uncertain')
+  const behind = document.body.appendChild(document.createElement('button'))
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+  ;(document.activeElement as HTMLElement).blur() // its button has just been disabled
+  document.dispatchEvent(tab)
+  expect(tab.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(wrapper.get('[role="dialog"]').element)
+  key('Escape')
+  expect(wrapper.emitted('close')).toHaveLength(1)
+  behind.remove()
+  wrapper.unmount()
 })

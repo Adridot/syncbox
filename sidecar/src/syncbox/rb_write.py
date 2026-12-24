@@ -14,14 +14,18 @@ Load-bearing mechanics owned by Syncbox, not pyrekordbox:
 - a soft-deleted artist found by name is self-healed (reactivated, 1.6).
 """
 
+import secrets
 import stat
 import uuid
 from pathlib import Path
 
 from mutagen import File as MutagenFile
-from pyrekordbox.db6 import Rekordbox6Database, tables
-from pyrekordbox.db6.smartlist import LogicalOperator, Operator, SmartList
+from pyrekordbox.masterdb import MasterDatabase
+from pyrekordbox.masterdb import models as tables
+from pyrekordbox.masterdb.smartlist import LogicalOperator, Operator, SmartList
 
+from syncbox import source_identity
+from syncbox.matching import _isrc, find_recording
 from syncbox.safety.paths import stored_form
 from syncbox.safety.statuses import reactivate_values, soft_delete_values
 from syncbox.spotify import SPOTIFY_TRACK_PREFIX
@@ -34,9 +38,19 @@ NEW_ROW_STATUS = {
 }
 
 
-def open_rekordbox(db_path) -> Rekordbox6Database:
-    """The open_db callable to inject into safety.mutate()."""
-    return Rekordbox6Database(path=db_path, unlock=True)
+def open_rekordbox(db_path, *, playlist_xml=False) -> MasterDatabase:
+    """The open_db callable to inject into safety.mutate(). pyrekordbox rewrites
+    the playlist file after the commit, where a failure would pass for a write
+    that did not happen. Rekordbox rebuilds it from the database (POC 05): only
+    a write that adds to it (``playlist_xml``) opens it."""
+    db = MasterDatabase(path=db_path, unlock=True)
+    if not playlist_xml:
+        db.playlist_xml = None
+    # pyrekordbox 0.4.4 can leave process-wide USN tracking disabled
+    # when a flush fails. Each serialized writer starts a fresh sequence.
+    db.registry.clear_buffer()
+    db.registry.enable_tracking()
+    return db
 
 
 def signed32(value: int) -> int:
@@ -48,6 +62,19 @@ def signed32(value: int) -> int:
 
 def _new_id(db, table) -> str:
     return str(db.generate_unused_id(table))
+
+
+def _new_ids(db, table, count: int) -> list[str]:
+    """Many at once, in the range pyrekordbox draws from: one by one, each asks
+    the database and flushes the row before it."""
+    taken = {str(row[0]) for row in db.query(table.ID)}
+    found = []
+    while len(found) < count:
+        one = str(100 + secrets.randbelow(2**28 - 100))
+        if one not in taken:
+            taken.add(one)
+            found.append(one)
+    return found
 
 
 def _apply(row, values: dict) -> None:
@@ -133,14 +160,20 @@ def find_or_create_genre(db, name: str):
 # --- MyTags ----------------------------------------------------------------------
 
 
+def _first(query, table):
+    """The row to use when Rekordbox left several: one that is not deleted, then
+    always the same."""
+    return query.order_by(table.rb_local_deleted, table.ID).first()
+
+
 def find_or_create_mytag_category(db, name: str):
     """Top-level MyTag category (Attribute=1, ParentID='root')."""
-    row = (
-        db.query(tables.DjmdMyTag)
-        .filter_by(Name=name, ParentID="root")
-        .one_or_none()
+    row = _first(
+        db.query(tables.DjmdMyTag).filter_by(Name=name, ParentID="root"), tables.DjmdMyTag
     )
     if row is not None:
+        if int(row.rb_local_deleted or 0):
+            _apply(row, reactivate_values())
         return row
     seq = max(
         (t.Seq or 0 for t in db.query(tables.DjmdMyTag).filter_by(ParentID="root")),
@@ -162,10 +195,8 @@ def find_or_create_mytag_category(db, name: str):
 
 def find_or_create_mytag(db, name: str, category_name: str):
     category = find_or_create_mytag_category(db, category_name)
-    existing = (
-        db.query(tables.DjmdMyTag)
-        .filter_by(Name=name, ParentID=category.ID)
-        .one_or_none()
+    existing = _first(
+        db.query(tables.DjmdMyTag).filter_by(Name=name, ParentID=category.ID), tables.DjmdMyTag
     )
     if existing is not None:
         if int(existing.rb_local_deleted or 0):
@@ -191,10 +222,9 @@ def find_or_create_mytag(db, name: str, category_name: str):
 
 def tag_content(db, content_id: str, tag_id: str) -> None:
     """Idempotent MyTag link; reactivates a soft-deleted link row."""
-    link = (
-        db.query(tables.DjmdSongMyTag)
-        .filter_by(ContentID=str(content_id), MyTagID=str(tag_id))
-        .one_or_none()
+    link = _first(
+        db.query(tables.DjmdSongMyTag).filter_by(ContentID=str(content_id), MyTagID=str(tag_id)),
+        tables.DjmdSongMyTag,
     )
     if link is not None:
         if int(link.rb_local_deleted or 0):
@@ -213,14 +243,13 @@ def tag_content(db, content_id: str, tag_id: str) -> None:
 
 
 def untag_content(db, content_id: str, tag_id: str) -> None:
-    """Delta remove (D16): soft-deletes the link row - reversible (D21)."""
-    link = (
-        db.query(tables.DjmdSongMyTag)
-        .filter_by(ContentID=str(content_id), MyTagID=str(tag_id))
-        .one_or_none()
-    )
-    if link is not None and not int(link.rb_local_deleted or 0):
-        _apply(link, soft_delete_values())
+    """Delta remove (D16): soft-deletes the link row - reversible (D21). All of
+    them, if Rekordbox holds it twice: one left would keep the tag."""
+    for link in db.query(tables.DjmdSongMyTag).filter_by(
+        ContentID=str(content_id), MyTagID=str(tag_id)
+    ):
+        if not int(link.rb_local_deleted or 0):
+            _apply(link, soft_delete_values())
 
 
 def apply_tag_delta(db, content_id: str, add_tag_ids=(), remove_tag_ids=()) -> None:
@@ -254,14 +283,31 @@ def smartlist_payload(playlist_id: str, tag_id: str) -> str:
     )
 
 
+def _revive_playlist(db, row) -> None:
+    """A playlist deleted in Rekordbox comes back as a new one would: at the end
+    of its parent, since the others were renumbered without it, and with a node
+    in the XML, where Rekordbox removed it."""
+    from datetime import datetime
+
+    now = datetime.now()
+    _apply(row, reactivate_values())
+    row.Seq = db.get_playlist(ParentID=row.ParentID).count()  # it is one of them
+    row.updated_at = now
+    if db.playlist_xml is not None and db.playlist_xml.get(row.ID) is None:
+        db.playlist_xml.add(row.ID, row.ParentID, row.Attribute, now)
+    db.flush()
+
+
 def ensure_playlist_folder(db, name: str, parent_id: str = "root"):
-    """Playlist FOLDER (Attribute=1), e.g. 'Event Imports' (5.7)."""
-    row = (
-        db.query(tables.DjmdPlaylist)
-        .filter_by(Name=name, ParentID=parent_id, Attribute=1)
-        .one_or_none()
+    """Playlist FOLDER (Attribute=1), e.g. 'Event Imports' (5.7). One deleted
+    in Rekordbox comes back: what is written inside would not show."""
+    row = _first(
+        db.query(tables.DjmdPlaylist).filter_by(Name=name, ParentID=parent_id, Attribute=1),
+        tables.DjmdPlaylist,
     )
     if row is not None:
+        if int(row.rb_local_deleted or 0):
+            _revive_playlist(db, row)
         return row
     from datetime import datetime
 
@@ -285,19 +331,36 @@ def ensure_playlist_folder(db, name: str, parent_id: str = "root"):
     return row
 
 
+def names_in_folder(ro, name: str) -> set[str]:
+    """The playlists of the folder ensure_playlist_folder would pick, on a read
+    only connection: the two choose alike, the one that is not deleted first."""
+    return {
+        row[0]
+        for row in ro.execute(
+            "SELECT Name FROM djmdPlaylist WHERE COALESCE(rb_local_deleted, 0) = 0"
+            " AND ParentID = (SELECT ID FROM djmdPlaylist WHERE Name = ?"
+            " AND ParentID = 'root' AND Attribute = 1 ORDER BY rb_local_deleted, ID LIMIT 1)",
+            (name,),
+        )
+    }
+
+
 def create_or_repair_smart_playlist(db, name: str, parent_id: str, tag_id: str):
     """Create the event smart playlist, or REPAIR the existing one in place
-    (payload rewritten, never duplicated - 5.7/11.2)."""
-    existing = (
-        db.query(tables.DjmdPlaylist)
-        .filter_by(Name=name, ParentID=parent_id)
-        .one_or_none()
+    (payload rewritten, never duplicated - 5.7/11.2). One that the user moved
+    to another folder is still the one of this event, and stays there."""
+    existing = _first(
+        db.query(tables.DjmdPlaylist).filter_by(Name=name, ParentID=parent_id), tables.DjmdPlaylist
     )
+    if existing is None or int(existing.rb_local_deleted or 0):
+        for moved in db.query(tables.DjmdPlaylist).filter_by(Name=name, Attribute=4, rb_local_deleted=0):
+            if moved.SmartList == smartlist_payload(moved.ID, tag_id):
+                return moved
     if existing is not None:
-        if int(existing.rb_local_deleted or 0):
-            _apply(existing, reactivate_values())
-        existing.SmartList = smartlist_payload(existing.ID, tag_id)
         existing.Attribute = 4
+        if int(existing.rb_local_deleted or 0):
+            _revive_playlist(db, existing)
+        existing.SmartList = smartlist_payload(existing.ID, tag_id)
         db.flush()
         return existing
     from datetime import datetime
@@ -323,29 +386,28 @@ def create_or_repair_smart_playlist(db, name: str, parent_id: str, tag_id: str):
     return row
 
 
-def create_plain_playlist(db, name: str, parent_id: str, content_ids):
-    """Ordered PLAIN playlist (Attribute=0) - the performance export
-    (owner-approved 17/07/2026). Unlike the event smart playlist, a name
-    collision is ' (n)'-suffixed, never repaired in place: two exports are
-    two snapshots of two gigs."""
-    from datetime import datetime
-
-    taken = {
-        row.Name
-        for row in db.query(tables.DjmdPlaylist).filter_by(ParentID=parent_id).all()
-        if not int(row.rb_local_deleted or 0)
-    }
-    final_name = name
-    suffix = 2
+def free_name(name: str, taken) -> str:
+    """The name a new playlist gets among those of its folder."""
+    final_name, suffix = name, 2
     while final_name in taken:
         final_name = f"{name} ({suffix})"
         suffix += 1
+    return final_name
+
+
+def create_plain_playlist(db, name: str, parent_id: str, content_ids):
+    """Ordered PLAIN playlist (Attribute=0) - the performance export
+    (owner-approved 17/07/2026). Unlike the event smart playlist, it is never
+    repaired in place: two exports are two snapshots of two gigs, and the plan
+    that was reviewed holds a free_name."""
+    from datetime import datetime
+
     now = datetime.now()
     playlist_id = _new_id(db, tables.DjmdPlaylist)
     row = tables.DjmdPlaylist.create(
         ID=playlist_id,
         Seq=db.get_playlist(ParentID=parent_id).count() + 1,
-        Name=final_name,
+        Name=name,
         Attribute=0,
         ParentID=parent_id,
         SmartList=None,
@@ -357,10 +419,11 @@ def create_plain_playlist(db, name: str, parent_id: str, content_ids):
     db.add(row)
     if db.playlist_xml is not None:
         db.playlist_xml.add(playlist_id, parent_id, 0, now)
-    for track_no, content_id in enumerate(content_ids, start=1):
+    ids = _new_ids(db, tables.DjmdSongPlaylist, len(content_ids))
+    for track_no, (row_id, content_id) in enumerate(zip(ids, content_ids), start=1):
         db.add(
             tables.DjmdSongPlaylist.create(
-                ID=_new_id(db, tables.DjmdSongPlaylist),
+                ID=row_id,
                 PlaylistID=playlist_id,
                 ContentID=str(content_id),
                 TrackNo=track_no,
@@ -384,9 +447,7 @@ def add_streaming_content(db, spotify_track_id: str, length_seconds=None):
     from datetime import datetime
 
     uri = SPOTIFY_TRACK_PREFIX + spotify_track_id
-    existing = (
-        db.query(tables.DjmdContent).filter_by(FolderPath=uri).one_or_none()
-    )
+    existing = _first(db.query(tables.DjmdContent).filter_by(FolderPath=uri), tables.DjmdContent)
     if existing is not None:
         if int(existing.rb_local_deleted or 0):
             _apply(existing, reactivate_values())
@@ -423,7 +484,7 @@ def add_streaming_content(db, spotify_track_id: str, length_seconds=None):
 
 # --- content -----------------------------------------------------------------------
 
-_FILE_TYPE_BY_EXT = {
+FILE_TYPE_BY_EXT = {
     ".mp3": int(tables.FileType.MP3),
     ".m4a": int(tables.FileType.M4A),
     ".flac": int(tables.FileType.FLAC),
@@ -442,7 +503,7 @@ def audio_metadata(path: Path) -> dict:
     """
     try:
         audio = MutagenFile(str(path), easy=True)
-    except Exception:
+    except Exception:  # noqa: BLE001 - unreadable tags from any supported decoder
         return {}
     if audio is None:
         return {}
@@ -483,9 +544,6 @@ def audio_metadata(path: Path) -> dict:
     }
 
 
-_audio_metadata = audio_metadata  # historical private name (legacy backfill)
-
-
 def _content_metadata(db, path: Path, metadata: dict) -> dict:
     audio = audio_metadata(path)
 
@@ -524,45 +582,6 @@ def _content_metadata(db, path: Path, metadata: dict) -> dict:
     }
 
 
-def _blank_metadata_value(value) -> bool:
-    return value in (None, "", 0, "0")
-
-
-def backfill_content_metadata(db, content_id: str, source: dict) -> tuple[str, ...]:
-    """Fill only the six supported blank fields on one existing content row."""
-    row = db.query(tables.DjmdContent).filter_by(ID=str(content_id)).one()
-    changed = []
-
-    if _blank_metadata_value(row.AlbumID) and source.get("album"):
-        album_artist_name = source.get("album_artist")
-        album_artist = (
-            find_or_create_artist(db, album_artist_name) if album_artist_name else None
-        )
-        row.AlbumID = find_or_create_album(db, source["album"], album_artist).ID
-        changed.append("album")
-
-    if _blank_metadata_value(row.GenreID) and source.get("genre"):
-        row.GenreID = find_or_create_genre(db, source["genre"]).ID
-        changed.append("genre")
-
-    direct_fields = {
-        "track_number": "TrackNo",
-        "disc_number": "DiscNo",
-        "release_date": "ReleaseDate",
-        "release_year": "ReleaseYear",
-    }
-    for source_name, column_name in direct_fields.items():
-        value = source.get(source_name)
-        if _blank_metadata_value(
-            getattr(row, column_name)
-        ) and not _blank_metadata_value(value):
-            setattr(row, column_name, value)
-            changed.append(source_name)
-
-    db.flush()
-    return tuple(changed)
-
-
 def add_content(db, staging_path, metadata: dict, *, storage_root):
     """New content row for a staged event file (SPEC-01 1.6, the POC 05
     phase-4 pattern verified on a real RB 7.x master.db).
@@ -596,7 +615,7 @@ def add_content(db, staging_path, metadata: dict, *, storage_root):
         # Unrecognized extensions land as FileType 0 (unknown); Rekordbox
         # re-derives the real type at import/analysis. Extend the
         # map only when a real event stages another container.
-        FileType=_FILE_TYPE_BY_EXT.get(path.suffix.lower(), 0),
+        FileType=FILE_TYPE_BY_EXT.get(path.suffix.lower(), 0),
         FileSize=file_stat.st_size,
         DeviceID=device.ID if device else None,
         MasterDBID=device.MasterDBID if device else None,
@@ -622,6 +641,47 @@ def find_active_content_by_path(db, stored_path: str):
         if not int(row.rb_local_deleted or 0):
             return row
     return None
+
+
+def import_recording(db, track: dict, collection: list[dict], storage_root) -> str:
+    """Content id of a downloaded track, creating an entry only when needed.
+
+    The same recording often arrives twice: it is in several followed
+    playlists, or in two events. One recording is one Rekordbox entry with
+    all the tags, whatever the number of files. ``collection``: the snapshot
+    rows, completed here so that the next track of the batch sees this one.
+    A track whose version was settled by hand keeps its own file.
+    """
+    stored = stored_form(track["staging_file_path"], storage_root)
+    existing = find_active_content_by_path(db, stored)
+    if existing is not None:
+        return str(existing.ID)
+    by_hand = (
+        track.get("chosen_content_id") is not None  # event track
+        or track.get("match_method") == "manual"  # library track
+        or track.get("selected_local_path")
+        or source_identity.exact_source(track)
+    )
+    wanted = _isrc(track.get("isrc"))
+    if wanted and not by_hand:
+        content_id = find_recording(track, [
+            row for row in collection
+            if _isrc(row.get("isrc")) == wanted
+            and source_identity.available_path(row, storage_root)
+        ])
+        if content_id is not None:
+            return str(content_id)
+    metadata = {
+        key: track[key] for key in ("title", "artist", "duration_ms", "isrc")
+    }
+    content = add_content(
+        db, track["staging_file_path"], metadata, storage_root=storage_root
+    )
+    collection.append({
+        **metadata, "content_id": str(content.ID),
+        "resolved_path": track["staging_file_path"],
+    })
+    return str(content.ID)
 
 
 def soft_delete_content(db, content_id: str) -> None:
@@ -655,12 +715,11 @@ def reassign_memberships(db, from_content_id: str, to_content_id: str) -> None:
     playlist and MyTag memberships onto the keeper, BEFORE the loser row is
     soft-deleted.
 
-    Same discipline as tag_content/untag_content: never rewrite a link row's
-    ContentID in place - the keeper gets an equivalent link (created with the
-    byte-identical NEW_ROW_STATUS tuple, or a soft-deleted one reactivated)
-    and the loser's link is soft-deleted. Idempotent: a loser with no active
-    links (e.g. a consent-retry after the mutation already committed) is a
-    no-op. Cues stay with the loser row - they describe its audio file.
+    MyTags are a set. A playlist is a sequence and may contain several
+    occurrences of either copy. Replace each active occurrence at its own
+    position, including when the keeper already appears elsewhere.
+    Repeating the operation finds no active loser links and does nothing.
+    Cues stay with their audio file. The caller refuses losers with cues.
     """
     from_id, to_id = str(from_content_id), str(to_content_id)
     for tag_link in db.query(tables.DjmdSongMyTag).filter_by(ContentID=from_id).all():
@@ -671,33 +730,16 @@ def reassign_memberships(db, from_content_id: str, to_content_id: str) -> None:
     for song in db.query(tables.DjmdSongPlaylist).filter_by(ContentID=from_id).all():
         if int(song.rb_local_deleted or 0):
             continue
-        existing = (
-            db.query(tables.DjmdSongPlaylist)
-            .filter_by(ContentID=to_id, PlaylistID=song.PlaylistID)
-            .one_or_none()
+        db.add(
+            tables.DjmdSongPlaylist.create(
+                ID=_new_id(db, tables.DjmdSongPlaylist),
+                PlaylistID=song.PlaylistID,
+                ContentID=to_id,
+                TrackNo=song.TrackNo,
+                UUID=str(uuid.uuid4()),
+                **NEW_ROW_STATUS,
+            )
         )
-        if existing is None:
-            track_no = max(
-                (
-                    int(row.TrackNo or 0)
-                    for row in db.query(tables.DjmdSongPlaylist).filter_by(
-                        PlaylistID=song.PlaylistID
-                    )
-                ),
-                default=0,
-            )
-            db.add(
-                tables.DjmdSongPlaylist.create(
-                    ID=_new_id(db, tables.DjmdSongPlaylist),
-                    PlaylistID=song.PlaylistID,
-                    ContentID=to_id,
-                    TrackNo=track_no + 1,
-                    UUID=str(uuid.uuid4()),
-                    **NEW_ROW_STATUS,
-                )
-            )
-        elif int(existing.rb_local_deleted or 0):
-            _apply(existing, reactivate_values())
         _apply(song, soft_delete_values())
     db.flush()
 

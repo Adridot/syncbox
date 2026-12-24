@@ -3,9 +3,13 @@
 from pathlib import Path
 
 from syncbox import relink
-from syncbox.relink import CANDIDATE_CAP, find_candidates, iter_audio_files
+from syncbox.relink import CANDIDATE_CAP, iter_audio_files
 
 TRACK = {"title": "Strobe", "artist": "deadmau5", "isrc": "USUS11100310"}
+
+
+def find_candidates(track, roots):
+    return relink.find_candidates(track, relink.read_files(roots))
 
 
 def touch_audio(root: Path, name: str) -> Path:
@@ -52,6 +56,7 @@ def test_walk_is_bounded_f11(tmp_path):
 
 def test_non_audio_and_missing_roots_are_skipped(tmp_path):
     (tmp_path / "notes.txt").write_text("not audio")
+    touch_audio(tmp_path, "deadmau5 - Strobe.ogg")  # neither an apply nor a relink takes it
     candidates = find_candidates(TRACK, [tmp_path, tmp_path / "does-not-exist"])
     assert candidates == []
 

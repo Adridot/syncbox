@@ -22,15 +22,15 @@
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "theme": "Dark",
-        "backgroundColor": "#0a0c10",
+        "backgroundColor": "#1a1b1f",
         "trafficLightPosition": {
           "x": 16,
-          "y": 18
+          "y": 28
         }
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:8766; img-src 'self' https: data:; media-src 'self' https://*.dzcdn.net https://*.deezer.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:8766; img-src 'self' data: https://*.scdn.co https://*.spotifycdn.com https://*.dzcdn.net https://*.deezer.com; media-src 'self' https://*.dzcdn.net https://*.deezer.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
     }
   },
   "bundle": {
@@ -42,8 +42,7 @@
       "icons/64x64.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
+      "icons/icon.icns"
     ],
     "macOS": {
       "minimumSystemVersion": "14.0",

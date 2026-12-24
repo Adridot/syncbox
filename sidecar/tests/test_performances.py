@@ -16,6 +16,7 @@ from syncbox.performances import (
     rebuild,
     resolve_spotify_titles,
 )
+from syncbox.spotify import NotConnectedError
 
 
 @pytest.fixture
@@ -195,6 +196,10 @@ def test_spotify_title_fallback_via_oembed_without_session(conn):
     assert row["title"] == "Beauty And A Beat"
     assert row["artist"] is None  # oEmbed has no artist field
 
+    # without a session there is no artist to find: it is not asked for again
+    assert resolve_spotify_titles(conn, None, transport=transport) == 0
+    assert len(calls) == 1
+
     # a Spotify session later completes the artist on the same row
     class FakeClient:
         def get(self, path):
@@ -314,7 +319,7 @@ def test_refresh_reports_ingest_even_when_spotify_is_down(conn, tmp_path, monkey
 
     class Disconnected:
         def get(self, path):
-            raise performances.NotConnectedError("no session")
+            raise NotConnectedError("no session")
 
     def offline(url, data=None, headers=None, method="GET"):
         raise OSError("network unreachable")
@@ -346,33 +351,18 @@ def test_live_status_reflects_freshness(conn):
     assert after["performance"]["track_count"] == 2
 
 
-def test_export_plan_orders_dedupes_revives_spotify_and_flags_missing():
-    tracks = [
-        {"content_id": "1"},
-        {"content_id": "2"},
-        {"content_id": "1"},  # replayed later in the set: first spin wins
-        {"content_id": None},  # play whose content row vanished entirely
-        {"content_id": "9"},  # LOCAL file soft-deleted: recoverable slot
-        {"content_id": "5"},  # Spotify content RB soft-deleted: revived IN
-        {"content_id": "3"},
-    ]
-    states = {
-        "1": {"deleted": False, "spotify": False},
-        "2": {"deleted": False, "spotify": False},
-        "3": {"deleted": False, "spotify": False},
-        "9": {"deleted": True, "spotify": False},
-        "5": {"deleted": True, "spotify": True},
-    }
-    slots, duplicates = export_plan(tracks, states)
-    assert [(s["content_id"], s["action"]) for s in slots] == [
-        ("1", "keep"),
-        ("2", "keep"),
-        (None, "missing"),
-        ("9", "missing"),
-        ("5", "revive"),
-        ("3", "keep"),
-    ]
-    assert duplicates == 1
+def test_export_plan_keeps_the_order_and_repeats_and_says_what_is_gone():
+    played = ["1", "2", "1", None, "9", "5", "8"]
+    gone, stream = {"deleted": True, "spotify": False}, {"deleted": True, "spotify": True}
+    here = {"deleted": False, "spotify": False}
+    plan = export_plan(
+        [{"uuid": f"u{n}", "content_id": content} for n, content in enumerate(played)],
+        {"1": here, "2": here, "9": gone, "5": stream, "8": gone},
+        {"8": ("spotify_id", None)},
+    )
+    assert [t["content_id"] for t in plan] == played
+    assert [t["action"] for t in plan] == [
+        "keep", "keep", "keep", "missing", "missing", "revive", "stream"]
 
 
 def test_spotify_links_prefers_event_rows(conn):
@@ -437,3 +427,95 @@ def test_read_rb_plays_normalizes_the_rekordbox_shape(tmp_path, monkeypatch):
     assert rows[1]["title"] is None  # obfuscated -> pending API resolution
     assert rows[1]["spotify_track_id"] == "190jyVPHYjAqEaOGmMzdyk"
     assert rows[1]["played_at"] == "2026-07-05 03:32:36"
+
+
+def _event(conn, name, content_ids, status="applied"):
+    event_id = conn.execute(
+        "INSERT INTO events (name, slug, default_tag, staging_dir) VALUES (?, ?, ?, '')",
+        (name, name, name),
+    ).lastrowid
+    conn.executemany(
+        "INSERT INTO event_tracks (event_id, title, content_id, status) VALUES (?, ?, ?, ?)",
+        [(event_id, f"T{cid}", cid, status) for cid in content_ids],
+    )
+    return event_id
+
+
+def test_played_event_is_the_one_whose_tracks_were_played(conn):
+    """Naming by content, not by date: it also works for USB imports, whose
+    timestamps are the import moment."""
+    ingest(
+        conn,
+        [
+            play(f"u{i}", "s1", f"2026-07-04 22:{i:02}:00", track_no=i, content_id=str(i))
+            for i in range(30)
+        ],
+    )
+    rebuild(conn)
+    performance_id = list_performances(conn)[0]["id"]
+    # 9 shared tracks: too few to be sure
+    _event(conn, "Small", [str(i) for i in range(9)])
+    assert performances.played_event(conn, performance_id) is None
+    # 12 shared out of 60: mostly not played, probably another gig
+    _event(conn, "Big", [str(i) for i in range(18, 78)])
+    assert performances.played_event(conn, performance_id) is None
+    wedding = _event(conn, "Wedding", [str(i) for i in range(5, 25)])
+    assert performances.played_event(conn, performance_id) == {
+        "id": wedding,
+        "name": "Wedding",
+        "played": 20,
+        "total": 20,
+    }
+
+
+def test_typed_gig_date_survives_the_reclustering_and_orders_the_list(conn):
+    ingest(conn, [play("u1", "s1", "2026-08-21 20:00:00"), play("u2", "s2", "2026-08-10 20:00:00")])
+    rebuild(conn)
+    imported = list_performances(conn)[0]["id"]
+    conn.execute("UPDATE performances SET played_on = '2026-08-01' WHERE id = ?", (imported,))
+    rebuild(conn)
+    assert [p["played_on"] for p in list_performances(conn)] == [None, "2026-08-01"]
+
+
+def test_a_set_that_shows_is_not_absorbed_by_a_hidden_one(conn):
+    ingest(conn, [play("short", "b", "2026-12-18 20:30:00"), play("long", "d", "2026-12-18 22:10:00")])
+    rebuild(conn)
+    assert len(list_performances(conn)) == 2
+    conn.execute("UPDATE performances SET hidden = 1 WHERE anchor_uuid = 'short'")
+    [shown] = list_performances(conn)
+    # synced late: they start it earlier, and join the two
+    ingest(conn, [play("first", "a", "2026-12-18 20:00:00"), play("between", "c", "2026-12-18 21:20:00")])
+    rebuild(conn)
+    [joined] = list_performances(conn)
+    assert (joined["id"], joined["track_count"]) == (shown["id"], 4)
+
+
+def test_a_track_spotify_does_not_know_is_asked_for_less_and_less(conn, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(performances.time, "monotonic", lambda: now[0])
+    conn.execute("INSERT INTO plays (uuid, rb_history_id, spotify_track_id, played_at)"
+                 " VALUES ('u', 'h', 'gone', '2026-01-01 20:00:00')")
+    asked, times = {}, []
+
+    def nothing(pending, client, *, transport=None, on_attempt):
+        times.append(now[0])
+        for track in pending:
+            on_attempt(track)
+        return {}
+
+    monkeypatch.setattr(performances, "resolve_track_meta", nothing)
+    for _ in range(120):  # an hour of the live view
+        performances.resolve_spotify_titles(conn, None, asked=asked)
+        now[0] += 30
+    assert 3 <= len(times) <= 8
+
+
+def test_joining_two_sets_keeps_the_one_that_was_named(conn):
+    ingest(conn, [play("first", "a", "2026-12-18 20:30:00"), play("named", "c", "2026-12-18 22:10:00")])
+    rebuild(conn)
+    conn.execute("UPDATE performances SET name = 'Mariage', favorite = 1 WHERE anchor_uuid = 'named'")
+    ingest(conn, [play("between", "b", "2026-12-18 21:20:00")])
+    rebuild(conn)
+    [joined] = list_performances(conn)
+    assert (joined["name"], joined["favorite"], joined["track_count"]) == ("Mariage", 1, 3)
+    assert joined["anchor_uuid"] == "first"

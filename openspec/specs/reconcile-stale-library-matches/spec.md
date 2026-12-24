@@ -27,7 +27,7 @@ The system SHALL validate every `matched` and `imported` library row that refere
 
 ### Requirement: Stale links use the existing matching policy
 
-The system SHALL re-run the configured ISRC-first and fuzzy matching policy only for stale linked rows, using their stored Spotify title, artist, duration, and ISRC metadata and the current matching thresholds.
+The system SHALL re-run the ISRC-first and fuzzy matching policy only for stale linked rows and for rows without a link (`missing`, `conflict`), using their stored Spotify title, artist, duration, and ISRC metadata. A row whose proposed versions the user refused SHALL stay refused.
 
 #### Scenario: An alternative local candidate matches
 
@@ -43,6 +43,16 @@ The system SHALL re-run the configured ISRC-first and fuzzy matching policy only
 
 - **WHEN** no eligible candidate for a stale row reaches the configured matching threshold
 - **THEN** the system sets the row to `missing` and clears its stale Rekordbox content identifier and match method
+
+#### Scenario: A missing track joined Rekordbox by another route
+
+- **WHEN** a source is synchronized, its Spotify snapshot is unchanged, and a `missing` row now has an eligible candidate
+- **THEN** the system links the row to that candidate
+
+#### Scenario: The user refused every proposed version
+
+- **WHEN** a source is synchronized and a `missing` row was settled by hand with "none of these versions"
+- **THEN** the system leaves the row `missing` instead of proposing the same versions again
 
 ### Requirement: Spotify snapshot optimization does not suppress Rekordbox reconciliation
 

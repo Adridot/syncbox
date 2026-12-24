@@ -60,6 +60,24 @@ def wait_for(predicate, seconds, description):
     raise AssertionError(f"timeout waiting for {description}")
 
 
+def reaches_deezer(data_dir):
+    """Whether the engine read a public link. Told, not required: Deezer may be down."""
+    music = data_dir / "music"
+    music.mkdir()
+    request("/api/settings", method="PUT", body={"storage_root": str(music)})
+    event = request("/api/events", method="POST", body={"name": "Harness", "held_on": "2030-01-01"})
+    root = f"/api/events/{event['id']}/link-imports"
+    link = request(root, method="POST", body={
+        "url": "https://www.deezer.com/track/3135556", "request_token": "harness-link"
+    })
+    for _ in range(40):
+        link = request(f"{root}/{link['id']}")
+        if link["state"] not in ("queued", "resolving"):
+            break
+        time.sleep(0.5)
+    return link["state"] if not link.get("error") else link["error"]
+
+
 def main():
     shell = os.environ.get("SYNCBOX_SHELL_BIN")
     frozen = os.environ.get("SYNCBOX_SIDECAR_BIN")
@@ -89,7 +107,7 @@ def main():
         if mode == "source":
             env["PYTHONPATH"] = str(REPO / "sidecar/src")
         if mode == "packaged":
-            env["SYNCBOX_EXIT_AFTER_SECS"] = "30"
+            env["SYNCBOX_EXIT_AFTER_SECS"] = "45"
 
         started = time.monotonic()
         with log_path.open("wb") as output:
@@ -134,9 +152,10 @@ def main():
                 ]
                 assert (root / "syncbox-deezer-component").is_file()
                 assert not (root / "bin/python").exists()
+                deezer = reaches_deezer(data_dir)
 
                 if mode == "packaged":
-                    process.wait(timeout=40)
+                    process.wait(timeout=60)
                 else:
                     request("/shutdown", method="POST", timeout=3)
                     assert process.wait(timeout=10) == 0
@@ -162,6 +181,7 @@ def main():
             "streamrip_commit": installed["streamrip_commit"],
             "archive_sha256": installed["sha256"],
             "credential_present": status["has_arl"],
+            "public_deezer_link": deezer,
             "external_python_required": False,
             "port_released": True,
         }

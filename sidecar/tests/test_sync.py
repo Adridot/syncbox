@@ -75,9 +75,8 @@ def test_reconciliation_preserves_valid_automatic_and_manual_links_exactly():
         {"content_id": "c2"},
     ]
 
-    rows, changed = reconcile_links([automatic, manual], candidates)
+    rows = reconcile_links([automatic, manual], candidates)
 
-    assert changed == 0
     assert rows == [automatic, manual]
     assert rows[0] is automatic
     assert rows[1] is manual
@@ -101,9 +100,8 @@ def test_reconciliation_rematches_stale_link_with_fresh_spotify_metadata():
         "isrc": "NEW",
     }
 
-    rows, changed = reconcile_links([stale], [replacement])
+    rows = reconcile_links([stale], [replacement])
 
-    assert changed == 1
     assert rows[0]["status"] == "matched"
     assert rows[0]["content_id"] == "replacement"
     assert rows[0]["match_method"] == "isrc"
@@ -137,9 +135,8 @@ def test_reconciliation_maps_ambiguous_stale_link_to_conflict():
         },
     ]
 
-    rows, changed = reconcile_links([stale], twins)
+    rows = reconcile_links([stale], twins)
 
-    assert changed == 1
     assert rows[0]["status"] == "conflict"
     assert rows[0]["content_id"] == "c1"
     assert rows[0]["match_method"] == "fuzzy"
@@ -164,9 +161,8 @@ def test_reconciliation_treats_streaming_only_target_as_stale_and_missing():
         "spotify_track_id": "spotify-reference",
     }
 
-    rows, changed = reconcile_links([stale], [streaming_reference])
+    rows = reconcile_links([stale], [streaming_reference])
 
-    assert changed == 1
     assert rows[0]["status"] == "missing"
     assert rows[0]["content_id"] is None
     assert rows[0]["match_method"] is None
@@ -180,9 +176,8 @@ def test_reconciliation_leaves_unrelated_lifecycle_states_unchanged():
         prior("t3", "removed_from_source", content_id="gone"),
     ]
 
-    reconciled, changed = reconcile_links(rows, [])
+    reconciled = reconcile_links(rows, [])
 
-    assert changed == 0
     assert reconciled == rows
     assert all(after is before for after, before in zip(reconciled, rows))
 
@@ -262,6 +257,29 @@ def test_full_sync_matches_fresh_rows():
     assert keyed["t2"][0]["content_id"] is None
 
 
+def test_a_version_refused_by_hand_stays_refused():
+    """« None of these » used to last until the next sync."""
+    twin = {"content_id": "c1", "title": "Strobe", "artist": "deadmau5",
+            "duration_ms": 200_000, "isrc": "X1"}
+    refused = prior("t1", "missing", match_method="manual")
+    unseen = prior("t2", "missing")
+    rows = sync_source([refused, unseen], [sp("t1", isrc="X1"), sp("t2", isrc="X1")], [twin], TAGS)
+    assert [(r["status"], r.get("content_id")) for r in rows] == [
+        ("missing", None),
+        ("matched", "c1"),
+    ]
+
+
+def test_a_track_put_back_in_its_playlist_keeps_the_answer_given_by_hand():
+    gone = [
+        prior("t1", "removed_from_source", match_method="manual", content_id="c1"),
+        prior("t2", "removed_from_source", match_method="manual", content_id=None),
+        prior("t3", "removed_from_source", match_method="isrc", content_id="c3"),
+    ]
+    rows = diff_tracks(gone, [sp("t1"), sp("t2"), sp("t3")], TAGS)
+    assert [r["status"] for r in rows] == ["matched", "missing", "new"]
+
+
 def test_ambiguous_fresh_match_is_conflict_in_library_vocabulary():
     twins = [
         {"content_id": "c1", "title": "Strobe", "artist": "deadmau5",
@@ -272,3 +290,15 @@ def test_ambiguous_fresh_match_is_conflict_in_library_vocabulary():
     rows = sync_source([], [sp("t1")], twins, TAGS)
     assert rows[0]["status"] == "conflict"
     assert rows[0]["content_id"] == "c1"  # best is still linked
+
+
+def test_a_track_that_left_and_is_back_finds_its_answer_again():
+    gone = [
+        prior("t1", "removed_from_source", prior_status="missing"),
+        prior("t2", "removed_from_source", staging_file_path="/Music/mine.wav"),
+        prior("t3", "removed_from_source", match_method="manual", staging_file_path="/Music/mine.wav"),
+        prior("t4", "removed_from_source", staging_file_path=None),
+    ]
+    rows = diff_tracks(gone, [sp(row["spotify_track_id"]) for row in gone], TAGS)
+    assert [row["status"] for row in rows] == ["ignored", "ready", "ready", "new"]
+    assert rows[1]["staging_file_path"] == "/Music/mine.wav"

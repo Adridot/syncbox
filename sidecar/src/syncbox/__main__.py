@@ -18,7 +18,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from syncbox import api, appdb, platform_os, quality, server
+from syncbox import api, appdb, platform_os, server
 from syncbox.safety import backup as safety_backup
 from syncbox.secrets import SecretsStore
 from syncbox.spotify import SpotifyAuth, SpotifyClient
@@ -32,8 +32,8 @@ def _drop_playlist_xml_noise(record) -> bool:
     deleted but keeps the DB row soft-deleted, so the warning re-fires forever
     for every playlist ever deleted (222 on the owner's library, one line each
     per mutation) and carries no signal - deleting playlists after gigs is
-    normal use. Our own writes DO maintain the XML (rb_write playlist_xml.add),
-    so a genuine miss on our side shows up in tests, not in this log."""
+    normal use. Only the history export opens that file (rb_write.open_rekordbox):
+    Rekordbox rebuilds it from the database for the rest."""
     return "not found in masterPlaylists6.xml" not in record.getMessage()
 
 
@@ -56,7 +56,7 @@ def compose(data_dir=None, *, oauth_listener=None):
         ],
         force=True,  # deterministic wiring even if logging was already touched
     )
-    logging.getLogger("pyrekordbox.db6.database").addFilter(_drop_playlist_xml_noise)
+    logging.getLogger("pyrekordbox.masterdb.database").addFilter(_drop_playlist_xml_noise)
     db_file = data_dir / "syncbox.db"
     # A restore interrupted by a crash left a durable journal: finish or roll
     # back the whole Rekordbox + Syncbox pair BEFORE opening the app DB, so
@@ -76,28 +76,12 @@ def compose(data_dir=None, *, oauth_listener=None):
     )
     # The auth reads the client id THROUGH deps.settings, never a captured
     # Settings: the all-data import (5.10) swaps deps.conn/settings live.
-    auth = SpotifyAuth(lambda: deps.settings.get("spotify_client_id"), secrets)
+    auth = SpotifyAuth(lambda: deps.settings.get("spotify_client_id"), secrets, state_lock=deps.lock)
     deps.spotify_auth = auth
     deps.spotify_client = SpotifyClient(auth)
     app = api.build_app(deps)
     app.state.secrets = secrets  # closed on exit (6.6 handshake tail)
     return app
-
-
-def _quality_analyze(path: str) -> int:
-    """Print one read-only A3 result without composing the application."""
-    result = quality.analyze(path)
-    print(
-        json.dumps(
-            {
-                "verdict": result.verdict,
-                "cutoff_hz": result.cutoff_hz,
-                "reason": result.reason,
-            },
-            ensure_ascii=False,
-        )
-    )
-    return 0
 
 
 def _packaging_check() -> int:
@@ -106,8 +90,6 @@ def _packaging_check() -> int:
     import importlib.util
 
     import certifi
-    import miniaudio
-    import numpy
     import pyrekordbox
     import send2trash
     import sqlcipher3
@@ -131,15 +113,13 @@ def _packaging_check() -> int:
         name: importlib.metadata.version(name)
         for name in (
             "certifi",
-            "miniaudio",
-            "numpy",
             "pyrekordbox",
             "send2trash",
             "sqlcipher3-wheels",
         )
     }
     # Keep imports live: PyInstaller must collect each dependency above.
-    assert miniaudio and numpy and pyrekordbox and send2trash
+    assert pyrekordbox and send2trash
     print(
         json.dumps(
             {
@@ -163,56 +143,57 @@ def _packaging_check() -> int:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] == "--legacy-metadata-backfill":
-        from syncbox.legacy_metadata_backfill import main as backfill_main
-
-        return backfill_main(argv[1:])
-    if argv and argv[0] == "--quality-analyze":
-        if len(argv) != 2:
-            print("usage: syncbox-sidecar --quality-analyze PATH", file=sys.stderr)
-            return 2
-        return _quality_analyze(argv[1])
     if argv and argv[0] == "--packaging-check":
         if len(argv) != 1:
             print("usage: syncbox-sidecar --packaging-check", file=sys.stderr)
             return 2
         return _packaging_check()
 
-    app = compose()
-    # Single-instance ownership FIRST: the exclusive port bind is the lock.
-    # Only after it is held may interrupted jobs be requeued and the worker
-    # started — a second sidecar must fail here without touching the first
-    # instance's live queue.
+    # Composition itself can replay a restore and migrate the database.
+    # A second instance must never reach either operation.
     try:
         api_socket = server.bind_api_socket()
     except server.PortInUseError as exc:
         log.error("%s", exc)
-        app.state.secrets.close()
-        app.state.deps.conn.close()
         return 1
-    app.state.deps.acquisition_worker = api.AcquisitionWorker(app.state.deps)
-    app.state.deps.acquisition_worker.start()
-    app.state.deps.link_import_worker = api.LinkImportWorker(app.state.deps)
-    app.state.deps.link_import_worker.start()
-    log.info("syncbox sidecar starting on http://%s:%s", server.HOST, server.PORT)
+    with contextlib.closing(api_socket):
+        try:
+            return _serve(compose(), api_socket)
+        except api.MutationBlockedError as exc:
+            log.error("Cannot resume the interrupted restore. %s", exc)
+            return 1
+        except Exception:
+            # only stderr would know, and nobody reads it in the packaged app
+            log.exception("The engine could not start, or stopped on an error")
+            return 1
+
+
+def _serve(app, api_socket) -> int:
+    deps = app.state.deps
     try:
+        if api.recover_links(deps) == "blocked":
+            log.warning("Pending Rekordbox links could not be verified. Writes are paused.")
+        deps.acquisition_worker = api.AcquisitionWorker(deps)
+        deps.acquisition_worker.start()
+        deps.link_import_worker = api.LinkImportWorker(deps)
+        deps.link_import_worker.start()
+        log.info("syncbox sidecar starting on http://%s:%s", server.HOST, server.PORT)
         asyncio.run(server.serve(app, sockets=[api_socket]))
     finally:
-        with contextlib.suppress(OSError):
-            api_socket.close()
         worker_stopped = (
-            app.state.deps.acquisition_worker is None
-            or app.state.deps.acquisition_worker.stop()
+            deps.acquisition_worker is None or deps.acquisition_worker.stop()
         )
-        preview_stopped = app.state.deps.link_import_worker.stop()
-        app.state.deps.oauth_listener.stop()
-        app.state.deps.oauth_listener.wait_closed()
+        preview_stopped = (
+            deps.link_import_worker is None or deps.link_import_worker.stop()
+        )
+        deps.oauth_listener.stop()
+        deps.oauth_listener.wait_closed()
         # 6.6 handshake tail: SQLCipher secrets store and app DB closed
         # before the process exits, so a clean stop never needs the shell's
         # kill of last resort to reclaim them.
         if worker_stopped and preview_stopped:
             app.state.secrets.close()
-            app.state.deps.conn.close()
+            deps.conn.close()
         else:
             log.warning(
                 "acquisition worker is still stopping; process exit will close its resources"

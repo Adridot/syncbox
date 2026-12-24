@@ -9,28 +9,29 @@ Hard rules implemented here:
   (the browser may rewrite 127.0.0.1 to localhost; that must not matter);
 - token refresh preserves the stored refresh_token when the response omits
   one;
-- bounded retry, 4 attempts: 429 sleeps Retry-After + attempt; 401 forces
+- bounded retry, up to 4 attempts with short Retry-After waits between requests.
+  Quota exhaustion terminates immediately. 401 forces
   ONE refresh and only on the first attempt (otherwise a refresh loop);
   204 yields {}; >= 400 raises with status_code preserved; 404 carries the
   actionable "connect your account" message.
 
-Transport: stdlib urllib over a certifi CA context (3.5) - injectable for
-tests; the only outbound network calls in the whole sidecar are here.
+Transport: provider_http.request (bounded, certifi roots), injectable for tests.
 """
 
 import base64
 import hashlib
+import http.client
 import json
+import logging
+import re
 import secrets as pysecrets
-import ssl
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
-import certifi
 from syncbox import provider_http
+
+log = logging.getLogger(__name__)
 
 AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
@@ -38,6 +39,7 @@ API_BASE = "https://api.spotify.com/v1"
 REDIRECT_URI = "http://127.0.0.1:8765/callback"  # exact dashboard match; never derived
 SCOPES = "playlist-read-private playlist-read-collaborative"
 MAX_ATTEMPTS = 4
+MAX_RETRY_WAIT_SECONDS = 10
 AUTHORIZATION_TIMEOUT_SECONDS = 120
 
 ACCESS_TOKEN = "spotify.access_token"
@@ -75,6 +77,10 @@ class SpotifyApiError(RuntimeError):
         super().__init__(message)
 
 
+class _TokenTransportError(RuntimeError):
+    """The authorization request failed while calling the transport."""
+
+
 class NotConnectedError(RuntimeError):
     """No Spotify session: begin_authorization() must run first."""
 
@@ -92,14 +98,19 @@ class SpotifyAuth:
     """PKCE flow state + token storage in the encrypted SecretsStore."""
 
     def __init__(
-        self, client_id_getter, secrets, transport=_default_transport, clock=time.monotonic
+        self, client_id_getter, secrets, transport=_default_transport, clock=time.monotonic,
+        *, state_lock=None,
     ):
         self._client_id = client_id_getter
         self._secrets = secrets
         # The link-import worker uses the client outside the API lock; PKCE
         # rotates refresh tokens, so two concurrent refreshes would revoke
         # the session (invalid_grant on the second one).
+        self._state_lock = state_lock or threading.RLock()
         self._refresh_lock = threading.Lock()
+        self._attempt = None
+        self._pending_client = None
+        self.session_generation = 0
         self._transport = transport
         self._clock = clock
         self._verifier = None
@@ -109,6 +120,12 @@ class SpotifyAuth:
 
     def begin_authorization(self) -> str:
         """Return the authorize URL to open in the user's browser."""
+        with self._state_lock:
+            return self._begin_authorization()
+
+    def _begin_authorization(self):
+        self._pending_client = self._client_id()
+        self._attempt = object()
         self._verifier = base64.urlsafe_b64encode(pysecrets.token_bytes(64)).rstrip(
             b"="
         ).decode()
@@ -119,7 +136,7 @@ class SpotifyAuth:
         self._deadline = self._clock() + AUTHORIZATION_TIMEOUT_SECONDS
         self._authorization_result = None
         params = {
-            "client_id": self._client_id(),
+            "client_id": self._pending_client,
             "response_type": "code",
             "redirect_uri": REDIRECT_URI,
             "scope": SCOPES,
@@ -130,59 +147,78 @@ class SpotifyAuth:
         return f"{AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
 
     def handle_callback(self, params: dict) -> dict:
-        """GET /callback handler body: validate state, exchange code."""
-        self._expire_pending()
-        if self._authorization_result == "expired":
-            return {"ok": False, "error": "state_expired"}
-        received_state = params.get("state")
-        if (
-            self._state is None
-            or not isinstance(received_state, str)
-            or not pysecrets.compare_digest(received_state, self._state)
-        ):
-            return {"ok": False, "error": "state_mismatch"}
-        verifier = self._verifier
-        self._state = None
-        self._verifier = None
-        self._deadline = None
-        if "error" in params:
-            self._authorization_result = "error"
-            return {"ok": False, "error": params["error"]}
-        code = params.get("code")
-        if not code:
-            self._authorization_result = "error"
-            return {"ok": False, "error": "missing_code"}
-        if verifier is None:
-            self._authorization_result = "error"
-            return {"ok": False, "error": "missing_verifier"}
+        """Claim once under the state lock, then exchange without blocking the API."""
+        with self._state_lock:
+            self._expire_pending()
+            if self._authorization_result == "expired":
+                return {"ok": False, "error": "state_expired"}
+            received = params.get("state")
+            if (
+                self._state is None or not isinstance(received, str)
+                or not received.isascii() or not pysecrets.compare_digest(received, self._state)
+            ):
+                return {"ok": False, "error": "state_mismatch"}
+            attempt, client_id, verifier = self._attempt, self._pending_client, self._verifier
+            self._state = self._verifier = None
+            if "error" in params:
+                return self._finish(params["error"] or "authorization_denied")
+            if not params.get("code"):
+                return self._finish("missing_code")
+            if not verifier:
+                return self._finish("missing_verifier")
+
+        error = None
         try:
-            self._token_request(
-                grant_type="authorization_code",
-                code=code,
-                redirect_uri=REDIRECT_URI,  # hardcoded again: both calls (06 rule)
-                code_verifier=verifier,
+            tokens = self._token_request(
+                client_id=client_id, grant_type="authorization_code",
+                code=params["code"], redirect_uri=REDIRECT_URI, code_verifier=verifier,
             )
         except SpotifyApiError as exc:
-            self._authorization_result = "error"
-            return {"ok": False, "error": f"token_exchange_failed_{exc.status_code}"}
-        self._authorization_result = "ok"
-        return {"ok": True}
+            error = f"token_exchange_failed_{exc.status_code}"
+        except _TokenTransportError:
+            error = "token_exchange_unreachable"
+        except Exception as exc:  # noqa: BLE001 - finish a consumed callback without leaking payloads
+            log.warning("Spotify authorization failed (%s)", type(exc).__name__)
+            error = "token_exchange_failed"
+
+        with self._state_lock, self._refresh_lock:
+            self._expire_pending()
+            if self._authorization_result == "expired":
+                return {"ok": False, "error": "state_expired"}
+            if attempt is not self._attempt:
+                return {"ok": False, "error": "state_mismatch"}
+            if error:
+                return self._finish(error)
+            try:
+                if client_id != self._client_id():
+                    return self._finish("client_changed")
+                self._secrets.set_many(tokens)
+            except Exception as exc:  # noqa: BLE001 - report only the local failure class
+                log.warning("Spotify session storage failed (%s)", type(exc).__name__)
+                return self._finish("token_exchange_failed")
+            self.session_generation += 1
+            return self._finish()
+
+    def _finish(self, error=None):
+        if error:
+            # it comes from the address of the callback: only a code is logged
+            code = error if re.fullmatch("[a-z0-9_]{1,60}", str(error)) else "unknown"
+            log.warning("Spotify authorization ended: %s", code)
+        self._attempt = self._pending_client = self._deadline = None
+        self._state = self._verifier = None
+        self._authorization_result = "error" if error else "ok"
+        return {"ok": False, "error": error} if error else {"ok": True}
 
     def authorization_status(self) -> dict:
         """Non-secret status for the UI polling the current PKCE attempt."""
-        self._expire_pending()
-        return {
-            "pending": self._state is not None,
-            "result": self._authorization_result,
-        }
+        with self._state_lock:
+            self._expire_pending()
+            return {"pending": self._attempt is not None, "result": self._authorization_result}
 
     def _expire_pending(self) -> None:
-        if self._deadline is None or self._clock() < self._deadline:
-            return
-        self._state = None
-        self._verifier = None
-        self._deadline = None
-        self._authorization_result = "expired"
+        if self._deadline is not None and self._clock() >= self._deadline:
+            self._finish("state_expired")
+            self._authorization_result = "expired"
 
     def connected(self) -> bool:
         """Token presence only - no network call (feeds GET /api/status, G1)."""
@@ -191,30 +227,37 @@ class SpotifyAuth:
     def disconnect(self) -> None:
         """Forget the local Spotify session and any pending PKCE exchange."""
         # A refresh must finish publishing its tokens before we erase them.
-        with self._refresh_lock:
-            self._state = None
-            self._verifier = None
-            self._deadline = None
+        with self._state_lock, self._refresh_lock:
+            self.session_generation += 1
+            self._finish()
             self._authorization_result = None
-            self._secrets.delete(ACCESS_TOKEN)
-            self._secrets.delete(REFRESH_TOKEN)
+            self._secrets.delete_many([ACCESS_TOKEN, REFRESH_TOKEN])
 
     def refresh(self, stale_token: str | None = None) -> None:
         """``stale_token``: the access token that just got a 401; when another
         thread already replaced it, this refresh is redundant and skipped."""
+        # Always acquire the settings lock before the refresh lock.
+        with self._state_lock:
+            client_id, generation = self._client_id(), self.session_generation
         with self._refresh_lock:
+            if generation != self.session_generation:
+                raise NotConnectedError("Spotify session changed")
             if stale_token is not None and self._secrets.get(ACCESS_TOKEN) not in (None, stale_token):
                 return
             refresh_token = self._secrets.get(REFRESH_TOKEN)
             if not refresh_token:
                 raise NotConnectedError("no refresh token stored")
             try:
-                self._token_request(grant_type="refresh_token", refresh_token=refresh_token)
+                tokens = self._token_request(
+                    client_id=client_id, grant_type="refresh_token", refresh_token=refresh_token
+                )
+                self._secrets.set_many(tokens)
             except SpotifyApiError as exc:
                 if exc.error_code != "invalid_grant":
                     raise
-                self._secrets.delete(ACCESS_TOKEN)
-                self._secrets.delete(REFRESH_TOKEN)
+                log.warning("Spotify session dropped: invalid_grant")
+                self._secrets.delete_many([ACCESS_TOKEN, REFRESH_TOKEN])
+                self.session_generation += 1
                 raise NotConnectedError(
                     "Spotify authorization expired or was revoked; reconnect the account"
                 ) from None
@@ -225,14 +268,19 @@ class SpotifyAuth:
             raise NotConnectedError("no access token stored")
         return token
 
-    def _token_request(self, **fields) -> None:
-        fields["client_id"] = self._client_id()
-        status, _headers, body = self._transport(
-            TOKEN_URL,
-            data=urllib.parse.urlencode(fields).encode(),
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            method="POST",
-        )
+    def _token_request(self, **fields) -> dict:
+        try:
+            status, _headers, body = self._transport(
+                TOKEN_URL,
+                data=urllib.parse.urlencode(fields).encode(),
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                method="POST",
+            )
+        except (OSError, http.client.HTTPException) as exc:
+            # Preserve the existing refresh error contract for API callers.
+            if fields["grant_type"] != "authorization_code":
+                raise
+            raise _TokenTransportError() from exc
         if status >= 400:
             try:
                 error_code = json.loads(body).get("error")
@@ -242,11 +290,27 @@ class SpotifyAuth:
                 status, f"token endpoint returned {status}", error_code=error_code
             )
         payload = json.loads(body)
-        self._secrets.set(ACCESS_TOKEN, payload["access_token"])
-        if payload.get("refresh_token"):
-            # Absent refresh_token in a refresh response: PRESERVE the stored
-            # one (5.9) - only overwrite when Spotify actually rotates it.
-            self._secrets.set(REFRESH_TOKEN, payload["refresh_token"])
+        tokens = {ACCESS_TOKEN: payload["access_token"]}
+        # An exchange starts a new session. Only a refresh may keep an old token.
+        if fields["grant_type"] == "authorization_code" or payload.get("refresh_token"):
+            tokens[REFRESH_TOKEN] = payload["refresh_token"]
+        if not all(isinstance(value, str) and value for value in tokens.values()):
+            raise ValueError("invalid Spotify response")
+        return tokens
+
+
+def _rate_limit(headers, body):
+    retry = next((v for k, v in headers.items() if k.lower() == "retry-after"), 1)
+    try:
+        delay = max(1, int(retry))
+    except (TypeError, ValueError, OverflowError):
+        delay = 1
+    try:
+        payload = body if isinstance(body, dict) else json.loads(body)
+        quota = payload.get("error", {}).get("reason") == "QUOTA_EXCEEDED"
+    except (ValueError, TypeError, AttributeError):
+        quota = False
+    return delay, "QUOTA_EXCEEDED" if quota else None
 
 
 class SpotifyClient:
@@ -256,15 +320,19 @@ class SpotifyClient:
         self._auth = auth
         self._transport = transport
         self._sleep = sleep
+        self._limit_lock = threading.Lock()
+        self._retry_until = 0
+        self._limit_code = None
 
     def get(self, path: str, *, retry=True) -> dict:
         url = path if path.startswith("http") else f"{API_BASE}{path}"
         parsed = provider_http.validate_url(url, {"api.spotify.com"})
         if not parsed.path.startswith("/v1/"):
             raise ValueError("unsupported_spotify_api_path")
-        if not retry and time.monotonic() < getattr(self, "_retry_until", 0):
-            raise SpotifyApiError(429, "provider_rate_limited")
         for attempt in range(MAX_ATTEMPTS):
+            with self._limit_lock:
+                if time.monotonic() < self._retry_until:
+                    raise SpotifyApiError(429, "provider_rate_limited", self._limit_code)
             token = self._auth.access_token()
             status, headers, body = self._transport(
                 url,
@@ -278,11 +346,18 @@ class SpotifyClient:
                     continue
                 raise SpotifyApiError(401, "unauthorized after refresh")
             if status == 429:
-                retry_after = max(1, int(headers.get("Retry-After", 1)))
-                self._retry_until = time.monotonic() + retry_after
-                if not retry:
-                    raise SpotifyApiError(429, "provider_rate_limited")
-                self._sleep(retry_after + attempt)
+                delay, code = _rate_limit(headers, body)
+                with self._limit_lock:
+                    deadline = time.monotonic() + min(delay, 2**53)
+                    if deadline >= self._retry_until:
+                        self._retry_until, self._limit_code = deadline, code
+                wait = delay + attempt
+                if code or not retry or wait > MAX_RETRY_WAIT_SECONDS or attempt + 1 == MAX_ATTEMPTS:
+                    raise SpotifyApiError(429, "provider_rate_limited", code)
+                self._sleep(wait)
+                with self._limit_lock:
+                    if self._retry_until == deadline:
+                        self._retry_until = 0
                 continue
             if status == 204:
                 return {}
@@ -307,6 +382,13 @@ class SpotifyClient:
                 raise SpotifyApiError(status, f"Spotify API error {status}")
             return json.loads(body)
         raise SpotifyApiError(429, "rate limited after retries")
+
+
+def cover_of(album):
+    """The smallest artwork of an album payload (rows are 30 px high).
+    Spotify lists the widest first."""
+    images = (album or {}).get("images") or []
+    return provider_http.artwork_url(images[-1].get("url")) if images else None
 
 
 def resolve_track_meta(ids, client, transport=None, *, on_attempt=None) -> dict:
@@ -339,12 +421,13 @@ def resolve_track_meta(ids, client, transport=None, *, on_attempt=None) -> dict:
                         "artist": ", ".join(a.get("name", "") for a in track.get("artists", [])) or None,
                         "duration_ms": track.get("duration_ms"),
                         "isrc": (track.get("external_ids") or {}).get("isrc"),
+                        "cover_url": cover_of(track.get("album")),
                     }
             except SpotifyApiError as exc:
                 if exc.status_code in {400, 404}:
                     continue  # this id only (removed or malformed); the batch endpoint returned null for it
                 break
-            except Exception:
+            except Exception:  # noqa: BLE001 - metadata enrichment is best effort
                 break
     transport = transport or _default_transport
     for track_id in [i for i in ids if i not in out][:_OEMBED_BATCH]:
@@ -357,7 +440,7 @@ def resolve_track_meta(ids, client, transport=None, *, on_attempt=None) -> dict:
             if status != 200:
                 continue
             title = json.loads(body).get("title")
-        except Exception:
+        except Exception:  # noqa: BLE001 - keep the metadata already resolved
             break  # offline: stop trying, the caller retries later
         if title:
             out[track_id] = {"title": title, "artist": None}

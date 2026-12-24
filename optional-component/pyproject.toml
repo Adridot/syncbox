@@ -1,14 +1,17 @@
 [project]
 name = "syncbox-deezer-component"
-version = "0.10.0"
+version = "0.11.0"
 description = "Separately distributed optional Deezer acquisition component for Syncbox"
 license = "MIT"
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "certifi==2026.6.17",
-    "pillow==10.4.0",
+    "certifi==2026.11.20",
     "streamrip @ git+https://github.com/nathom/streamrip.git@189acda489927719aa8591f6acdd7d67aecf929b",
 ]
 
 [dependency-groups]
-dev = ["pyinstaller==6.21.0"]
+dev = ["pyinstaller==6.22.3"]
+
+[tool.uv]
+# Only for a resize that Syncbox never asks for: see run_b1_deezer_acquisition.py
+override-dependencies = ["pillow ; python_version < '0'"]

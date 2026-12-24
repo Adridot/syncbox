@@ -1,9 +1,8 @@
 <script setup lang="ts">
-// Spotify's branding guide requires every displayed Spotify metadata item to
-// link back to the service. Rendered as a discreet ↗ icon (localized
-// tooltip) revealed on row hover — containers opt in with the global
-// `hover-reveal` class. Opens the installed Spotify desktop app when
-// present, the web player otherwise (owner decision 15/07).
+// Spotify's branding guide wants every item shown from its catalogue to link
+// back to it. A discreet arrow does it, revealed when the row is hovered:
+// containers opt in with the `hover-reveal` class. It opens the installed
+// Spotify app, or the web player.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -26,8 +25,8 @@ const failed = ref(false)
 // when virtualized rows move or unmount mid-animation — the arrows' pixels
 // then linger on screen with no DOM behind them. An icon that is not in
 // the DOM cannot leave pixels. Keyboard focus inside the row still reveals
-// (focusin/focusout below). Sites without a `.hover-reveal` ancestor
-// (History, ReMatchModal) keep the arrow permanently visible.
+// (focusin/focusout below). Without a `.hover-reveal` ancestor (the header of
+// a playlist) the arrow is always there.
 const root = ref<HTMLElement | null>(null)
 let container: Element | null = null
 const permanentSite = ref(false)
@@ -114,15 +113,15 @@ async function open() {
 <style scoped>
 .spotify-attribution {
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-dim);
   padding: 0;
   cursor: pointer;
   transition: color 120ms ease;
@@ -138,7 +137,7 @@ async function open() {
   background: rgba(29, 185, 84, 0.1);
 }
 .spotify-attribution[data-failed='true'] {
-  color: var(--danger-text);
+  color: var(--stop);
 }
 /* NO opacity/transition-based hiding here: the icon is structurally
    removed (v-if) when hidden — WKWebView orphans opacity-animation

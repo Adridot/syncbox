@@ -56,11 +56,6 @@ def main() -> int:
         ),
         "streamrip_version": runner["STREAMRIP_VERSION"],
         "streamrip_commit": runner["STREAMRIP_COMMIT"],
-        "certifi_version": "2026.6.17",
-        "python_version": "3.13.11",
-        "pillow_version": runner["PILLOW_VERSION"],
-        "pillow_wheel": runner["PILLOW_WHEEL"],
-        "pillow_wheel_sha256": runner["PILLOW_WHEEL_SHA256"],
     }
     temporary = MANIFEST.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")

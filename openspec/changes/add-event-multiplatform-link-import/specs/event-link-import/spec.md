@@ -75,6 +75,7 @@ The system SHALL expose resolution progress, the committed result, and per-track
 #### Scenario: UI closes during import
 - **WHEN** the UI closes after confirmation and then reopens
 - **THEN** the committed additions and acquisition progress are recovered from persistent state
+- **AND** the list of imports returns only those not settled yet, while a committed result is read by its identity
 
 #### Scenario: One failed download
 - **WHEN** one track in an imported album cannot be downloaded

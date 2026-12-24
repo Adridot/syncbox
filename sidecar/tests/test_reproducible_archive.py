@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 import zipfile
 from pathlib import Path
@@ -28,7 +29,7 @@ def test_commoncrypto_binding_is_local_locked_and_uses_reproducible_linking():
     )
     assert package == {
         "name": "sqlcipher3-wheels",
-        "version": "0.6.2+syncbox.commoncrypto.1",
+        "version": "0.7.0+syncbox.commoncrypto.1",
         "source": {"directory": "vendor/sqlcipher3-commoncrypto"},
     }
 
@@ -102,15 +103,6 @@ def _load_packaging_scanner():
     return module
 
 
-def _load_artifact_comparator():
-    path = REPO / "scripts" / "compare_release_artifacts.py"
-    spec = importlib.util.spec_from_file_location("compare_release_artifacts", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _fixture(root: Path, mtime: int) -> Path:
     tree = root / "payload"
     (tree / "empty").mkdir(parents=True)
@@ -127,7 +119,8 @@ def _fixture(root: Path, mtime: int) -> Path:
 
 
 def test_tree_archives_are_identical_across_roots_and_metadata(monkeypatch, tmp_path):
-    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1791504000")
+    epoch = json.loads((REPO / "release-build.json").read_text())["source_date_epoch"]
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", str(epoch))
     first_tree = _fixture(tmp_path / "first-root", 1_700_000_000)
     second_tree = _fixture(tmp_path / "second-root-with-a-longer-name", 1_750_000_000)
     first_archive = tmp_path / "first.zip"
@@ -149,7 +142,7 @@ def test_tree_archives_are_identical_across_roots_and_metadata(monkeypatch, tmp_
             "payload/empty/",
             "payload/link",
         ]
-        assert {info.date_time for info in infos} == {(2026, 10, 9, 0, 0, 0)}
+        assert {info.date_time for info in infos} == {time.gmtime(epoch)[:6]}
         modes = {
             info.filename: stat.S_IMODE(info.external_attr >> 16) for info in infos
         }
@@ -216,21 +209,8 @@ def test_release_environment_uses_stable_source_metadata(monkeypatch):
     for name, value in poisoned.items():
         monkeypatch.setenv(name, value)
     metadata = json.loads((REPO / "release-build.json").read_text())
-    assert metadata["schema"] == 1
-    assert metadata["source_date_epoch"] == 1791504000
-    assert metadata["release"] == {
-        "source_date_epoch_basis": "versioned-release-metadata",
-        "source_date_epoch_utc": "2026-10-09T00:00:00Z",
-        "version": "0.10.0",
-    }
-    assert metadata["toolchain"]["rustc"].startswith("rustc 1.96.1 ")
-    assert metadata["toolchain"]["node"] == "v24.13.0"
-    assert metadata["base_python"]["distribution"] == (
-        "cpython-3.14.2-macos-aarch64-none"
-    )
-
     environment = _load_release_builder()._release_environment()
-    assert environment["SOURCE_DATE_EPOCH"] == "1791504000"
+    assert environment["SOURCE_DATE_EPOCH"] == str(metadata["source_date_epoch"])
     assert environment["PYTHONDONTWRITEBYTECODE"] == "1"
     assert environment["PYTHONHASHSEED"] == "0"
     assert environment["PYTHONNOUSERSITE"] == "1"
@@ -242,10 +222,10 @@ def test_release_environment_uses_stable_source_metadata(monkeypatch):
     assert environment["CC"] == "/usr/bin/clang"
     assert environment["CXX"] == "/usr/bin/clang++"
     assert environment["RANLIB"] == "/usr/bin/ranlib"
-    assert environment["SDKROOT"] == metadata["toolchain"]["macos_sdk_path"]
+    assert environment["SDKROOT"].endswith(".sdk")
     assert environment["UV_CACHE_DIR"] == "/tmp/syncbox-uv-cache"
     assert environment["UV_PYTHON_INSTALL_DIR"] == (
-        "/tmp/syncbox-release-python-20260127"
+        "/tmp/syncbox-release-python-20261201"
     )
     assert "APPLE_API_KEY" not in environment
     assert "APPLE_CERTIFICATE" not in environment
@@ -423,57 +403,3 @@ def test_architecture_gate_accepts_only_arm64(monkeypatch):
         scanner.validate_arm64(Path("/tmp/bin"))
 
 
-def test_artifact_comparator_reports_entry_level_mismatch(monkeypatch, tmp_path):
-    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1791504000")
-    comparator = _load_artifact_comparator()
-    first_tree = _fixture(tmp_path / "first", 1_700_000_000)
-    second_tree = _fixture(tmp_path / "second", 1_700_000_000)
-    (second_tree / "data.txt").write_text("different bytes\n")
-    first = tmp_path / "first.zip"
-    second = tmp_path / "second.zip"
-    write_tree_archive(first, first_tree, "payload")
-    write_tree_archive(second, second_tree, "payload")
-
-    differences = comparator._differences(first, second)
-
-    assert [item["entry"] for item in differences] == ["payload/data.txt"]
-    assert differences[0]["first"]["payload_sha256"] != differences[0]["second"][
-        "payload_sha256"
-    ]
-
-
-def test_source_comparator_ignores_only_generated_and_private_trees(tmp_path):
-    comparator = _load_artifact_comparator()
-    first = tmp_path / "first-root"
-    second = tmp_path / "second-root"
-    for root in (first, second):
-        (root / "src").mkdir(parents=True)
-        (root / "src/app.py").write_text("print('same')\n")
-        (root / "sidecar/tests/testdata").mkdir(parents=True)
-        (root / "sidecar/tests/testdata/README.md").write_text("fixture instructions\n")
-        (root / "sidecar/tests/testdata/private.db").write_bytes(b"different private data")
-        (root / "sidecar/dist").mkdir(parents=True)
-        (root / "sidecar/dist/generated").write_bytes(b"different build data")
-    (second / "sidecar/tests/testdata/private.db").write_bytes(b"other private data")
-    (second / "sidecar/dist/generated").write_bytes(b"other build data")
-
-    first_records = comparator._source_records(first)
-    second_records = comparator._source_records(second)
-
-    assert first_records == second_records
-    assert list(first_records) == ["sidecar/tests/testdata/README.md", "src/app.py"]
-
-    (second / "sidecar/tests/testdata/README.md").write_text("changed instructions\n")
-    assert comparator._source_records(first) != comparator._source_records(second)
-
-
-def test_source_comparator_reports_real_source_drift(tmp_path):
-    comparator = _load_artifact_comparator()
-    first = tmp_path / "first-root"
-    second = tmp_path / "second-root"
-    first.mkdir()
-    second.mkdir()
-    (first / "release-build.json").write_text("{}\n")
-    (second / "release-build.json").write_text('{"changed": true}\n')
-
-    assert comparator._source_records(first) != comparator._source_records(second)

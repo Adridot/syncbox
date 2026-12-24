@@ -13,6 +13,9 @@ The permanent REST/SSE server uses `127.0.0.1:8766`. Spotify authorization
 temporarily opens only the exact `http://127.0.0.1:8765/callback` listener and
 releases it after the attempt.
 
+The dev loop uses your real data unless `SYNCBOX_DATA_DIR` names another folder: see
+[CONTRIBUTING.md](../CONTRIBUTING.md#dev-loop-and-tests).
+
 ```sh
 pnpm install --frozen-lockfile
 pnpm tauri dev                    # dev loop (Vite + source sidecar)

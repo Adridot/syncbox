@@ -1,6 +1,5 @@
 # Syncbox Provider Data and Privacy
 
-Includes the event link-import change under development for Syncbox 0.10.0.
 
 Syncbox is a local, single-user macOS application. It has no Syncbox cloud backend and does not create a Syncbox account.
 
@@ -39,19 +38,40 @@ records retain source identity, measured output properties and file hashes for
 recovery and integrity. Explicit local-file selection records a path and hash.
 Disabling a component leaves these local operational records intact. Deleting
 an event removes its preview snapshots; normal event file-ownership rules apply.
-The web-audio release is currently gated on a complete dependency notice bundle.
+
+A link that the engine did not accept, including one to a private playlist, is
+kept as you pasted it in the interface's own storage on this Mac, so that you can
+correct it later. It stays there until you add it, remove it or delete the event.
+Disconnecting Spotify removes its links. Exports do not contain them. Pasted text
+without any link is not written down.
+
+When the tag of a followed playlist looks wrong, the interface's own storage also
+remembers the question and your answer: the local number of the playlist, the date
+you followed it and the names of the two tags, without any Spotify identifier.
+Exports do not contain them. They go when you stop following the playlist or
+disconnect Spotify.
+
+## Artwork
+
+For event tracks that come from Spotify or Deezer, Syncbox stores the address of the cover given with the track, not the image. The interface loads it directly from the image servers of Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address, as for any image. No other address is accepted, neither when it is stored nor when it is displayed. Disconnecting Spotify removes the Spotify addresses.
 
 ## Disconnect and deletion
 
-Use **Settings → Spotify → Disconnect** at any time. Syncbox immediately deletes its stored Spotify access and refresh tokens and cancels any pending PKCE exchange. It also deletes followed Spotify sources, their local track rows and synchronization history, deletes Spotify-related library/event acquisition job history and Spotify preview snapshots, and replaces Spotify identifiers on retained local events with local identifiers.
+Use **Settings → Music services → Disconnect** at any time. Syncbox immediately deletes its stored Spotify access and refresh tokens and cancels any pending PKCE exchange. It also deletes followed Spotify sources, their local track rows and synchronization history, deletes Spotify-related library/event acquisition job history and Spotify preview snapshots, and replaces Spotify identifiers on retained local events with local identifiers.
 
-Local event titles and operational track metadata already incorporated into an event are preserved so the user can safely manage the corresponding local Rekordbox lifecycle. The Spotify Client ID, local Rekordbox database, local audio and analysis files, manual collection records, collection-only acquisition history, and direct-source event imports/acquisition history are not changed. Disconnect never opens or writes the Rekordbox database.
+Local event titles and operational track metadata already incorporated into an event are preserved so the user can safely manage the corresponding local Rekordbox lifecycle. The Spotify Client ID, local Rekordbox database, local audio and analysis files, manual collection records, collection-only acquisition history, and direct-source event imports/acquisition history are not changed. Disconnect never opens or writes the Rekordbox database. While the outcome of an interrupted write is unknown, Disconnect deletes the tokens but keeps the followed playlists, which are needed to settle it: once it is settled, connect and disconnect again to remove them.
+
+Backups made before the disconnection are not rewritten: their copy of the Syncbox database still holds the playlists you followed at that time. They go with the rotation of the backups, or when you delete them from the `backups` folder (**Settings → Backups** shows where it is). Going back to one of them brings those playlists back.
 
 You can also revoke Syncbox from the Spotify account applications page. Revocation makes the next refresh fail closed and clears the stored local Spotify session; use Syncbox's Disconnect action as well to remove the local playlist relationships described above.
 
+## Log
+
+Syncbox writes a log on your Mac (`~/Library/Application Support/Syncbox/logs`), four files of 1 MB at most. It records the actions that change something and the slow ones: time, kind of action, result and duration, never a title, a name or a credential. An unexpected error also leaves its technical details, which can quote the name of a file. A link that could not be read leaves its site, its type and the reason, never its address. The log is never sent anywhere: read it before you attach it to a report.
+
 ## Network access
 
-When Spotify is connected, Syncbox communicates directly with Spotify's authorization and Web API HTTPS endpoints. The system browser may open Spotify, purchase-store, project-documentation, or optional-component links only after an explicit user action. Optional Deezer or web-audio network access occurs only after its feature is separately enabled and invoked. Deezer catalogue metadata for an explicitly submitted event link does not require acquisition enablement.
+When Spotify is connected, Syncbox communicates directly with Spotify's authorization and Web API HTTPS endpoints. The system browser may open Spotify, purchase-store, project-documentation, or optional-component links only after an explicit user action. Optional Deezer or web-audio network access occurs only after its feature is separately enabled and invoked. Deezer catalogue metadata for an explicitly submitted event link does not require acquisition enablement. Displaying an event loads its covers as described under Artwork.
 
 ## Contact
 

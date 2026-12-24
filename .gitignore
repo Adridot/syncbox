@@ -12,6 +12,9 @@ web-audio-component/.venv/
 web-audio-component/build/
 web-audio-component/dist/
 web-audio-component/vendor/
+# size and sha256 of the two add-ons, written when they are packaged
+sidecar/src/syncbox/optional_component.json
+sidecar/src/syncbox/web_audio_component.json
 # notice texts are materialized by scripts/package_web_audio_component.py from the pinned inventories
 release/licenses/*/texts/
 web-audio-component/licenses/**
@@ -24,6 +27,7 @@ web-audio-component/licenses/deno-native/**
 # Rust / Tauri
 shell/target/
 shell/src-tauri/target/
+shell/src-tauri/gen/
 shell/harness/build/
 shell/node_modules/
 

@@ -1,0 +1,75 @@
+/* Every track of an event or of a followed playlist belongs to one group,
+   whatever its status in the engine is called. */
+
+import type { EventSummary, EventTrack, LibraryTrack } from '../api/types'
+
+export type Group = 'choose' | 'find' | 'unchecked' | 'ready' | 'applied' | 'left' | 'ignored'
+export type Counts = Record<Group, number>
+
+/** null = withdrawn from the event: the row only survives in the engine so
+    that a file left on disk is not picked up again. */
+export function groupOf(status: string): Group | null {
+  switch (status) {
+    case 'applied':
+    case 'imported':
+      return 'applied'
+    case 'matched':
+    case 'ready':
+    case 'to_tag':
+      return 'ready'
+    case 'ambiguous':
+    case 'conflict':
+      return 'choose'
+    case 'tags_unchecked':
+    case 'missing_link':
+      return 'unchecked'
+    case 'removed_upstream':
+    case 'removed_from_source':
+      return 'left'
+    case 'ignored':
+      return 'ignored'
+    case 'removed':
+      return null
+    default:
+      return 'find'
+  }
+}
+
+/** A followed track is done once its Rekordbox entry carries all its tags:
+    being found in the collection is only half of the way. */
+export function libraryStatus(track: LibraryTrack): string {
+  if (track.status !== 'matched' && track.status !== 'imported') return track.status
+  if (track.tag_status === 'missing_link') return 'missing_link'
+  if (track.tag_status !== 'checked') return 'tags_unchecked'
+  return track.missing_tags.length ? 'to_tag' : 'imported'
+}
+
+export function countGroups(byStatus: Record<string, number>): Counts {
+  const counts = { choose: 0, find: 0, unchecked: 0, ready: 0, applied: 0, left: 0, ignored: 0 }
+  for (const [status, n] of Object.entries(byStatus)) {
+    const group = groupOf(status)
+    if (group) counts[group] += n
+  }
+  return counts
+}
+export function countStatuses(statuses: string[]): Counts {
+  const byStatus: Record<string, number> = {}
+  for (const status of statuses) byStatus[status] = (byStatus[status] ?? 0) + 1
+  return countGroups(byStatus)
+}
+
+/** What the list holds: neither set aside nor gone from the playlist. */
+export const sizeOf = (counts: Counts) =>
+  counts.choose + counts.find + counts.unchecked + counts.ready + counts.applied
+
+/** The order of the set, whatever happened since: a track keeps its place.
+    Those withdrawn from the event are not in it. */
+export const eventTracks = (tracks: EventTrack[]) =>
+  tracks.filter((track) => groupOf(track.status)).sort((a, b) => a.id - b.id)
+
+export const wasApplied = (event: EventSummary) =>
+  event.status === 'applied' || event.status === 'partially_applied'
+
+/** `manual:` ids are events with no Spotify playlist behind them. */
+export const followsPlaylist = (event: EventSummary) =>
+  !event.spotify_playlist_id.startsWith('manual:')

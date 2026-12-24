@@ -3,16 +3,15 @@
 import hashlib
 import io
 import json
-import os
-import shutil
 import sqlite3
 import ssl
 import stat
+import subprocess
+import sys
 import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,14 +20,11 @@ from starlette.testclient import TestClient
 
 from syncbox import (
     acquisition,
-    acquisition_migration,
     api,
     appdb,
     events_service,
     repos,
 )
-from syncbox.platform_os import PermanentDeleteConsentRequired
-from syncbox.safety.mutate import StaleSnapshotError
 from syncbox.safety.process_guard import MutationBlockedError
 from syncbox.secrets import SecretsStore
 
@@ -48,6 +44,23 @@ class FakeCache:
         pass
 
 
+@pytest.fixture(autouse=True)
+def packaged_manifest(tmp_path_factory, monkeypatch):
+    """What packaging the add-on writes beside acquisition.py."""
+    beside = tmp_path_factory.mktemp("packaged")
+    name = acquisition.COMPONENT_NAME
+    archive = f"{name}-1.2.3-macos-arm64.zip"
+    (beside / "optional_component.json").write_text(json.dumps({
+        "schema": 1, "component": name, "component_version": "1.2.3",
+        "platform": "macos", "architecture": "arm64", "archive": archive,
+        "root": name, "executable": name, "size": 1, "sha256": "0" * 64,
+        "download_url": f"https://github.com/Adridot/syncbox/releases/download/v1.2.3/{archive}",
+        "streamrip_version": acquisition.STREAMRIP_VERSION,
+        "streamrip_commit": acquisition.STREAMRIP_COMMIT,
+    }))
+    monkeypatch.setattr(acquisition, "__file__", str(beside / "acquisition.py"))
+
+
 def _install_marker(data_dir):
     executable = acquisition.component_executable(data_dir)
     executable.parent.mkdir(parents=True, exist_ok=True)
@@ -60,15 +73,14 @@ def _install_marker(data_dir):
         "sha256": manifest["sha256"],
         "streamrip_version": acquisition.STREAMRIP_VERSION,
         "streamrip_commit": acquisition.STREAMRIP_COMMIT,
-        "certifi_version": acquisition.CERTIFI_VERSION,
-        "python_version": acquisition.OPTIONAL_PYTHON_VERSION,
-        "pillow_version": acquisition.PILLOW_VERSION,
-        "pillow_wheel": acquisition.PILLOW_WHEEL,
-        "pillow_wheel_sha256": acquisition.PILLOW_WHEEL_SHA256,
     }
     (acquisition.component_root(data_dir) / "syncbox-component.json").write_text(
         json.dumps(marker), encoding="utf-8"
     )
+
+
+def _done(payload, code=0):
+    return subprocess.CompletedProcess([], code, json.dumps(payload).encode(), b"")
 
 
 def make_env(tmp_path, *, rows=(), runner=None, installer=None):
@@ -78,13 +90,19 @@ def make_env(tmp_path, *, rows=(), runner=None, installer=None):
     db_file = tmp_path / "master.db"
     db_file.write_bytes(b"fake")
     secrets = SecretsStore(tmp_path)
+
+    def wanted(*args, cancelled, **options):
+        # the real one asks as it runs: a job that nothing changed goes on
+        assert not cancelled()
+        return runner(*args, cancelled=cancelled, **options)
+
     deps = api.Deps(
         conn,
         cache=FakeCache(rows),
         app_db_path=tmp_path / "syncbox.db",
         data_dir=tmp_path,
         secrets=secrets,
-        acquisition_runner=runner,
+        acquisition_runner=runner and wanted,
         acquisition_installer=installer,
     )
     deps.settings.update(
@@ -98,7 +116,7 @@ def make_env(tmp_path, *, rows=(), runner=None, installer=None):
         conn=conn,
         deps=deps,
         secrets=secrets,
-        client=TestClient(app),
+        client=TestClient(app, base_url="http://127.0.0.1"),
         storage=storage,
     )
 
@@ -175,6 +193,18 @@ def test_component_install_requires_explicit_enablement(tmp_path):
     assert calls == [tmp_path]
 
 
+def test_an_add_on_damaged_or_left_by_another_version_can_be_installed_again(tmp_path):
+    _install_marker(tmp_path)
+    assert acquisition.component_status(tmp_path)["installed"] is True
+    marker = acquisition._marker_path(tmp_path)
+    older = json.dumps({**json.loads(marker.read_text()), "component_version": "0.0.1"})
+    for content in (older, "{"):
+        marker.write_text(content)
+        status = acquisition.component_status(tmp_path)
+        assert status["installed"] is False
+        assert status["size"] > 0  # what the settings offer to download
+
+
 def _component_archive(tmp_path):
     archive = tmp_path / "component.zip"
     info = zipfile.ZipInfo(f"{acquisition.COMPONENT_NAME}/{acquisition.COMPONENT_NAME}")
@@ -200,11 +230,6 @@ def _test_manifest(archive):
         "download_url": "https://example.invalid/component.zip",
         "streamrip_version": acquisition.STREAMRIP_VERSION,
         "streamrip_commit": acquisition.STREAMRIP_COMMIT,
-        "certifi_version": acquisition.CERTIFI_VERSION,
-        "python_version": acquisition.OPTIONAL_PYTHON_VERSION,
-        "pillow_version": acquisition.PILLOW_VERSION,
-        "pillow_wheel": acquisition.PILLOW_WHEEL,
-        "pillow_wheel_sha256": acquisition.PILLOW_WHEEL_SHA256,
     }
 
 
@@ -222,11 +247,7 @@ def test_component_archive_is_verified_checked_and_installed_atomically(
                 "result": "CHECK_PASSED",
                 "streamrip_version": acquisition.STREAMRIP_VERSION,
                 "streamrip_commit": acquisition.STREAMRIP_COMMIT,
-                "certifi_version": acquisition.CERTIFI_VERSION,
-                "pillow_version": acquisition.PILLOW_VERSION,
-                "pillow_wheel": acquisition.PILLOW_WHEEL,
-                "pillow_wheel_sha256": acquisition.PILLOW_WHEEL_SHA256,
-                "artwork": "pillow_jpeg_ready",
+                "artwork": "jpeg_ready",
                 "cryptography": "aes_blowfish_ready",
             }
         )
@@ -350,11 +371,7 @@ def test_download_secret_uses_only_one_shot_file_not_process_arguments(tmp_path)
         assert credential_path.read_text() == SECRET_SENTINEL
         output = output_dir / "download.mp3"
         output.write_bytes(b"audio")
-        return SimpleNamespace(
-            stdout=json.dumps(
-                {"result": "FULL_TRACK_DOWNLOADED", "output_filename": output.name}
-            )
-        )
+        return _done({"result": "FULL_TRACK_DOWNLOADED", "output_filename": output.name})
 
     result = acquisition.run_deezer_download(
         tmp_path, SECRET_SENTINEL, ISRC, output_dir, runner=runner
@@ -377,11 +394,7 @@ def test_concurrent_downloads_keep_credentials_and_outputs_job_local(tmp_path):
         barrier.wait(timeout=2)
         output = output_dir / f"{isrc}.mp3"
         output.write_bytes(isrc.encode())
-        return SimpleNamespace(
-            stdout=json.dumps(
-                {"result": "FULL_TRACK_DOWNLOADED", "output_filename": output.name}
-            )
-        )
+        return _done({"result": "FULL_TRACK_DOWNLOADED", "output_filename": output.name})
 
     jobs = [("USQX91300105", tmp_path / "job-1"), ("GBUM71029604", tmp_path / "job-2")]
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -407,11 +420,7 @@ def test_download_rejects_directory_as_output(tmp_path):
     def runner(command, **kwargs):
         nested = output_dir / "nested"
         nested.mkdir()
-        return SimpleNamespace(
-            stdout=json.dumps(
-                {"result": "FULL_TRACK_DOWNLOADED", "output_filename": nested.name}
-            )
-        )
+        return _done({"result": "FULL_TRACK_DOWNLOADED", "output_filename": nested.name})
 
     with pytest.raises(RuntimeError, match="not a regular file"):
         acquisition.run_deezer_download(
@@ -476,7 +485,7 @@ def test_acquisition_job_transitions_are_bounded_and_idempotent(tmp_path):
 def test_library_acquisition_job_downloads_to_staging(tmp_path):
     track = None
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         assert arl == SECRET_SENTINEL
         assert isrc == ISRC
         output = output_dir / "download.mp3"
@@ -503,8 +512,42 @@ def test_library_acquisition_job_downloads_to_staging(tmp_path):
     assert updated["staging_file_path"] == job["output_path"]
 
 
+def test_a_recording_is_downloaded_once_for_every_playlist_it_is_in(tmp_path):
+    downloads = []
+
+    def runner(data_dir, arl, isrc, output_dir, **_):
+        downloads.append(isrc)
+        output = output_dir / "download.mp3"
+        output.write_bytes(b"audio")
+        return {"output_path": str(output), "quality": 0}
+
+    env = make_env(tmp_path, runner=runner)
+    _install_marker(tmp_path)
+    env.deps.settings.update({"deezer_acquisition_enabled": True})
+    env.secrets.set(acquisition.DEEZER_ARL_SECRET, SECRET_SENTINEL)
+    first = seed_library_missing(env.conn)
+    other = repos.add_source(env.conn, "C" * 22, name="Other")
+    repos.replace_source_tracks(
+        env.conn, other["id"], [{**first, "isrc": "us-qx9-13-00105"}]
+    )
+    second = repos.list_source_tracks(env.conn, other["id"])[0]
+
+    jobs = [
+        env.client.post(
+            "/api/acquisition/jobs", json={"scope": "library", "row_id": row["id"]}
+        ).json()
+        for row in (first, second)
+    ]
+
+    assert downloads == [ISRC]
+    assert jobs[0]["output_path"] == jobs[1]["output_path"]
+    # the 128 kbps warning belongs to the file, so to both tracks
+    assert [(job["status"], job["quality"]) for job in jobs] == [("downloaded", 0)] * 2
+    assert repos.get_track(env.conn, second["id"])["status"] == "ready"
+
+
 def test_collection_relink_block_keeps_downloaded_file(tmp_path, monkeypatch):
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         output = output_dir / "download.mp3"
         output.write_bytes(b"audio")
         return {"result": "FULL_TRACK_DOWNLOADED", "output_path": str(output)}
@@ -595,13 +638,7 @@ def test_download_failure_surfaces_component_reason(tmp_path):
     _install_marker(tmp_path)
 
     def runner(command, **kwargs):
-        return SimpleNamespace(
-            returncode=1,
-            stdout=json.dumps(
-                {"result": "FAILED", "reason": "streamrip_NonStreamableError"}
-            ),
-            stderr="",
-        )
+        return _done({"result": "FAILED", "reason": "streamrip_NonStreamableError"}, code=1)
 
     with pytest.raises(RuntimeError, match="streamrip_NonStreamableError"):
         acquisition.run_deezer_download(
@@ -662,7 +699,7 @@ def test_deezer_search_requires_enablement_and_query(tmp_path):
 def test_manual_deezer_pick_downloads_the_chosen_recording(tmp_path):
     seen = {}
 
-    def runner(data_dir, arl, isrc, output_dir, track_id=None):
+    def runner(data_dir, arl, isrc, output_dir, track_id=None, **_):
         seen["isrc"] = isrc
         seen["track_id"] = track_id
         output = Path(output_dir) / "manual.mp3"
@@ -707,7 +744,7 @@ def test_manual_deezer_pick_downloads_the_chosen_recording(tmp_path):
 def test_collection_relink_asks_consent_before_downloading(tmp_path):
     downloads = []
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         downloads.append(isrc)
         raise AssertionError("no download may happen before ANLZ consent")
 
@@ -739,7 +776,7 @@ def test_collection_relink_asks_consent_before_downloading(tmp_path):
 
 
 def test_event_download_is_owned_by_the_event_and_job_cascades(tmp_path):
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         output = Path(output_dir) / "event.mp3"
         output.write_bytes(b"audio")
         return {"result": "FULL_TRACK_DOWNLOADED", "output_path": str(output)}
@@ -782,7 +819,7 @@ def test_event_download_is_owned_by_the_event_and_job_cascades(tmp_path):
 def test_persistent_worker_resumes_a_queued_job_without_the_ui(tmp_path):
     finished = threading.Event()
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         output = Path(output_dir) / "queued.mp3"
         output.write_bytes(b"audio")
         finished.set()
@@ -808,281 +845,6 @@ def test_persistent_worker_resumes_a_queued_job_without_the_ui(tmp_path):
     job = api._job_row(env.conn, queued.json()["id"])
     assert job["status"] == "downloaded"
     assert Path(job["output_path"]).parent == env.storage / "rekordbox" / "Collection"
-
-
-def test_legacy_job_storage_migration_moves_safe_files_and_updates_app_state(
-    tmp_path, monkeypatch
-):
-    env = make_env(tmp_path)
-    event = events_service.create_event(
-        env.conn, env.storage, "Legacy Set", manual=True
-    )
-    track = events_service.add_track(env.conn, event, title="Legacy", artist="Artist")
-    job = env.conn.execute(
-        "INSERT INTO acquisition_jobs "
-        "(scope, ref, title, artist, status, event_id, event_track_id) "
-        "VALUES ('event', ?, 'Legacy', 'Artist', 'downloaded', ?, ?)",
-        (str(track["id"]), event["id"], track["id"]),
-    ).lastrowid
-    source = acquisition.acquisition_output_dir(env.storage, job) / "legacy.mp3"
-    source.parent.mkdir(parents=True)
-    source.write_bytes(b"legacy audio")
-    (source.parent / "artwork").mkdir()
-    (source.parent / "artwork" / "cover.jpg").write_bytes(b"cover")
-    (source.parent / "unexpected.txt").write_text("owned by the job")
-    env.conn.execute(
-        "UPDATE acquisition_jobs SET output_path = ? WHERE id = ?", (str(source), job)
-    )
-    env.conn.execute(
-        "UPDATE event_tracks SET status = 'ready', staging_file_path = ? WHERE id = ?",
-        (str(source), track["id"]),
-    )
-
-    class FakeRO:
-        def execute(self, sql, params=()):
-            return []
-
-        def close(self):
-            pass
-
-    @contextmanager
-    def fake_mutate(*args, **kwargs):
-        yield object()
-
-    monkeypatch.setattr(acquisition_migration, "open_readonly", lambda path: FakeRO())
-    monkeypatch.setattr(acquisition_migration, "mutate", fake_mutate)
-    monkeypatch.setattr(
-        acquisition_migration,
-        "delete_file",
-        lambda path, **kwargs: shutil.rmtree(path),
-    )
-
-    plan = acquisition_migration.build_plan(env.conn, env.storage, env.deps.db_path)
-    assert len(plan["items"]) == 1
-    assert (
-        Path(plan["items"][0]["destination_path"]).parent
-        == Path(event["staging_dir"]) / "audio"
-    )
-
-    result = acquisition_migration.execute(
-        env.conn,
-        env.deps.db_path,
-        env.deps.backups_root,
-        env.deps.cache(),
-        env.storage,
-        plan,
-    )
-
-    destination = Path(plan["items"][0]["destination_path"])
-    assert result["migrated"] == 1
-    assert result["cleaned_directories"] == 1
-    assert destination.read_bytes() == b"legacy audio"
-    assert not source.parent.exists()
-    migrated = env.conn.execute(
-        "SELECT output_path, legacy_output_path FROM acquisition_jobs WHERE id = ?",
-        (job,),
-    ).fetchone()
-    assert tuple(migrated) == (str(destination), None)
-    assert env.conn.execute(
-        "SELECT staging_file_path FROM event_tracks WHERE id = ?", (track["id"],)
-    ).fetchone()[0] == str(destination)
-
-
-class _EmptyRO:
-    def execute(self, sql, params=()):
-        return []
-
-    def close(self):
-        pass
-
-
-def _seed_cleanup_only_job(env, *, status="downloaded"):
-    event = events_service.create_event(
-        env.conn, env.storage, f"Residual {status}", manual=True
-    )
-    track = events_service.add_track(
-        env.conn, event, title="Residual", artist="Artist"
-    )
-    destination = Path(event["staging_dir"]) / "audio" / "published.mp3"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(b"published audio")
-    job = env.conn.execute(
-        "INSERT INTO acquisition_jobs "
-        "(scope, ref, title, artist, status, event_id, event_track_id, output_path) "
-        "VALUES ('event', ?, 'Residual', 'Artist', ?, ?, ?, ?)",
-        (str(track["id"]), status, event["id"], track["id"], str(destination)),
-    ).lastrowid
-    env.conn.execute(
-        "UPDATE event_tracks SET status = 'ready', staging_file_path = ? WHERE id = ?",
-        (str(destination), track["id"]),
-    )
-    directory = acquisition.acquisition_output_dir(env.storage, job)
-    (directory / "artwork").mkdir(parents=True)
-    (directory / "artwork" / "cover.jpg").write_bytes(b"cover")
-    return job, destination, directory
-
-
-def test_cleanup_only_plan_is_versioned_visible_and_executes_without_migration(
-    tmp_path, monkeypatch
-):
-    env = make_env(tmp_path)
-    job, destination, directory = _seed_cleanup_only_job(env)
-    monkeypatch.setattr(acquisition_migration, "open_readonly", lambda path: _EmptyRO())
-
-    plan = acquisition_migration.build_plan(env.conn, env.storage, env.deps.db_path)
-
-    assert plan["plan_version"] == acquisition_migration.PLAN_VERSION == 2
-    assert plan["items"] == []
-    assert len(plan["cleanup_directories"]) == 1
-    cleanup = plan["cleanup_directories"][0]
-    assert cleanup["job_id"] == job
-    assert cleanup["directory_path"] == str(directory.resolve())
-    assert cleanup["directory_state"]["kind"] == "directory"
-    assert cleanup["directory_state"]["inode"]
-
-    monkeypatch.setattr(
-        acquisition_migration,
-        "mutate",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("cleanup-only execution must not mutate Rekordbox")
-        ),
-    )
-    monkeypatch.setattr(
-        acquisition_migration, "delete_file", lambda path, **kwargs: shutil.rmtree(path)
-    )
-    result = acquisition_migration.execute(
-        env.conn,
-        env.deps.db_path,
-        env.deps.backups_root,
-        env.deps.cache(),
-        env.storage,
-        plan,
-    )
-
-    assert destination.is_file()
-    assert not directory.exists()
-    assert result["migrated_files"] == 0
-    assert result["cleaned_directories"] == 1
-
-
-def test_cleanup_plan_ignores_active_unowned_and_unsafe_directories(
-    tmp_path, monkeypatch
-):
-    env = make_env(tmp_path)
-    _, _, active_directory = _seed_cleanup_only_job(env, status="running")
-    legacy_root = acquisition.acquisition_root(env.storage)
-    unowned = legacy_root / "job-999"
-    unowned.mkdir(parents=True)
-    victim = tmp_path / "victim"
-    victim.mkdir()
-    (victim / "keep.txt").write_text("keep")
-    unsafe = legacy_root / "job-1000"
-    unsafe.symlink_to(victim, target_is_directory=True)
-    monkeypatch.setattr(acquisition_migration, "open_readonly", lambda path: _EmptyRO())
-
-    plan = acquisition_migration.build_plan(env.conn, env.storage, env.deps.db_path)
-    reasons = {item["source_path"]: item["reason"] for item in plan["ignored"]}
-
-    assert plan["cleanup_directories"] == []
-    assert reasons[str(active_directory)] == "active_job"
-    assert reasons[str(unowned)] == "unowned_directory"
-    assert reasons[str(unsafe)] == "unsafe_directory"
-    assert (victim / "keep.txt").read_text() == "keep"
-
-
-def test_cleanup_plan_ignores_an_unverified_published_owner(tmp_path, monkeypatch):
-    env = make_env(tmp_path)
-    job, _, directory = _seed_cleanup_only_job(env)
-    track_id = env.conn.execute(
-        "SELECT event_track_id FROM acquisition_jobs WHERE id = ?", (job,)
-    ).fetchone()[0]
-    env.conn.execute(
-        "UPDATE event_tracks SET staging_file_path = NULL WHERE id = ?", (track_id,)
-    )
-    monkeypatch.setattr(acquisition_migration, "open_readonly", lambda path: _EmptyRO())
-
-    plan = acquisition_migration.build_plan(env.conn, env.storage, env.deps.db_path)
-
-    assert plan["cleanup_directories"] == []
-    assert any(
-        item["source_path"] == str(directory)
-        and item["reason"] == "unverified_destination"
-        for item in plan["ignored"]
-    )
-
-
-@pytest.mark.parametrize("change", ["changed", "missing"])
-def test_cleanup_revalidates_published_destination_before_removing_directory(
-    tmp_path, monkeypatch, change
-):
-    env = make_env(tmp_path)
-    _, destination, directory = _seed_cleanup_only_job(env)
-    monkeypatch.setattr(acquisition_migration, "open_readonly", lambda path: _EmptyRO())
-    plan = acquisition_migration.build_plan(env.conn, env.storage, env.deps.db_path)
-    if change == "changed":
-        destination.write_bytes(b"replacement")
-    else:
-        destination.unlink()
-
-    with pytest.raises(StaleSnapshotError, match="destination changed"):
-        acquisition_migration.execute(
-            env.conn,
-            env.deps.db_path,
-            env.deps.backups_root,
-            env.deps.cache(),
-            env.storage,
-            plan,
-        )
-    assert directory.is_dir()
-
-
-def test_cleanup_revalidates_directory_identity_before_removal(tmp_path, monkeypatch):
-    env = make_env(tmp_path)
-    _, _, directory = _seed_cleanup_only_job(env)
-    monkeypatch.setattr(acquisition_migration, "open_readonly", lambda path: _EmptyRO())
-    plan = acquisition_migration.build_plan(env.conn, env.storage, env.deps.db_path)
-    shutil.rmtree(directory)
-    directory.mkdir()
-    (directory / "replacement.txt").write_text("keep")
-
-    with pytest.raises(StaleSnapshotError, match="directory changed"):
-        acquisition_migration.execute(
-            env.conn,
-            env.deps.db_path,
-            env.deps.backups_root,
-            env.deps.cache(),
-            env.storage,
-            plan,
-        )
-    assert (directory / "replacement.txt").read_text() == "keep"
-
-
-def test_cleanup_missing_directory_is_idempotently_completed(tmp_path, monkeypatch):
-    env = make_env(tmp_path)
-    _, destination, directory = _seed_cleanup_only_job(env)
-    monkeypatch.setattr(acquisition_migration, "open_readonly", lambda path: _EmptyRO())
-    plan = acquisition_migration.build_plan(env.conn, env.storage, env.deps.db_path)
-    shutil.rmtree(directory)
-    monkeypatch.setattr(
-        acquisition_migration,
-        "delete_file",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("an absent directory must not be deleted again")
-        ),
-    )
-
-    result = acquisition_migration.execute(
-        env.conn,
-        env.deps.db_path,
-        env.deps.backups_root,
-        env.deps.cache(),
-        env.storage,
-        plan,
-    )
-
-    assert destination.is_file()
-    assert result["migrated_files"] == 0
-    assert result["cleaned_directories"] == 1
 
 
 # --- PR #31 review regression tests --------------------------------------------------
@@ -1127,7 +889,7 @@ def test_two_workers_on_two_connections_never_run_the_same_job(tmp_path):
     executions = []
     guard = threading.Lock()
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         with guard:
             executions.append(Path(output_dir).name)
         time.sleep(0.05)
@@ -1192,7 +954,7 @@ def test_single_worker_preserves_fifo_order(tmp_path):
     """Review P1: claims come strictly in job-id order."""
     executions = []
 
-    def runner(data_dir, arl, isrc, output_dir):
+    def runner(data_dir, arl, isrc, output_dir, **_):
         executions.append(Path(output_dir).name)
         output = Path(output_dir) / "track.mp3"
         output.write_bytes(b"audio")
@@ -1228,7 +990,7 @@ def test_single_worker_preserves_fifo_order(tmp_path):
 
 def test_symlinked_acquisition_parent_never_touches_link_target(tmp_path):
     """Review P1: <storage>/_syncbox/acquisition symlinked to /victim must not
-    let any workspace cleanup or migration source traverse the link."""
+    let any workspace cleanup traverse the link."""
 
     def runner(*args, **kwargs):
         raise AssertionError("no download may start on an unsafe workspace")
@@ -1253,9 +1015,6 @@ def test_symlinked_acquisition_parent_never_touches_link_target(tmp_path):
     assert "symbolic links" in job["error"]
     assert precious.read_bytes() == b"keep me"
     assert (victim / "job-1").is_dir()
-
-    with pytest.raises(ValueError, match="symbolic links"):
-        acquisition_migration.build_plan(env.conn, env.storage, env.deps.db_path)
 
 
 def _seed_published_job(env, *, ref, library_track_id, content=b"published audio"):
@@ -1448,205 +1207,6 @@ def test_event_staging_dir_pointing_at_another_event_is_refused(tmp_path):
         )
 
 
-def test_migration_skips_owner_published_outputs(tmp_path, monkeypatch):
-    """Review P2: a modern owner-published output is out of migration scope,
-    never an 'unsafe_source' warning that would stick forever."""
-    env = make_env(tmp_path)
-    event = events_service.create_event(env.conn, env.storage, "Modern", manual=True)
-    track = events_service.add_track(env.conn, event, title="New", artist="Artist")
-    published = Path(event["staging_dir"]) / "audio" / "new.mp3"
-    published.parent.mkdir(parents=True, exist_ok=True)
-    published.write_bytes(b"owner audio")
-    env.conn.execute(
-        "INSERT INTO acquisition_jobs (scope, ref, title, artist, status, "
-        "event_id, event_track_id, output_path) "
-        "VALUES ('event', ?, 'New', 'Artist', 'downloaded', ?, ?, ?)",
-        (str(track["id"]), event["id"], track["id"], str(published)),
-    )
-
-    class FakeRO:
-        def execute(self, sql, params=()):
-            return []
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(acquisition_migration, "open_readonly", lambda path: FakeRO())
-
-    plan = acquisition_migration.build_plan(env.conn, env.storage, env.deps.db_path)
-    assert plan["items"] == []
-    assert plan["ignored"] == []
-
-
-class _ContentRO:
-    """Read-only master.db stub: one active content row with a FolderPath."""
-
-    def __init__(self, content_id, folder_path):
-        self.content_id = str(content_id)
-        self.folder_path = folder_path
-
-    class _Result:
-        def __init__(self, rows):
-            self._rows = rows
-
-        def __iter__(self):
-            return iter(self._rows)
-
-        def fetchone(self):
-            return self._rows[0] if self._rows else None
-
-        def fetchall(self):
-            return list(self._rows)
-
-    def execute(self, sql, params=()):
-        if "WHERE ID" in sql:
-            wanted = str(params[0]) if params else None
-            if wanted == self.content_id:
-                if "AnalysisDataPath" in sql:
-                    return self._Result([(self.folder_path, None, 0)])
-                return self._Result([(self.folder_path, 0)])
-            return self._Result([])
-        if "FolderPath" in sql:  # active paths listing
-            return self._Result([(self.content_id, self.folder_path)])
-        return self._Result([])
-
-    def close(self):
-        pass
-
-
-def test_resume_after_428_keeps_source_on_any_change(tmp_path, monkeypatch):
-    """Review P1: after a permanent-delete 428, the retried cleanup re-hashes
-    the source and re-reads the live Rekordbox path before deleting anything."""
-    env = make_env(tmp_path)
-    event = events_service.create_event(env.conn, env.storage, "Resume", manual=True)
-    track = events_service.add_track(env.conn, event, title="Legacy", artist="Artist")
-    job = env.conn.execute(
-        "INSERT INTO acquisition_jobs "
-        "(scope, ref, title, artist, status, event_id, event_track_id) "
-        "VALUES ('event', ?, 'Legacy', 'Artist', 'downloaded', ?, ?)",
-        (str(track["id"]), event["id"], track["id"]),
-    ).lastrowid
-    source = acquisition.acquisition_output_dir(env.storage, job) / "legacy.mp3"
-    source.parent.mkdir(parents=True)
-    source.write_bytes(b"legacy audio")
-    env.conn.execute(
-        "UPDATE acquisition_jobs SET output_path = ? WHERE id = ?", (str(source), job)
-    )
-    env.conn.execute(
-        "UPDATE event_tracks SET status = 'ready', staging_file_path = ?, "
-        "content_id = '77' WHERE id = ?",
-        (str(source), track["id"]),
-    )
-
-    live = _ContentRO("77", str(source))
-    monkeypatch.setattr(acquisition_migration, "open_readonly", lambda path: live)
-
-    mutations = []
-
-    @contextmanager
-    def fake_mutate(*args, **kwargs):
-        mutations.append("rekordbox")
-        yield object()
-
-    monkeypatch.setattr(acquisition_migration, "mutate", fake_mutate)
-
-    def fake_migrate_content_path(db, content_id, stored, **kwargs):
-        # Mirror the real mutation: the live FolderPath now references the
-        # migrated destination.
-        live.folder_path = stored
-
-    monkeypatch.setattr(
-        acquisition_migration, "migrate_content_path", fake_migrate_content_path
-    )
-
-    def refuse_delete(path, *, consent_to_permanent_delete=False):
-        raise PermanentDeleteConsentRequired(Path(path), OSError("no trash"))
-
-    monkeypatch.setattr(acquisition_migration, "delete_file", refuse_delete)
-
-    plan = acquisition_migration.build_plan(env.conn, env.storage, env.deps.db_path)
-    assert len(plan["items"]) == 1
-    with pytest.raises(PermanentDeleteConsentRequired):
-        acquisition_migration.execute(
-            env.conn,
-            env.deps.db_path,
-            env.deps.backups_root,
-            env.deps.cache(),
-            env.storage,
-            plan,
-        )
-    assert mutations == ["rekordbox"]
-    assert env.conn.execute(
-        "SELECT legacy_output_path FROM acquisition_jobs WHERE id = ?", (job,)
-    ).fetchone()[0] == str(source)
-    destination = Path(plan["items"][0]["destination_path"])
-    assert destination.is_file()  # copy landed before the 428
-
-    # The Rekordbox path now references the DESTINATION (as the committed
-    # mutation would): the baseline retry below must reach the deletion gate.
-    live.folder_path = str(destination)
-
-    deletions = []
-
-    def record_delete(path, *, consent_to_permanent_delete=False):
-        deletions.append(str(path))
-        shutil.rmtree(path)
-
-    monkeypatch.setattr(acquisition_migration, "delete_file", record_delete)
-
-    # 1) Source modified after the 428: cleanup refuses, source is kept.
-    original_stat = source.stat()
-    source.write_bytes(b"tampered by the user")
-    with pytest.raises(StaleSnapshotError, match="source changed"):
-        acquisition_migration.execute(
-            env.conn,
-            env.deps.db_path,
-            env.deps.backups_root,
-            env.deps.cache(),
-            env.storage,
-            plan,
-            consent_to_permanent_delete=True,
-        )
-    assert deletions == []
-    assert source.read_bytes() == b"tampered by the user"
-
-    # 2) Source restored but the live Rekordbox path moved elsewhere:
-    #    deleting the source would orphan the live reference — refused.
-    source.write_bytes(b"legacy audio")
-    os.utime(source, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
-    live.folder_path = str(tmp_path / "elsewhere.mp3")
-    with pytest.raises(StaleSnapshotError, match="Rekordbox path"):
-        acquisition_migration.execute(
-            env.conn,
-            env.deps.db_path,
-            env.deps.backups_root,
-            env.deps.cache(),
-            env.storage,
-            plan,
-            consent_to_permanent_delete=True,
-        )
-    assert deletions == []
-    assert source.is_file()
-
-    # Baseline: with source and Rekordbox path both intact, cleanup proceeds.
-    live.folder_path = str(destination)
-    result = acquisition_migration.execute(
-        env.conn,
-        env.deps.db_path,
-        env.deps.backups_root,
-        env.deps.cache(),
-        env.storage,
-        plan,
-        consent_to_permanent_delete=True,
-    )
-    assert deletions == [str(source.parent)]
-    assert result["removed_sources"] == [str(source)]
-    assert mutations == ["rekordbox"]
-    assert env.conn.execute(
-        "SELECT legacy_output_path FROM acquisition_jobs WHERE id = ?", (job,)
-    ).fetchone()[0] is None
-
-
 def test_migration_0008_canonicalizes_and_dedupes_a_v6_database(tmp_path):
     """Review P2: a v6 database with duplicate spellings, orphans and
     non-canonical refs migrates to one active job per canonical owner."""
@@ -1703,3 +1263,28 @@ def test_migration_0008_canonicalizes_and_dedupes_a_v6_database(tmp_path):
             )
     finally:
         conn.close()
+
+
+def test_a_component_that_hangs_is_stopped(tmp_path):
+    """One worker: a download that never ends would hold all the others."""
+    hang = [sys.executable, "-c", "import time; time.sleep(60)"]
+    for options, code in (({"timeout": 0.3}, "operation_timeout"),
+                          ({"timeout": 60, "cancelled": lambda: True}, "operation_cancelled")):
+        started = time.monotonic()
+        with pytest.raises(ValueError, match=code):
+            acquisition.run_component(hang, **options)
+        assert time.monotonic() - started < 10
+    echo = [sys.executable, "-c", "import sys; print(sys.stdin.read()); sys.exit(3)"]
+    done = acquisition.run_component(echo, timeout=30, input=b"x" * 200_000)
+    assert (done.returncode, len(done.stdout.strip())) == (3, 200_000)
+
+
+def test_a_web_download_is_named_after_its_track(tmp_path):
+    name = acquisition.audio_filename
+    assert name("Lumen", "Riviera", ".m4a") == "Lumen - Riviera.m4a"
+    assert name("AC/DC", 'What? "Live": 1/2', ".mp3") == "AC_DC - What_ _Live_ 1_2.mp3"
+    assert name(None, "..", ".mp3") is None and name("Lumen", None, ".mp3") is None
+    assert len(name("é" * 300, "x", ".m4a").encode()) < 220
+    (tmp_path / "Lumen - Riviera.m4a").touch()
+    planned = acquisition.plan_publish_destination(tmp_path / "audio.m4a", tmp_path, "Lumen - Riviera.m4a")
+    assert planned.name == "Lumen - Riviera - 2.m4a"

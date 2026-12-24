@@ -9,14 +9,20 @@ import hashlib
 import json
 import os
 import shutil
-import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from syncbox import appdb, event_delete, events_service, missing_service
+from syncbox import (
+    appdb,
+    event_delete,
+    events_service,
+    library_service,
+    missing_service,
+    rb_write,
+)
 from syncbox.events_service import (
     add_track,
     adopt_staged_files,
@@ -30,6 +36,7 @@ from syncbox.events_service import (
     recompute_event_status,
     slugify,
 )
+from syncbox.safety.mutate import StaleSnapshotError
 from syncbox.safety.paths import stored_form
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -81,7 +88,7 @@ def test_create_event_modes_and_slug_collision(conn, tmp_path):
 
     e1 = create_event(conn, storage, "Wedding Bash!")
     e2 = create_event(conn, storage, "Wedding Bash")
-    e3 = create_event(conn, storage, "Wedding bash", spotify_playlist_id="pl123")
+    e3 = create_event(conn, storage, "Wedding Bash?", spotify_playlist_id="pl123")
 
     assert [e["slug"] for e in (e1, e2, e3)] == [
         "wedding-bash",
@@ -114,7 +121,7 @@ def test_create_event_skips_orphan_dir_and_orphan_db_slug(conn, tmp_path):
 
     # a DB row without a dir also blocks the slug; the claimed dir is released
     conn.execute(
-        "INSERT INTO events (name, slug, default_tag) VALUES ('Gala', 'gala', 'Gala')"
+        "INSERT INTO events (name, slug, default_tag) VALUES ('Gala!', 'gala', 'Gala!')"
     )
     event = create_event(conn, storage, "Gala")
     assert event["slug"] == "gala-2"
@@ -502,6 +509,10 @@ class FakePlaylist:
         return self.payload
 
 
+def _fetched(client):
+    return library_service.fetch_playlist(client, "PL123")
+
+
 def _playlist_event(conn, tmp_path, *track_ids, name="Refresh Night"):
     event = create_event(
         conn, tmp_path / "storage", name, spotify_playlist_id="PL123"
@@ -517,6 +528,10 @@ def _playlist_event(conn, tmp_path, *track_ids, name="Refresh Night"):
     return event
 
 
+def _counts(result):
+    return {key: result[key] for key in ("added", "updated", "removed")}
+
+
 def test_refresh_buckets_updated_added_and_departed(conn, tmp_path):
     """4.1: one fetch, three buckets keyed on spotify_track_id."""
     event = _playlist_event(conn, tmp_path, "keep", "gone")
@@ -526,16 +541,16 @@ def test_refresh_buckets_updated_added_and_departed(conn, tmp_path):
         _spotify_item("fresh"),
     )
 
-    result = events_service.refresh_from_playlist(conn, event, client)
+    result = events_service.refresh_from_playlist(conn, event, _fetched(client))
 
     assert client.calls == ["/playlists/PL123"]
-    assert result == {"added": 1, "updated": 1, "removed": 1}
+    assert _counts(result) == {"added": 1, "updated": 1, "removed": 1}
     rows = {t["spotify_track_id"]: t for t in list_event_tracks(conn, event["id"])}
     assert rows["keep"]["title"] == "Renamed"
     assert rows["gone"]["status"] == "removed_upstream"
     assert rows["fresh"]["origin"] == "playlist"
     # an unchanged playlist reports nothing changed (idempotent second run)
-    assert events_service.refresh_from_playlist(conn, event, client) == {
+    assert _counts(events_service.refresh_from_playlist(conn, event, _fetched(client))) == {
         "added": 0,
         "updated": 0,
         "removed": 0,
@@ -556,7 +571,7 @@ def test_refresh_updates_metadata_only(conn, tmp_path):
         _spotify_item("t1", name="New Title", artist="New Artist", isrc="USAAA0000001")
     )
 
-    assert events_service.refresh_from_playlist(conn, event, client)["updated"] == 1
+    assert events_service.refresh_from_playlist(conn, event, _fetched(client))["updated"] == 1
 
     row = list_event_tracks(conn, event["id"])[0]
     assert (row["title"], row["artist"], row["isrc"]) == (
@@ -574,7 +589,7 @@ def test_refresh_import_carries_the_11_2_delta_flag(conn, tmp_path):
     event = _playlist_event(conn, tmp_path)
     conn.execute("UPDATE events SET status = 'applied' WHERE id = ?", (event["id"],))
 
-    events_service.refresh_from_playlist(conn, event, FakePlaylist(_spotify_item("new")))
+    events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist(_spotify_item("new"))))
 
     row = list_event_tracks(conn, event["id"])[0]
     assert row["added_after_apply"] == 1 and row["origin"] == "playlist"
@@ -589,7 +604,7 @@ def test_refresh_departure_saves_prior_status(conn, tmp_path):
     )
     conn.execute("UPDATE events SET status = 'applied' WHERE id = ?", (event["id"],))
 
-    assert events_service.refresh_from_playlist(conn, event, FakePlaylist())["removed"] == 1
+    assert events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist()))["removed"] == 1
 
     row = list_event_tracks(conn, event["id"])[0]
     assert row["status"] == "removed_upstream"
@@ -610,10 +625,10 @@ def test_refresh_clears_the_signal_when_a_track_comes_back(conn, tmp_path):
         " WHERE spotify_track_id = 'gone'"
     )
 
-    assert events_service.refresh_from_playlist(conn, event, FakePlaylist())["removed"] == 1
+    assert events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist()))["removed"] == 1
 
     back = FakePlaylist(_spotify_item("gone", name="Song gone"))
-    assert events_service.refresh_from_playlist(conn, event, back) == {
+    assert _counts(events_service.refresh_from_playlist(conn, event, _fetched(back))) == {
         "added": 0,
         "updated": 1,
         "removed": 0,
@@ -623,7 +638,7 @@ def test_refresh_clears_the_signal_when_a_track_comes_back(conn, tmp_path):
     assert row["content_id"] == "7"
     assert row["origin"] == "playlist"  # still tracked, no 'keep' needed
     # and the return is reported once, not again on the next refresh
-    assert events_service.refresh_from_playlist(conn, event, back) == {
+    assert _counts(events_service.refresh_from_playlist(conn, event, _fetched(back))) == {
         "added": 0,
         "updated": 0,
         "removed": 0,
@@ -634,7 +649,7 @@ def test_removed_upstream_is_inert_everywhere(conn, tmp_path):
     """3.1/3.3: never re-matched, never claims a file, never pending."""
     event = _playlist_event(conn, tmp_path, "gone")
     (Path(event["staging_dir"]) / "Song gone.mp3").write_bytes(b"fake")
-    events_service.refresh_from_playlist(conn, event, FakePlaylist())
+    events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist()))
 
     for statuses in (
         events_service.PENDING_STATUSES,
@@ -665,7 +680,7 @@ def test_refresh_ignores_manual_and_adopted_rows(conn, tmp_path):
     adopted = adopt_staged_files(conn, event)[0]
     assert adopted["origin"] == "adopted"
 
-    assert events_service.refresh_from_playlist(conn, event, FakePlaylist()) == {
+    assert _counts(events_service.refresh_from_playlist(conn, event, _fetched(FakePlaylist()))) == {
         "added": 0,
         "updated": 0,
         "removed": 0,
@@ -680,22 +695,9 @@ def test_refresh_ignores_manual_and_adopted_rows(conn, tmp_path):
     assert rows[linked["id"]]["title"] == "Pasted Link"
     # a link-added track already in the event is not imported a second time
     events_service.refresh_from_playlist(
-        conn, event, FakePlaylist(_spotify_item("linked", name="From Playlist"))
+        conn, event, _fetched(FakePlaylist(_spotify_item("linked", name="From Playlist")))
     )
     assert len(list_event_tracks(conn, event["id"])) == 3
-
-
-def test_refresh_leaves_everything_untouched_when_spotify_fails(conn, tmp_path):
-    """5.3 at the service level: the fetch precedes every write."""
-    event = _playlist_event(conn, tmp_path, "t1", "t2")
-    before = list_event_tracks(conn, event["id"])
-
-    with pytest.raises(RuntimeError):
-        events_service.refresh_from_playlist(
-            conn, event, FakePlaylist(fail=RuntimeError("spotify down"))
-        )
-
-    assert list_event_tracks(conn, event["id"]) == before
 
 
 # --- status recompute + strict no-op (11.2) ----------------------------------------
@@ -771,6 +773,12 @@ def test_reapply_without_delta_is_noop_before_mutate(conn, tmp_path):
     assert not backups.exists()
 
 
+def _local_content(tmp_path, content_id="C1", **metadata):
+    path = tmp_path / f"{content_id}.mp3"
+    path.write_bytes(b"fixture")
+    return {"content_id": content_id, "file_path": str(path), **metadata}
+
+
 def test_reapply_picks_up_rows_matched_after_the_apply(conn, tmp_path, monkeypatch):
     """Owner amendment to 11.2 (2026-07-07): the delta IS the matched/ready
     set — a pre-apply row that became 'matched' only AFTER the first apply
@@ -805,7 +813,7 @@ def test_reapply_picks_up_rows_matched_after_the_apply(conn, tmp_path, monkeypat
         conn,
         tmp_path / "master.db",
         tmp_path / "backups",
-        FakeCache([]),
+        FakeCache([_local_content(tmp_path)]),
         tmp_path / "storage",
         event,
         only_delta=True,
@@ -857,6 +865,40 @@ def _fake_apply_helpers(monkeypatch, fake_mutate):
     monkeypatch.setattr(events_service, "tag_content", lambda db, c, t: None)
 
 
+def test_apply_reuses_the_recording_unless_its_version_was_refused(
+    conn, tmp_path, monkeypatch
+):
+    """The same song in two events was imported twice."""
+    storage = tmp_path / "storage"
+    event = create_event(conn, storage, "Second Party")
+    for index, chosen in enumerate((None, "")):  # "": none of the versions fits
+        track = add_track(conn, event, title="Song")
+        staged = Path(event["staging_dir"]) / f"{index}.mp3"
+        staged.write_bytes(b"x")
+        conn.execute(
+            "UPDATE event_tracks SET status = 'ready', isrc = 'FRXXX2600001', "
+            "staging_file_path = ?, chosen_content_id = ? WHERE id = ?",
+            (str(staged), chosen, track["id"]),
+        )
+
+    @contextmanager
+    def fake_mutate(*args, **kwargs):
+        yield "db"
+
+    _fake_apply_helpers(monkeypatch, fake_mutate)
+    monkeypatch.setattr(rb_write, "find_active_content_by_path", lambda *args: None)
+    monkeypatch.setattr(
+        rb_write, "add_content", lambda *args, **kwargs: SimpleNamespace(ID="NEW")
+    )
+    first = _local_content(tmp_path, title="Song", isrc="FRXXX2600001")
+    apply_event(
+        conn, tmp_path / "master.db", tmp_path / "b", FakeCache([first]), storage, event
+    )
+
+    rows = list_event_tracks(conn, event["id"])
+    assert [row["content_id"] for row in rows] == ["C1", "NEW"]
+
+
 def test_apply_retry_after_post_commit_crash_reuses_content_row(
     conn, tmp_path, monkeypatch
 ):
@@ -900,9 +942,9 @@ def test_apply_retry_after_post_commit_crash_reuses_content_row(
         return row
 
     _fake_apply_helpers(monkeypatch, fake_mutate)
-    monkeypatch.setattr(events_service, "add_content", fake_add_content)
+    monkeypatch.setattr(rb_write, "add_content", fake_add_content)
     monkeypatch.setattr(
-        events_service,
+        rb_write,
         "find_active_content_by_path",
         lambda db, stored: master.get(stored),
     )
@@ -980,7 +1022,7 @@ def test_apply_restores_xml_byte_identical_after_commit(conn, tmp_path, monkeypa
 
     _fake_apply_helpers(monkeypatch, fake_mutate)
 
-    result = apply_event(conn, db_path, tmp_path / "b", FakeCache([]), storage, event)
+    result = apply_event(conn, db_path, tmp_path / "b", FakeCache([_local_content(tmp_path)]), storage, event)
     assert result["applied"] == 1
     assert xml_path.read_bytes() == original  # byte-identical restore (1.6)
     bak = Path(event["staging_dir"]) / "masterPlaylists6.xml.bak"
@@ -991,8 +1033,8 @@ def test_apply_reclassifies_ready_track_with_vanished_staged_file(
     conn, tmp_path, monkeypatch
 ):
     """staged-file-integrity: a 'ready' event track whose staged file is gone
-    is reclassified 'missing' + excluded BEFORE the Rekordbox write; the rest
-    applies normally (no FileNotFoundError, no rollback)."""
+    is reclassified 'missing' and stops the apply BEFORE the backup and the
+    write: the rest is not sent without it, until it is reviewed again."""
     storage = tmp_path / "storage"
     event = create_event(conn, storage, "Ghost File Gig")
     matched = add_track(conn, event, title="Fine")
@@ -1017,26 +1059,31 @@ def test_apply_reclassifies_ready_track_with_vanished_staged_file(
         invalidate_cache=None,
         **kwargs,
     ):
+        writes.append(db_path)
         yield "db"
 
+    writes = []
     _fake_apply_helpers(monkeypatch, fake_mutate)
     monkeypatch.setattr(
-        events_service,
+        rb_write,
         "add_content",
         lambda *args, **kwargs: pytest.fail(
             "a vanished staged file must never reach add_content"
         ),
     )
     monkeypatch.setattr(
-        events_service, "find_active_content_by_path", lambda *args: None
+        rb_write, "find_active_content_by_path", lambda *args: None
     )
 
-    result = apply_event(
-        conn, tmp_path / "master.db", tmp_path / "b", FakeCache([]), storage, event
-    )
+    args = conn, tmp_path / "master.db", tmp_path / "b", FakeCache([_local_content(tmp_path)]), storage, event
+    with pytest.raises(StaleSnapshotError):
+        apply_event(*args)
+    assert not writes
+    rows = {t["title"]: t["status"] for t in list_event_tracks(conn, event["id"])}
+    assert rows == {"Fine": "matched", "Gone": "missing"}
 
+    result = apply_event(*args)
     assert result["noop"] is False and result["applied"] == 1
-    assert result["reclassified_missing"] == [stale["id"]]
     assert result["event_status"] == "partially_applied"
     rows = {t["title"]: t for t in list_event_tracks(conn, event["id"])}
     assert rows["Fine"]["status"] == "applied"
@@ -1064,14 +1111,15 @@ def test_apply_reverifies_isrc_for_exact_source_matches(conn, tmp_path, monkeypa
     tagged = []
     monkeypatch.setattr(events_service, "tag_content", lambda db, c, t: tagged.append(c))
     cache = FakeCache([
-        {"content_id": "C1", "isrc": "fraaa0000001", "file_path": "/music/kept.mp3"},
-        {"content_id": "C2", "isrc": "", "file_path": "/music/lost.mp3"},  # retagged in Rekordbox
+        _local_content(tmp_path, isrc="fraaa0000001"),
+        _local_content(tmp_path, "C2", isrc=""),  # retagged in Rekordbox
     ])
 
-    result = apply_event(conn, tmp_path / "master.db", tmp_path / "b", cache, storage, event)
-
+    with pytest.raises(StaleSnapshotError):
+        apply_event(conn, tmp_path / "master.db", tmp_path / "b", cache, storage, event)
+    assert tagged == []
+    assert apply_event(conn, tmp_path / "master.db", tmp_path / "b", cache, storage, event)["applied"] == 1
     assert tagged == ["C1"]
-    assert result["applied"] == 1 and result["reclassified_missing"] == [lost["id"]]
     rows = {t["id"]: t for t in list_event_tracks(conn, event["id"])}
     assert rows[kept["id"]]["status"] == "applied"
     assert (rows[lost["id"]]["status"], rows[lost["id"]]["content_id"]) == ("missing", None)
@@ -1159,13 +1207,15 @@ def test_delete_preview_ownership_and_retained_track_rules(tmp_path):
             ]
         if sql == event_delete._OTHER_TAGS_SQL:
             return tagged.get(params["content_id"], [])
+        if sql == event_delete._IN_PLAYLISTS_SQL:
+            return []
         if sql == event_delete._PLAYLISTS_SQL:
             assert params["legacy"] == "Gala Night - Smart"
-            return [("9", "Gala Night"), ("10", "Gala Night - Smart")]
+            return [("9", "Gala Night", None, 1), ("10", "Gala Night - Smart", None, 1)]
         raise AssertionError(f"unexpected sql: {sql}")
 
-    preview = events_service._delete_preview(
-        query, event, storage, tmp_path / "master.db", [["1", "2"]]
+    preview = event_delete.build_plan(
+        query, event, storage, tmp_path / "master.db", [["1", "2"]], ({}, {})
     )
 
     assert preview["tag_id"] == "42"
@@ -1208,8 +1258,8 @@ def test_delete_preview_without_tag_is_empty(tmp_path):
             return []
         raise AssertionError("content queries must not run without a tag")
 
-    preview = events_service._delete_preview(
-        query, event, tmp_path, tmp_path / "master.db", [["1", "2"]]
+    preview = event_delete.build_plan(
+        query, event, tmp_path, tmp_path / "master.db", [["1", "2"]], ({}, {})
     )
     assert preview["tag_id"] is None
     assert preview["tracks"] == []
@@ -1383,6 +1433,8 @@ def test_retained_track_migration_on_real_db(tmp_path, monkeypatch):
 
 @needs_fixture
 def test_event_lifecycle_on_real_db(tmp_path, monkeypatch):
+    import wave
+
     from syncbox import rb
     from syncbox.rb_write import (
         create_or_repair_smart_playlist,
@@ -1399,7 +1451,6 @@ def test_event_lifecycle_on_real_db(tmp_path, monkeypatch):
     shutil.copy2(FIXTURE, db_path)
     xml_path = live / "masterPlaylists6.xml"
     shutil.copy2(TESTDATA / "masterPlaylists6.xml", xml_path)
-    xml_sha_original = _sha256(xml_path)
     backups = tmp_path / "backups"
     storage_root = tmp_path / "storage"
     conn = appdb.open_app_db(tmp_path / "app.db")
@@ -1408,6 +1459,15 @@ def test_event_lifecycle_on_real_db(tmp_path, monkeypatch):
     event = create_event(conn, storage_root, "IT Event Lifecycle")
     staging = Path(event["staging_dir"])
 
+    def write_audio(path, sample):
+        with wave.open(str(path), "wb") as wav:
+            wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            wav.writeframes(sample * 8000)
+
+    # Keep the original media offline and control both ownership classifications.
+    monkeypatch.setattr(
+        rb, "tcc_exists", lambda path: path.is_relative_to(tmp_path) and path.is_file()
+    )
     rows = cache.get(storage_root)
 
     def isrc_unique(row):
@@ -1419,9 +1479,24 @@ def test_event_lifecycle_on_real_db(tmp_path, monkeypatch):
     row_a = next(
         r
         for r in rows
-        if r["title"] and r["artist"] and r["tag_count"] == 0 and isrc_unique(r)
+        if r["resolved_path"] and r["title"] and r["artist"]
+        and not r["tags"] and isrc_unique(r)
     )
-    row_x = next(r for r in rows if r["tag_count"] > 0)
+    row_x = next(r for r in rows if r["resolved_path"] and r["tags"])
+    external = tmp_path / "external.wav"
+    permanent = storage_root / "rekordbox" / "Collection" / "permanent.wav"
+    permanent.parent.mkdir(parents=True, exist_ok=True)
+    write_audio(external, b"\x00\x00")
+    write_audio(permanent, b"\x01\x00")
+    with mutate(
+        db_path, tmp_path / "setup-backups", open_db=open_rekordbox,
+        invalidate_cache=cache.invalidate,
+    ) as db:
+        for row, path in ((row_a, external), (row_x, permanent)):
+            rb_write.relink_content_path(
+                db, row["content_id"], stored_form(path, storage_root)
+            )
+    xml_sha_original = _sha256(xml_path)
 
     track_a = add_track(
         conn,
@@ -1444,8 +1519,8 @@ def test_event_lifecycle_on_real_db(tmp_path, monkeypatch):
     assert rows_by_id[track_a["id"]]["content_id"] == row_a["content_id"]
     assert rows_by_id[track_b["id"]]["status"] == "missing"
 
-    staged_b = staging / "Syncbox IT Staged Tune QQ.mp3"
-    staged_b.write_bytes(b"fake-audio")
+    staged_b = staging / "Syncbox IT Staged Tune QQ.wav"
+    write_audio(staged_b, b"\x02\x00")
     claimed = claim_staged_files(conn, event)
     assert [c["id"] for c in claimed] == [track_b["id"]]
     assert claimed[0]["staging_file_path"] == str(staged_b)
@@ -1519,8 +1594,8 @@ def test_event_lifecycle_on_real_db(tmp_path, monkeypatch):
         conn, event, title="Syncbox Delta Anthem QQ", artist="Syncbox IT Artist QQ"
     )
     assert track_c["added_after_apply"] == 1
-    staged_c = staging / "Syncbox Delta Anthem QQ.mp3"
-    staged_c.write_bytes(b"fake-audio-2")
+    staged_c = staging / "Syncbox Delta Anthem QQ.wav"
+    write_audio(staged_c, b"\x03\x00")
     match_event_tracks(conn, event, cache, storage_root)
     claim_staged_files(conn, event)
     delta = apply_event(
@@ -1581,7 +1656,7 @@ def test_event_lifecycle_on_real_db(tmp_path, monkeypatch):
     assert actions[content_b]["retaining_mytags"] == ["IT Retained"]
     assert actions[content_b]["anlz_update_required"] is False
     assert actions[content_b]["destination_path"].endswith(
-        "/rekordbox/Collection/Syncbox IT Staged Tune QQ.mp3"
+        "/rekordbox/Collection/Syncbox IT Staged Tune QQ.wav"
     )
     assert actions[content_c]["action"] == "delete_with_event"
     assert {p["name"] for p in preview["playlists"]} == {
@@ -1623,13 +1698,22 @@ def test_event_lifecycle_on_real_db(tmp_path, monkeypatch):
     assert _sha256(xml_path) == xml_sha_pre_delete  # byte-identical restore (1.6)
 
     ro = rb.open_readonly(db_path)
-    for gone in (row_a["content_id"], content_c):
-        tup = ro.execute(
-            "SELECT rb_local_deleted, rb_local_synced, rb_data_status,"
-            " rb_local_data_status FROM djmdContent WHERE ID = ?",
-            (gone,),
-        ).fetchone()
-        assert tuple(int(x) for x in tup) == (1, 0, 258, 0)  # exact 1.1 tuple
+    tup = ro.execute(
+        "SELECT rb_local_deleted, rb_local_synced, rb_data_status,"
+        " rb_local_data_status FROM djmdContent WHERE ID = ?",
+        (content_c,),
+    ).fetchone()
+    assert tuple(int(x) for x in tup) == (1, 0, 258, 0)  # exact 1.1 tuple
+    # The untagged external track was never owned by this event.
+    assert external.is_file() and permanent.is_file()
+    assert ro.execute(
+        "SELECT FolderPath FROM djmdContent WHERE ID = ? AND rb_local_deleted = 0",
+        (row_a["content_id"],),
+    ).fetchone() == (stored_form(external, storage_root),)
+    assert ro.execute(
+        "SELECT rb_local_deleted FROM djmdSongMyTag WHERE ContentID = ? AND MyTagID = ?",
+        (row_a["content_id"], tag_id),
+    ).fetchone() == (1,)
     # Content carrying another tag survives in place; only the event link died.
     assert (
         int(

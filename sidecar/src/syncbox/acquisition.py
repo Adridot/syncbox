@@ -17,6 +17,8 @@ import ssl
 import stat
 import subprocess
 import tempfile
+import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import zipfile
@@ -29,13 +31,9 @@ from syncbox.safety.paths import SYNC_DIR_NAME
 DEEZER_ARL_SECRET = "deezer.arl"
 STREAMRIP_VERSION = "2.2.0"
 STREAMRIP_COMMIT = "189acda489927719aa8591f6acdd7d67aecf929b"
-CERTIFI_VERSION = "2026.6.17"
-OPTIONAL_PYTHON_VERSION = "3.13.11"
-PILLOW_VERSION = "10.4.0"
-PILLOW_WHEEL = "pillow-10.4.0-cp313-cp313-macosx_11_0_arm64.whl"
-PILLOW_WHEEL_SHA256 = "6209bb41dc692ddfee4942517c19ee81b86c864b626dbfca272ec0f7cff5d9fb"
 COMPONENT_NAME = "syncbox-deezer-component"
 COMPONENT_ARCHIVE_ENV = "SYNCBOX_DEEZER_COMPONENT_ARCHIVE"
+DEEZER_DOWNLOAD_SECONDS = 620  # as for the other component
 MAX_COMPONENT_BYTES = 512 * 1024 * 1024
 MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
 ISRC_PATTERN = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
@@ -47,7 +45,7 @@ ARL_PATTERN = re.compile(r"^[0-9a-fA-F]{64,512}$")
 def validate_arl(value: str) -> str:
     arl = (value or "").strip()
     if not ARL_PATTERN.fullmatch(arl):
-        raise ValueError("Deezer ARL must be a 64-512 character hex token")
+        raise ValueError("invalid_arl")
     return arl
 
 
@@ -135,11 +133,6 @@ def _component_manifest() -> dict:
         "download_url",
         "streamrip_version",
         "streamrip_commit",
-        "certifi_version",
-        "python_version",
-        "pillow_version",
-        "pillow_wheel",
-        "pillow_wheel_sha256",
     }
     if set(payload) != required:
         raise RuntimeError("optional component manifest fields are invalid")
@@ -152,11 +145,6 @@ def _component_manifest() -> dict:
         "executable": COMPONENT_NAME,
         "streamrip_version": STREAMRIP_VERSION,
         "streamrip_commit": STREAMRIP_COMMIT,
-        "certifi_version": CERTIFI_VERSION,
-        "python_version": OPTIONAL_PYTHON_VERSION,
-        "pillow_version": PILLOW_VERSION,
-        "pillow_wheel": PILLOW_WHEEL,
-        "pillow_wheel_sha256": PILLOW_WHEEL_SHA256,
     }
     if any(payload.get(key) != value for key, value in expected.items()):
         raise RuntimeError("optional component manifest does not match this build")
@@ -186,41 +174,26 @@ def _component_manifest() -> dict:
 
 
 def component_status(data_dir) -> dict:
-    marker = _marker_path(data_dir)
-    executable = component_executable(data_dir)
+    """Absent, damaged or left by another version: ``installed`` is False and
+    the same download (``size`` bytes) repairs all three."""
     try:
         manifest = _component_manifest()
     except RuntimeError:
-        return {"installed": False, "reason": "component manifest is invalid"}
-    if not marker.is_file() or not executable.is_file():
-        return {
-            "installed": False,
-            "streamrip_version": STREAMRIP_VERSION,
-            "streamrip_commit": STREAMRIP_COMMIT,
-            "certifi_version": CERTIFI_VERSION,
-            "python_version": OPTIONAL_PYTHON_VERSION,
-            "pillow_version": PILLOW_VERSION,
-            "component_version": manifest["component_version"],
-        }
+        return {"installed": False, "reason": "deezer_release_unavailable"}
     try:
-        payload = json.loads(marker.read_text(encoding="utf-8"))
+        marker = json.loads(_marker_path(data_dir).read_text(encoding="utf-8"))
     except json.JSONDecodeError, OSError:
-        return {"installed": False, "reason": "component marker is invalid"}
-    installed = all(
-        payload.get(key) == manifest[key]
+        marker = {}
+    installed = component_executable(data_dir).is_file() and all(
+        marker.get(key) == manifest[key]
         for key in (
             "component_version",
             "sha256",
             "streamrip_version",
             "streamrip_commit",
-            "certifi_version",
-            "python_version",
-            "pillow_version",
-            "pillow_wheel",
-            "pillow_wheel_sha256",
         )
     )
-    return {**payload, "installed": installed}
+    return {**marker, "installed": installed, "size": manifest["size"]}
 
 
 def _copy_component_archive(manifest: dict, destination, *, archive_env=COMPONENT_ARCHIVE_ENV) -> None:
@@ -332,11 +305,7 @@ def _checked_component_payload(completed, manifest: dict) -> dict:
         "result": "CHECK_PASSED",
         "streamrip_version": STREAMRIP_VERSION,
         "streamrip_commit": STREAMRIP_COMMIT,
-        "certifi_version": CERTIFI_VERSION,
-        "pillow_version": PILLOW_VERSION,
-        "pillow_wheel": PILLOW_WHEEL,
-        "pillow_wheel_sha256": PILLOW_WHEEL_SHA256,
-        "artwork": "pillow_jpeg_ready",
+        "artwork": "jpeg_ready",
         "cryptography": "aes_blowfish_ready",
     }
     if any(payload.get(key) != value for key, value in expected.items()):
@@ -348,11 +317,6 @@ def _checked_component_payload(completed, manifest: dict) -> dict:
         "capabilities": payload.get("capabilities", []),
         "streamrip_version": STREAMRIP_VERSION,
         "streamrip_commit": STREAMRIP_COMMIT,
-        "certifi_version": CERTIFI_VERSION,
-        "python_version": OPTIONAL_PYTHON_VERSION,
-        "pillow_version": PILLOW_VERSION,
-        "pillow_wheel": PILLOW_WHEEL,
-        "pillow_wheel_sha256": PILLOW_WHEEL_SHA256,
     }
 
 
@@ -382,6 +346,7 @@ def install_component(data_dir, *, runner=subprocess.run) -> dict:
                 check=True,
                 text=True,
                 capture_output=True,
+                timeout=120,
             )
             marker = _checked_component_payload(check, manifest)
             marker_path = staged / "syncbox-component.json"
@@ -506,7 +471,20 @@ def collection_destination(storage_root) -> Path:
     return destination
 
 
-def plan_publish_destination(source, destination_dir) -> Path:
+def audio_filename(artist, title, suffix: str) -> str | None:
+    """"Artist - Title.ext", as a store would name it, or None without a title.
+    The name goes to Finder, to Rekordbox and to a USB stick: what one of them
+    refuses is left out."""
+    if not (title or "").strip():
+        return None
+    name = " - ".join(part.strip() for part in (artist, title) if part and part.strip())
+    name = re.sub(r'[\x00-\x1f\x7f/\\:*?"<>|]+', "_", unicodedata.normalize("NFC", name))
+    # 255 bytes at most, and " - 2" may still be added
+    name = name.encode()[:200].decode(errors="ignore").strip(" .")
+    return f"{name}{suffix}" if name else None
+
+
+def plan_publish_destination(source, destination_dir, name=None) -> Path:
     """Pick the collision-free destination WITHOUT moving anything.
 
     Persisting this plan before the move makes publication deterministic:
@@ -515,11 +493,12 @@ def plan_publish_destination(source, destination_dir) -> Path:
     """
     source = Path(source)
     destination_dir = Path(destination_dir).resolve(strict=False)
-    destination = destination_dir / source.name
+    wanted = Path(name or source.name)
+    destination = destination_dir / wanted.name
     suffix = 1
     while destination.exists():
         suffix += 1
-        destination = destination_dir / f"{source.stem} - {suffix}{source.suffix}"
+        destination = destination_dir / f"{wanted.stem} - {suffix}{wanted.suffix}"
     return destination
 
 
@@ -554,6 +533,38 @@ def publish_download(source, destination_dir, *, destination=None) -> Path:
     return Path(shutil.move(str(source), str(destination))).resolve(strict=True)
 
 
+def run_component(
+    args, *, timeout, cancelled=lambda: False, input=None, stderr=subprocess.PIPE, env=None
+) -> subprocess.CompletedProcess:
+    """subprocess.run for an optional component: it stops at ``timeout`` seconds
+    or once ``cancelled``, or one stuck download would hold all the others."""
+    process = subprocess.Popen(
+        args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, env=env
+    )
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            if cancelled():
+                raise ValueError("operation_cancelled")
+            if time.monotonic() >= deadline:
+                raise ValueError("operation_timeout")
+            try:
+                stdout, errors = process.communicate(input=input, timeout=0.2)
+            except subprocess.TimeoutExpired:
+                input = None
+            else:
+                return subprocess.CompletedProcess(args, process.returncode, stdout, errors)
+    finally:
+        if process.poll() is None:
+            # Both components pass TERM on to the process that does the work.
+            process.terminate()
+            try:
+                process.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+
+
 def run_deezer_download(
     data_dir,
     arl: str,
@@ -562,11 +573,12 @@ def run_deezer_download(
     *,
     track_id: int | None = None,
     exact_item: bool = False,
-    runner=subprocess.run,
+    cancelled=lambda: False,
+    runner=run_component,
 ) -> dict:
     status = component_status(data_dir)
     if not status.get("installed"):
-        raise ValueError("optional Deezer component is not installed")
+        raise ValueError("component_not_installed")
     if exact_item and (track_id is None or "exact_deezer_item" not in status.get("capabilities", [])):
         raise ValueError("deezer_component_upgrade_required")
     # manual pick: download the exact chosen track id (bypasses ISRC
@@ -602,18 +614,16 @@ def run_deezer_download(
                     "--output-dir",
                     str(output_dir),
                 ],
-                check=False,
-                text=True,
-                capture_output=True,
+                timeout=DEEZER_DOWNLOAD_SECONDS,
+                cancelled=cancelled,
             )
         finally:
             if fd >= 0:
                 os.close(fd)
             credential.unlink(missing_ok=True)
-    # check=False: on failure the component still prints its reason JSON and
-    # exits non-zero — parse it instead of losing it to CalledProcessError.
-    returncode = getattr(completed, "returncode", 0) or 0
-    lines = (getattr(completed, "stdout", "") or "").splitlines()
+    # On failure the component still prints its reason JSON and exits non-zero.
+    returncode = completed.returncode
+    lines = completed.stdout.decode(errors="replace").splitlines()
     try:
         payload = json.loads(lines[-1]) if lines else {}
     except ValueError:
@@ -626,7 +636,7 @@ def run_deezer_download(
             or payload.get("result")
             or f"component exited with code {returncode} and no result payload"
         )
-        stderr_tail = (getattr(completed, "stderr", "") or "").strip()[-2000:]
+        stderr_tail = completed.stderr.decode(errors="replace").strip()[-2000:]
         log.warning(
             "Deezer acquisition failed: %s exit=%s reason=%s%s",
             identity,
@@ -654,7 +664,3 @@ def run_deezer_download(
         raise RuntimeError("Deezer acquisition output is not a regular file")
     payload["output_path"] = str(output_path)
     return payload
-
-
-def remove_component(data_dir) -> None:
-    shutil.rmtree(component_root(data_dir), ignore_errors=True)
