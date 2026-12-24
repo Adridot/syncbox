@@ -2133,10 +2133,15 @@ def test_spotify_disconnect_deletes_relationships_without_touching_rekordbox(tmp
         "INSERT INTO acquisition_jobs (scope, ref, title, status) "
         "VALUES ('collection', '42', 'Collection track', 'downloaded')"
     )
+    env.conn.execute(
+        "INSERT INTO plays (uuid, rb_history_id, spotify_track_id, played_at, cover_url)"
+        " VALUES ('u', 'h', 'streamed', '2026-01-01 20:00:00', 'https://i.scdn.co/image/s')"
+    )
     rekordbox_before = env.db_file.read_bytes()
 
     response = env.client.delete("/api/spotify/session")
     assert response.status_code == 200
+    assert env.conn.execute("SELECT cover_url FROM plays").fetchone()[0] is None
     assert response.json() == {
         "disconnected": True,
         "rekordbox_changed": False,

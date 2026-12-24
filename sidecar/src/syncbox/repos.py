@@ -38,6 +38,7 @@ _TRACK_COLUMNS = (
     "staging_file_path",
     "tags",
     "prior_status",
+    "cover_url",
 )
 
 
@@ -235,6 +236,22 @@ def restore_track(conn, track_id: int) -> dict:
         conn.execute("ROLLBACK")
         raise
     return get_track(conn, track_id)
+
+
+def store_covers(conn, covers: dict) -> None:
+    """{spotify_track_id: artwork} on every row of it that has none. Nothing
+    else moves, updated_at neither: a picture is not a change to the music."""
+    with transaction(conn):
+        for table in ("library_tracks", "event_tracks", "plays"):
+            wanting = conn.execute(
+                f"SELECT DISTINCT spotify_track_id FROM {table}"
+                " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL"
+            ).fetchall()
+            conn.executemany(
+                f"UPDATE {table} SET cover_url = ?"
+                " WHERE spotify_track_id = ? AND cover_url IS NULL",
+                [(covers[i], i) for (i,) in wanting if covers.get(i)],
+            )
 
 
 # --- sync runs -------------------------------------------------------------------

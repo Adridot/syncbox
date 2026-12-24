@@ -993,3 +993,13 @@ test('the list on the left is one stop for Tab', async () => {
   expect(items.filter(({ element }) => element.tabIndex === 0)).toHaveLength(1)
   wrapper.unmount()
 })
+
+test('the panel of a track shows the same artwork as its row', async () => {
+  const cover_url = 'https://i.scdn.co/image/a'
+  const { wrapper } = await open({}, { tracks: [libraryTrack({ id: 1, title: 'Falaise', cover_url })] })
+  const row = wrapper.get('.v-rows .row')
+  expect(row.get('img.sleeve').attributes('src')).toBe(cover_url)
+  await row.trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.side-panel img.sleeve').attributes('src')).toBe(cover_url)
+})

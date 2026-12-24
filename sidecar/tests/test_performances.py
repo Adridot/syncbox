@@ -283,6 +283,7 @@ def test_metadata_attempt_migration_preserves_existing_history(tmp_path, monkeyp
         appdb.migrate(connection)
         after = dict(connection.execute("SELECT * FROM plays").fetchone())
         assert after.pop("spotify_metadata_attempts") == 0
+        assert after.pop("cover_url") is None
         assert after == before
     finally:
         connection.close()

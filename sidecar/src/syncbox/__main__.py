@@ -177,6 +177,7 @@ def _serve(app, api_socket) -> int:
         deps.acquisition_worker.start()
         deps.link_import_worker = api.LinkImportWorker(deps)
         deps.link_import_worker.start()
+        api.start_filling_covers(deps)
         log.info("syncbox sidecar starting on http://%s:%s", server.HOST, server.PORT)
         asyncio.run(server.serve(app, sockets=[api_socket]))
     finally:

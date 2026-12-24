@@ -1070,6 +1070,65 @@ def _playlist_guard(deps, targets=()):
     return guard
 
 
+def fill_covers(deps) -> None:
+    """Artwork for the tracks stored before Syncbox kept it. A playlist that did
+    not change is never read in full again, so nothing else would bring it.
+    Covers only: no track comes, goes or changes status.
+
+    ponytail: once per start, and what Spotify has no picture for is asked for
+    again at the next one; keep the date of the last try if that gets long.
+    """
+    with deps.lock:
+        if deps.spotify_auth is None or not deps.spotify_auth.connected():
+            return
+        conn, client = deps.conn, _sync_client(deps)
+        guard = _playlist_guard(deps)
+        playlists = [row[0] for row in conn.execute(
+            "SELECT s.spotify_playlist_id FROM sources s JOIN library_tracks t ON t.source_id = s.id"
+            " WHERE t.cover_url IS NULL AND t.status != 'removed_from_source'"
+            " UNION SELECT e.spotify_playlist_id FROM events e JOIN event_tracks t ON t.event_id = e.id"
+            " WHERE t.cover_url IS NULL AND t.origin = 'playlist'"
+            " AND t.status NOT IN ('removed', 'removed_upstream')"
+            " AND e.spotify_playlist_id NOT LIKE 'manual:%'"
+        )]
+    for playlist_id in playlists:
+        try:
+            fetched = library_service.fetch_playlist(client, playlist_id)
+        except ConflictError:
+            continue  # this playlist cannot be read, the others can
+        except SpotifyApiError as exc:
+            if exc.status_code not in (403, 404) or exc.error_code == "QUOTA_EXCEEDED":
+                raise  # signed out or over quota: the next start will do
+            continue  # private or gone
+        with guard():
+            repos.store_covers(conn, {t["spotify_track_id"]: t["cover_url"] for t in fetched})
+    # Out of any playlist: streamed in Rekordbox, or added to an event by link.
+    with guard():
+        alone = [row[0] for row in conn.execute(
+            "SELECT spotify_track_id FROM event_tracks"
+            " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL"
+            " UNION SELECT spotify_track_id FROM plays"
+            " WHERE cover_url IS NULL AND spotify_track_id IS NOT NULL"
+        )]
+    for start in range(0, len(alone), 50):
+        meta = resolve_track_meta(alone[start:start + 50], client)
+        if not meta:
+            return
+        with guard():
+            repos.store_covers(conn, {i: fields.get("cover_url") for i, fields in meta.items()})
+
+
+def start_filling_covers(deps) -> None:
+    """Beside the app, which never waits for a picture nor stops for one."""
+    def run():
+        try:
+            fill_covers(deps)
+        except Exception as exc:  # noqa: BLE001 - the drawings stay until the next start
+            log.warning("covers not filled (%s)", link_recovery.where(exc))
+
+    threading.Thread(target=run, name="syncbox-covers", daemon=True).start()
+
+
 def _source_syncer(deps, sources):
     """Reserve the whole batch now, including playlists waiting their turn.
     Without the music folder, every track would be taken for missing: asked for
@@ -1185,6 +1244,8 @@ def _library_rows(deps) -> list[dict]:
         except Exception:  # an unreadable collection must never hide the list
             log.warning("library list without Rekordbox tags", exc_info=True)
     for track in tracks:
+        # checked again on the way out: a database can come from an import
+        track["cover_url"] = provider_http.artwork_url(track["cover_url"])
         track["missing_tags"] = []
         track["current_tags"] = []
         if track["status"] not in ("matched", "imported"):
@@ -3959,6 +4020,7 @@ def spotify_disconnect(deps, request, body):
         deps.conn.execute("UPDATE event_tracks SET source_provider = NULL, source_item_id = NULL, source_url = NULL, source_import_id = NULL, source_position = NULL WHERE source_provider = 'spotify'")
         # by host: older rows do not say where they come from
         deps.conn.execute("UPDATE event_tracks SET cover_url = NULL WHERE cover_url NOT LIKE 'https://%.dzcdn.net/%'")
+        deps.conn.execute("UPDATE plays SET cover_url = NULL")
         deps.conn.execute("DELETE FROM event_link_imports WHERE source_provider = 'spotify'")
         deps.conn.execute("COMMIT")
     except BaseException:
