@@ -84,6 +84,14 @@ jobs:
               | (cd "${PAIR#*:}/dist" && shasum -a 256 -c -)
           done
 
+      - name: Start the packaged app and install the Deezer add-on in it
+        if: matrix.root == 'primary'
+        working-directory: ${{ env.SRC }}
+        run: |
+          export SYNCBOX_SHELL_BIN="$PWD/shell/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Syncbox.app/Contents/MacOS/syncbox-shell"
+          export SYNCBOX_DEEZER_COMPONENT_ARCHIVE="$(ls "$PWD"/optional-component/dist/*.zip)"
+          python3 shell/harness/test_optional_component.py
+
       - name: Collect artifacts
         working-directory: ${{ env.SRC }}
         run: |

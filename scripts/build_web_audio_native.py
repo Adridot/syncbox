@@ -9,6 +9,8 @@ import platform
 import shutil
 import subprocess
 import tarfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -18,6 +20,19 @@ BUILD = Path("/tmp/syncbox-web-audio-native") / hashlib.sha256(
 ).hexdigest()[:16]
 PREFIX = BUILD / "install"
 VENDOR = ROOT / "vendor"
+
+
+def fetch(url: str) -> bytes:
+    """A site that is down for a moment must not fail a release."""
+    request = urllib.request.Request(url, headers={"User-Agent": "syncbox-packager"})
+    for pause in (2, 10, 30, None):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return response.read()
+        except OSError as error:  # HTTPError and URLError included
+            if pause is None or getattr(error, "code", 500) < 429:
+                raise
+            time.sleep(pause)
 
 
 def run(args, cwd=None, env=None):
@@ -35,9 +50,7 @@ def main():
     for name, pin in pins.items():
         archive = sources / pin["url"].rsplit("/", 1)[-1]
         if not archive.exists():
-            with urllib.request.urlopen(pin["url"], timeout=60) as response:
-                with archive.open("wb") as output:
-                    shutil.copyfileobj(response, output)
+            archive.write_bytes(fetch(pin["url"]))
         if hashlib.sha256(archive.read_bytes()).hexdigest() != pin["sha256"]:
             raise RuntimeError(f"{name} source checksum mismatch")
         if name == "deno":
@@ -115,10 +128,9 @@ def main():
     license_dir.mkdir(exist_ok=True)
     shutil.copy2(ffmpeg / "COPYING.LGPLv2.1", license_dir / "FFmpeg-LGPL-2.1.txt")
     shutil.copy2(lame / "COPYING", license_dir / "LAME-LGPL-2.0.txt")
-    with urllib.request.urlopen(
-        f"https://raw.githubusercontent.com/denoland/deno/v{pins['deno']['version']}/LICENSE.md", timeout=30
-    ) as response:
-        (license_dir / "Deno-LICENSE.md").write_bytes(response.read())
+    (license_dir / "Deno-LICENSE.md").write_bytes(
+        fetch(f"https://raw.githubusercontent.com/denoland/deno/v{pins['deno']['version']}/LICENSE.md")
+    )
     metadata = {
         "platform": "macos-arm64", "deployment_target": "14.0",
         "dependencies": pins, "lame_configure": lame_flags, "ffmpeg_configure": flags,

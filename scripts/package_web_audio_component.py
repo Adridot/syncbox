@@ -18,8 +18,8 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-import urllib.request
 
+from build_web_audio_native import fetch
 from reproducible_archive import write_tree_archive
 from generate_release_licenses import installed_license, normalized_license, source_from_lock
 
@@ -37,8 +37,7 @@ def download(url: str, name: str, checksum: str | None = None) -> Path:
     CACHE.mkdir(parents=True, exist_ok=True)
     target = CACHE / name
     if not target.is_file():
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "syncbox-packager"}), timeout=120) as response:
-            target.write_bytes(response.read())
+        target.write_bytes(fetch(url))
     if checksum and sha256(target.read_bytes()) != checksum:
         target.unlink()
         raise SystemExit(f"archive checksum mismatch: {url}")
@@ -75,8 +74,7 @@ def fetch_notice(record: dict, item: dict) -> bytes | None:
         owner, repo, ref = tree.groups()
         tarball = download(f"https://github.com/{owner}/{repo}/archive/{ref}.tar.gz", f"{owner}-{repo}-{ref}.tar.gz")
         return archive_member(tarball, basename, item["sha256"])
-    with urllib.request.urlopen(urllib.request.Request(source, headers={"User-Agent": "syncbox-packager"}), timeout=60) as response:
-        data = response.read()
+    data = fetch(source)
     return base64.b64decode(data) if source.endswith("?format=TEXT") else data
 
 
