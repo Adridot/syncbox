@@ -65,8 +65,9 @@ sys.path[:0] = [  # run as a script, outside pytest
     str(Path(__file__).parents[2] / "src"), str(Path(__file__).parents[1])
 ]
 
-from pyrekordbox.db6 import tables  # noqa: E402
-from pyrekordbox.db6.registry import RekordboxAgentRegistry  # noqa: E402
+import syncbox  # noqa: E402, F401 - before pyrekordbox
+from pyrekordbox.masterdb import models as tables  # noqa: E402
+from pyrekordbox.masterdb.registry import RekordboxAgentRegistry  # noqa: E402
 from sqlalchemy import event  # noqa: E402
 from test_synthetic_collection import _CollectionSession, _create_schema, _engine  # noqa: E402
 

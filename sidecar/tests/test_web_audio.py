@@ -1,7 +1,6 @@
 """Base/component installation and protocol boundary with local fixtures."""
 import hashlib
 import json
-from pathlib import Path
 import stat
 import zipfile
 

@@ -34,7 +34,7 @@ def test_open_rekordbox_restarts_tracking_after_a_failed_usn_flush(monkeypatch, 
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from pyrekordbox.db6.registry import RekordboxAgentRegistry
+    from pyrekordbox.masterdb.registry import RekordboxAgentRegistry
 
     from syncbox import rb_write
 
@@ -55,7 +55,7 @@ def test_open_rekordbox_restarts_tracking_after_a_failed_usn_flush(monkeypatch, 
     writer.registry = RekordboxAgentRegistry(writer)
     writer.get_agent_registry.return_value = SimpleNamespace(int_1=40)
     writer.no_autoflush = nullcontext()
-    monkeypatch.setattr(rb_write, "Rekordbox6Database", Mock(return_value=writer))
+    monkeypatch.setattr(rb_write, "MasterDatabase", Mock(return_value=writer))
     db = rb_write.open_rekordbox(tmp_path / "master.db", playlist_xml=True)
     assert db.playlist_xml is not None
     # nothing else has the playlist file rewritten once the write is committed

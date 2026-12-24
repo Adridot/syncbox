@@ -26,7 +26,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["httpx2", "pyinstaller>=6.21", "pytest"]
+dev = ["httpx2", "pyinstaller>=6.22", "pytest"]
+
+[tool.uv]
+# pyrekordbox asks for it, src/syncbox/__init__.py says why it is not there
+override-dependencies = ["numpy ; python_version < '0'"]
 
 [tool.uv.sources]
 sqlcipher3-wheels = { path = "vendor/sqlcipher3-commoncrypto" }

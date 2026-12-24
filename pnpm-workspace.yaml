@@ -1,6 +1,3 @@
 packages:
   - ui
   - shell
-
-onlyBuiltDependencies:
-  - esbuild

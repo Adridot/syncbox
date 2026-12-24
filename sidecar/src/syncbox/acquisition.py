@@ -31,11 +31,6 @@ from syncbox.safety.paths import SYNC_DIR_NAME
 DEEZER_ARL_SECRET = "deezer.arl"
 STREAMRIP_VERSION = "2.2.0"
 STREAMRIP_COMMIT = "189acda489927719aa8591f6acdd7d67aecf929b"
-CERTIFI_VERSION = "2026.6.17"
-OPTIONAL_PYTHON_VERSION = "3.13.11"
-PILLOW_VERSION = "10.4.0"
-PILLOW_WHEEL = "pillow-10.4.0-cp313-cp313-macosx_11_0_arm64.whl"
-PILLOW_WHEEL_SHA256 = "6209bb41dc692ddfee4942517c19ee81b86c864b626dbfca272ec0f7cff5d9fb"
 COMPONENT_NAME = "syncbox-deezer-component"
 COMPONENT_ARCHIVE_ENV = "SYNCBOX_DEEZER_COMPONENT_ARCHIVE"
 DEEZER_DOWNLOAD_SECONDS = 620  # as for the other component
@@ -138,11 +133,6 @@ def _component_manifest() -> dict:
         "download_url",
         "streamrip_version",
         "streamrip_commit",
-        "certifi_version",
-        "python_version",
-        "pillow_version",
-        "pillow_wheel",
-        "pillow_wheel_sha256",
     }
     if set(payload) != required:
         raise RuntimeError("optional component manifest fields are invalid")
@@ -155,11 +145,6 @@ def _component_manifest() -> dict:
         "executable": COMPONENT_NAME,
         "streamrip_version": STREAMRIP_VERSION,
         "streamrip_commit": STREAMRIP_COMMIT,
-        "certifi_version": CERTIFI_VERSION,
-        "python_version": OPTIONAL_PYTHON_VERSION,
-        "pillow_version": PILLOW_VERSION,
-        "pillow_wheel": PILLOW_WHEEL,
-        "pillow_wheel_sha256": PILLOW_WHEEL_SHA256,
     }
     if any(payload.get(key) != value for key, value in expected.items()):
         raise RuntimeError("optional component manifest does not match this build")
@@ -206,11 +191,6 @@ def component_status(data_dir) -> dict:
             "sha256",
             "streamrip_version",
             "streamrip_commit",
-            "certifi_version",
-            "python_version",
-            "pillow_version",
-            "pillow_wheel",
-            "pillow_wheel_sha256",
         )
     )
     return {**marker, "installed": installed, "size": manifest["size"]}
@@ -325,11 +305,7 @@ def _checked_component_payload(completed, manifest: dict) -> dict:
         "result": "CHECK_PASSED",
         "streamrip_version": STREAMRIP_VERSION,
         "streamrip_commit": STREAMRIP_COMMIT,
-        "certifi_version": CERTIFI_VERSION,
-        "pillow_version": PILLOW_VERSION,
-        "pillow_wheel": PILLOW_WHEEL,
-        "pillow_wheel_sha256": PILLOW_WHEEL_SHA256,
-        "artwork": "pillow_jpeg_ready",
+        "artwork": "jpeg_ready",
         "cryptography": "aes_blowfish_ready",
     }
     if any(payload.get(key) != value for key, value in expected.items()):
@@ -341,11 +317,6 @@ def _checked_component_payload(completed, manifest: dict) -> dict:
         "capabilities": payload.get("capabilities", []),
         "streamrip_version": STREAMRIP_VERSION,
         "streamrip_commit": STREAMRIP_COMMIT,
-        "certifi_version": CERTIFI_VERSION,
-        "python_version": OPTIONAL_PYTHON_VERSION,
-        "pillow_version": PILLOW_VERSION,
-        "pillow_wheel": PILLOW_WHEEL,
-        "pillow_wheel_sha256": PILLOW_WHEEL_SHA256,
     }
 
 

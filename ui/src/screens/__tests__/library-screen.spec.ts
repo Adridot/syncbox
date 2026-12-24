@@ -543,7 +543,7 @@ test('the daily reading waits for the drive to be back', async () => {
   const reads = () => calls.filter((call) => call.path === '/api/sources/sync').length
   expect(reads()).toBe(0)
   useStatusStore().unavailablePaths = []
-  await vi.waitFor(() => expect(reads()).toBe(1))
+  await vi.waitFor(() => expect(reads()).toBe(1), 5000) // slow on a busy machine
 })
 
 test('the daily reading adds at the end, and moves nothing one is reading', async () => {

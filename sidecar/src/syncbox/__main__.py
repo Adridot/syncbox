@@ -56,7 +56,7 @@ def compose(data_dir=None, *, oauth_listener=None):
         ],
         force=True,  # deterministic wiring even if logging was already touched
     )
-    logging.getLogger("pyrekordbox.db6.database").addFilter(_drop_playlist_xml_noise)
+    logging.getLogger("pyrekordbox.masterdb.database").addFilter(_drop_playlist_xml_noise)
     db_file = data_dir / "syncbox.db"
     # A restore interrupted by a crash left a durable journal: finish or roll
     # back the whole Rekordbox + Syncbox pair BEFORE opening the app DB, so
@@ -90,7 +90,6 @@ def _packaging_check() -> int:
     import importlib.util
 
     import certifi
-    import numpy
     import pyrekordbox
     import send2trash
     import sqlcipher3
@@ -114,14 +113,13 @@ def _packaging_check() -> int:
         name: importlib.metadata.version(name)
         for name in (
             "certifi",
-            "numpy",
             "pyrekordbox",
             "send2trash",
             "sqlcipher3-wheels",
         )
     }
     # Keep imports live: PyInstaller must collect each dependency above.
-    assert numpy and pyrekordbox and send2trash
+    assert pyrekordbox and send2trash
     print(
         json.dumps(
             {

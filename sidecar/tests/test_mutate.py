@@ -365,9 +365,9 @@ class TestMutateFailurePaths:
 def test_integration_soft_delete_round_trip_on_real_db(tmp_path, monkeypatch):
     install_fake_guard(monkeypatch)
     sqlcipher3 = pytest.importorskip("sqlcipher3")
-    pyrekordbox_db6 = pytest.importorskip("pyrekordbox.db6")
-    from pyrekordbox.db6.database import BLOB
-    from pyrekordbox.db6.tables import DjmdContent
+    pyrekordbox_masterdb = pytest.importorskip("pyrekordbox.masterdb")
+    from pyrekordbox.masterdb.database import BLOB
+    from pyrekordbox.masterdb.models import DjmdContent
     from pyrekordbox.utils import deobfuscate
 
     key = deobfuscate(BLOB)
@@ -381,7 +381,7 @@ def test_integration_soft_delete_round_trip_on_real_db(tmp_path, monkeypatch):
     backups_root = tmp_path / "backups"
 
     def open_db(path):
-        return pyrekordbox_db6.Rekordbox6Database(
+        return pyrekordbox_masterdb.MasterDatabase(
             path=path, db_dir=live, key=key, unlock=True
         )
 

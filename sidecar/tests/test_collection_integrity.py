@@ -4,7 +4,7 @@ from itertools import count
 from unittest.mock import Mock
 
 import pytest
-from pyrekordbox.db6 import tables
+from pyrekordbox.masterdb import models as tables
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from test_api import make_env, rb_row

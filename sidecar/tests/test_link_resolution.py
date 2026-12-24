@@ -45,6 +45,8 @@ def test_history_metadata_does_not_block_imports_and_discards_reset_results(tmp_
         finally:
             release.set()
         assert pending.result(timeout=2).status_code == 200
+    with env.deps.performance_metadata_lock:  # the names are written after the answer
+        pass
     assert env.conn.execute('SELECT title FROM plays').fetchone()[0] == (None if reset else 'Resolved title')
 
 
@@ -193,7 +195,7 @@ def test_an_unexpected_failure_is_logged_without_the_link(tmp_path, caplog):
 def test_interrupted_preview_requeues_and_reset_discards_late_work(tmp_path):
     env = make_env(tmp_path)
     event = env.client.post("/api/events", json={"name": "Gig"}).json()
-    row = link_imports.start(env.conn, event["id"], "https://www.deezer.com/track/101", "request_123")
+    link_imports.start(env.conn, event["id"], "https://www.deezer.com/track/101", "request_123")
     link_imports.claim(env.conn, "dead_owner")
     entered, release = threading.Event(), threading.Event()
     def resolve(url, **kwargs):

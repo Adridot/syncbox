@@ -8,7 +8,6 @@ import argparse
 import base64
 import hashlib
 from importlib.metadata import distribution
-import io
 import json
 import os
 from pathlib import Path
@@ -140,10 +139,10 @@ def main():
                         **source_from_lock(lock[name], ROOT / "uv.lock"),
                         "files": files})
     (licenses / "python-inventory.json").write_text(json.dumps(entries, indent=2) + "\n")
-    # python-build-standalone 3.13.11 notices (same runtime lane as the Deezer
+    # python-build-standalone notices (same runtime lane as the Deezer
     # component) from the reviewed override source, and the PyInstaller
     # bootloader notice from the distribution that froze this component
-    runtime = ROOT.parent / "release/license-overrides/python-build-standalone-20260127"
+    runtime = ROOT.parent / "release/license-overrides/python-build-standalone"
     (licenses / "python-runtime").mkdir(exist_ok=True)
     for notice in ("LICENSE.bzip2.txt", "LICENSE.cpython.txt", "LICENSE.expat.txt", "LICENSE.libffi.txt",
                    "LICENSE.liblzma.txt", "LICENSE.libuuid.txt", "LICENSE.mpdecimal.txt", "LICENSE.openssl-3.txt",

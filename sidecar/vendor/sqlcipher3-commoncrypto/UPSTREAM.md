@@ -1,18 +1,17 @@
 # Vendored SQLCipher Python binding
 
-This directory contains the complete source from the `sqlcipher3` 0.6.2 source
-distribution published on PyPI on 2026-01-07:
+This directory contains the complete source from the `sqlcipher3` 0.7.0 source
+distribution published on PyPI on 2026-12-20:
 
-- source: `https://files.pythonhosted.org/packages/ae/c1/414003d77549c444bafd636149ab3ace6f4e2cb4666c9955d54ad62096cb/sqlcipher3-0.6.2.tar.gz`;
-- SHA-256: `a2b675289ba8889f389625a21f3a01f1ff159a551b5b88fba8fd92da0e02380a`;
-- embedded SQLCipher: 4.12.0 Community Edition;
-- embedded SQLite: 3.51.1.
+- source: `https://files.pythonhosted.org/packages/40/cf/5ea192a45c79e93a1a05fed799e502ceb1bd728479d3dfeb7bd5cc7a661c/sqlcipher3-0.7.0.tar.gz`;
+- SHA-256: `715dca2516237cd0511b0ba1e14ec2091cb32bf7f0b5988b04115b4f908d4b66`;
+- embedded SQLCipher: 4.22.0 Community Edition;
+- embedded SQLite: 3.55.0.
 
-The upstream source is redistributed under the Zlib text in `LICENSE`. PyPI's
-0.6.2 core metadata instead declares `License-Expression: MIT`; Syncbox records
-that upstream metadata discrepancy without inventing a composite expression.
-The embedded SQLCipher and SQLite notices are generated into the release
-license inventory from their upstream source locations.
+The upstream source is redistributed under the Zlib text in `LICENSE`. The
+embedded SQLCipher and SQLite notices are generated into the release license
+inventory from their upstream source locations. `vendor/sqlite3.c` is what
+SQLCipher's own v4.22.0 tag generates with `./configure --enable-update-limit`.
 
 ## Syncbox modifications
 

@@ -4,10 +4,10 @@ version = "0.10.0"
 description = "Isolated YouTube and SoundCloud audio component for Syncbox"
 license = "MIT"
 requires-python = ">=3.13,<3.14"
-dependencies = ["yt-dlp[default]==2026.08.19"]
+dependencies = ["yt-dlp[default]==2026.12.12"]
 
 [dependency-groups]
-dev = ["pyinstaller==6.21.0", "pytest"]
+dev = ["pyinstaller==6.22.3", "pytest"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

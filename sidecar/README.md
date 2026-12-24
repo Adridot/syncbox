@@ -28,7 +28,7 @@ shutdown.
 
 ```sh
 uv lock --check
-uv sync --locked --managed-python             # exact Python 3.14.2 environment
+uv sync --locked --managed-python             # exact Python environment
 uv run --locked --managed-python pytest -q -rs
 PYTHONPATH=src uv run --locked --managed-python python -m syncbox
 uv run --locked --managed-python pyinstaller --noconfirm --clean sidecar.spec
@@ -37,7 +37,7 @@ uv run --locked --managed-python pyinstaller --noconfirm --clean sidecar.spec
 `python -m syncbox` uses your real data unless `SYNCBOX_DATA_DIR` names another
 folder: see [CONTRIBUTING.md](../CONTRIBUTING.md#dev-loop-and-tests).
 
-`.python-version` selects Python 3.14.2 and `uv.lock` records the complete
+`.python-version` selects the exact Python and `uv.lock` records the complete
 runtime and development dependency graph. The PyInstaller spec emits an arm64
 onedir at `dist/syncbox-sidecar/`. Validate the frozen native dependency set
 without creating application data:

@@ -43,7 +43,6 @@ def test_release_pin_workflow_exports_and_checks_the_hosted_manifest():
     assert "workflow_dispatch:" in workflow
     assert "pull_request:" in workflow
     assert "runs-on: macos-15" in workflow
-    assert "SYNCBOX_RELEASE_HOST_TOOLCHAIN: unpinned" in workflow
     assert "pnpm bundle:macos --component-only" in workflow
     assert "name: optional-component-manifest" in workflow
     assert "path: sidecar/src/syncbox/optional_component.json" in workflow

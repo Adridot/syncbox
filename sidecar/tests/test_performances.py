@@ -16,6 +16,7 @@ from syncbox.performances import (
     rebuild,
     resolve_spotify_titles,
 )
+from syncbox.spotify import NotConnectedError
 
 
 @pytest.fixture
@@ -318,7 +319,7 @@ def test_refresh_reports_ingest_even_when_spotify_is_down(conn, tmp_path, monkey
 
     class Disconnected:
         def get(self, path):
-            raise performances.NotConnectedError("no session")
+            raise NotConnectedError("no session")
 
     def offline(url, data=None, headers=None, method="GET"):
         raise OSError("network unreachable")

@@ -13,7 +13,7 @@ from PyInstaller.building import build_main
 from PyInstaller.utils.hooks import copy_metadata
 
 
-# PyInstaller 6.21 writes base_library.zip in graph-discovery order. Sorting
+# PyInstaller writes base_library.zip in graph-discovery order. Sorting
 # the input fixes the measured cross-root ZIP-order drift without changing any
 # module payload.
 _create_base_library_zip = build_main.create_base_library_zip
@@ -31,7 +31,6 @@ build_main.create_base_library_zip = _create_sorted_base_library_zip
 runtime_metadata = []
 for distribution_name in (
     "certifi",
-    "numpy",
     "pyrekordbox",
     "send2trash",
 ):
@@ -66,7 +65,7 @@ a = Analysis(
     hookspath=[],
     runtime_hooks=[],
     # Development/build tooling must not leak into the production archive.
-    excludes=["_distutils_hack", "_pytest", "pytest", "setuptools"],
+    excludes=["_distutils_hack", "_pytest", "numpy", "pytest", "setuptools"],
     noarchive=False,
     optimize=0,
 )

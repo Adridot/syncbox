@@ -69,11 +69,11 @@ pnpm bundle:macos
 `bundle:macos` performs these ordered steps:
 
 1. builds the Vue production bundle;
-2. freezes the optional component with its own lock and PyInstaller 6.21.0;
+2. freezes the optional component with its own lock and PyInstaller;
 3. creates its deterministic ZIP container and writes the exact size and
    SHA-256 to `sidecar/src/syncbox/optional_component.json`;
 4. builds the locally inventoried `sqlcipher3-wheels` fork with SQLCipher
-   4.12.0 and Apple's CommonCrypto provider; its extension must link only
+   and Apple's CommonCrypto provider; its extension must link only
    Security, CoreFoundation, and libSystem, never a separate OpenSSL library;
 5. freezes the base sidecar, including both small component manifests;
 6. invokes Tauri with Cargo `--locked` and the explicit
@@ -124,9 +124,8 @@ Do not use a local component build as the release pin. The archive contains
 Mach-O binaries whose bytes depend on the Apple host image. GitHub-hosted
 runner images and a developer Mac can therefore produce different valid
 archives even with identical application, Python, Rust, Node, pnpm, uv, and
-dependency pins. The release and pin workflows set
-`SYNCBOX_RELEASE_HOST_TOOLCHAIN=unpinned`; Apple host fields are logged for
-provenance while every project-controlled pin remains fail-closed.
+dependency pins. The Apple tools of the
+runner are logged for provenance; every pin of `release-build.json` is enforced.
 
 ### Release checklist
 

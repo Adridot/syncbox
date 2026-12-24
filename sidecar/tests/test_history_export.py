@@ -7,8 +7,8 @@ from contextlib import closing
 
 import pytest
 from demo import server as demo
-from pyrekordbox.db6.aux_files import MasterPlaylistXml
-from pyrekordbox.db6.registry import RekordboxAgentRegistry
+from pyrekordbox.masterdb.aux_files import MasterPlaylistXml
+from pyrekordbox.masterdb.registry import RekordboxAgentRegistry
 from starlette.testclient import TestClient
 from test_synthetic_collection import _CollectionSession
 

@@ -35,10 +35,7 @@ from itertools import islice
 from syncbox.rb import open_readonly
 from syncbox.safety.mutate import fingerprint
 
-# NotConnectedError stays re-exported: refresh() callers and tests raise it
-# through this module when simulating a disconnected Spotify client.
 from syncbox.spotify import (
-    NotConnectedError,
     resolve_track_meta,
     scrub_obfuscated,
     spotify_id_from_path,

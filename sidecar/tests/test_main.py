@@ -102,13 +102,12 @@ def test_packaging_check_exercises_runtime_dependencies_without_app_data(
     assert result["ok"] is True
     assert result["architecture"] == "arm64"
     assert result["packages"] == {
-        "certifi": "2026.6.17",
-        "numpy": "2.5.1",
-        "pyrekordbox": "0.4.4",
-        "send2trash": "2.1.0",
-        "sqlcipher3-wheels": "0.6.2+syncbox.commoncrypto.1",
+        "certifi": "2026.11.20",
+        "pyrekordbox": "0.5.0",
+        "send2trash": "2.2.0",
+        "sqlcipher3-wheels": "0.7.0+syncbox.commoncrypto.1",
     }
-    assert result["sqlcipher"] == "4.12.0 community"
+    assert result["sqlcipher"] == "4.22.0 community"
     assert result["sqlcipher_provider"] == "commoncrypto"
     assert result["sqlcipher_provider_version"]
     assert result["sqlcipher_status"] == "1"

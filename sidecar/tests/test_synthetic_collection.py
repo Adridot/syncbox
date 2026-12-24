@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 import test_events_service as event_cases
 import test_library_service as library_cases
-from pyrekordbox.db6 import tables
-from pyrekordbox.db6.registry import RekordboxAgentRegistry
+from pyrekordbox.masterdb import models as tables
+from pyrekordbox.masterdb.registry import RekordboxAgentRegistry
 from sqlalchemy import URL, MetaData, create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool

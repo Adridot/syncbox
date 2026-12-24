@@ -10,7 +10,7 @@ from syncbox.__main__ import _drop_playlist_xml_noise, compose
 
 def _record(msg: str) -> logging.LogRecord:
     return logging.LogRecord(
-        "pyrekordbox.db6.database", logging.WARNING, __file__, 0, msg, (), None
+        "pyrekordbox.masterdb.database", logging.WARNING, __file__, 0, msg, (), None
     )
 
 
@@ -31,5 +31,5 @@ def test_keeps_every_other_pyrekordbox_warning():
 def test_compose_registers_the_filter(tmp_path):
     compose(tmp_path)
     assert _drop_playlist_xml_noise in logging.getLogger(
-        "pyrekordbox.db6.database"
+        "pyrekordbox.masterdb.database"
     ).filters

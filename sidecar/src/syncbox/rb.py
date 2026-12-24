@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 import sqlcipher3
-from pyrekordbox.db6.database import BLOB
+from pyrekordbox.masterdb.database import BLOB
 from pyrekordbox.utils import deobfuscate
 
 from syncbox.safety.mutate import StaleSnapshotError, fingerprint

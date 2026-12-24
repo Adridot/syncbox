@@ -29,9 +29,6 @@ from pathlib import Path
 
 STREAMRIP_VERSION = "2.2.0"
 STREAMRIP_COMMIT = "189acda489927719aa8591f6acdd7d67aecf929b"
-PILLOW_VERSION = "10.4.0"
-PILLOW_WHEEL = "pillow-10.4.0-cp313-cp313-macosx_11_0_arm64.whl"
-PILLOW_WHEEL_SHA256 = "6209bb41dc692ddfee4942517c19ee81b86c864b626dbfca272ec0f7cff5d9fb"
 ISRC_PATTERN = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
 PROTOCOL_VERSION = 2
 
@@ -132,17 +129,10 @@ def _verify_streamrip_distribution() -> dict:
         certifi_version = importlib.metadata.version("certifi")
     except importlib.metadata.PackageNotFoundError as error:
         raise PocBlocked("certifi_not_installed") from error
-    try:
-        pillow_version = importlib.metadata.version("pillow")
-    except importlib.metadata.PackageNotFoundError as error:
-        raise PocBlocked("pillow_not_installed") from error
-    if pillow_version != PILLOW_VERSION:
-        raise PocBlocked("pillow_version_mismatch")
     return {
         "streamrip_version": distribution.version,
         "streamrip_commit": installed_commit,
         "certifi_version": certifi_version,
-        "pillow_version": pillow_version,
     }
 
 
@@ -181,10 +171,14 @@ def _load_component(temp_root: Path, real_home: Path):
     logging.disable(logging.CRITICAL)
 
     versions = _verify_streamrip_distribution()
+    # streamrip imports Pillow for a resize that is never asked for here
+    # (embed_max_width): the component does without it.
+    pillow = types.ModuleType("PIL")
+    pillow.Image = None
+    sys.modules["PIL"] = pillow
     client_package = _prepare_deezer_client_package()
     try:
         import certifi
-        from PIL import Image
         from mutagen import File as MutagenFile
         from streamrip import Config
         from streamrip import config as streamrip_config
@@ -226,7 +220,6 @@ def _load_component(temp_root: Path, real_home: Path):
     return {
         **versions,
         "certifi": certifi,
-        "Image": Image,
         "MutagenFile": MutagenFile,
         "Config": Config,
         "streamrip_db": streamrip_db,
@@ -402,7 +395,7 @@ async def _download(
             f" size={output_path.stat().st_size})"
         )
 
-    artwork = _embedded_artwork(component["Image"], audio, output_path.suffix.lower())
+    artwork = _embedded_artwork(audio, output_path.suffix.lower())
     artwork_dir = resolved_output_dir / "__artwork"
     if artwork_dir.is_symlink():
         raise PocFailed("artwork_directory_is_symlink")
@@ -460,7 +453,22 @@ def _embedded_metadata(audio, expected) -> dict[str, object]:
     }
 
 
-def _embedded_artwork(Image, audio, suffix: str) -> dict[str, object]:
+def _jpeg_size(data: bytes) -> tuple[int, int] | None:
+    """Width and height a JPEG declares, None when it is not one."""
+    at = 2 if data.startswith(b"\xff\xd8\xff") else len(data)
+    while at + 9 <= len(data) and data[at] == 0xFF:
+        marker = data[at + 1]
+        if marker == 0xFF:  # padding
+            at += 1
+            continue
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            height, width = (int.from_bytes(data[at + n : at + n + 2]) for n in (5, 7))
+            return (width, height) if width and height else None
+        at += 2 + int.from_bytes(data[at + 2 : at + 4])
+    return None
+
+
+def _embedded_artwork(audio, suffix: str) -> dict[str, object]:
     tags = getattr(audio, "tags", None)
     payload = None
     container = None
@@ -483,21 +491,15 @@ def _embedded_artwork(Image, audio, suffix: str) -> dict[str, object]:
         raise PocFailed("downloaded_file_artwork_missing")
     if not payload.startswith(b"\xff\xd8\xff"):
         raise PocFailed("downloaded_file_artwork_not_jpeg")
-    try:
-        with Image.open(io.BytesIO(payload)) as image:
-            image.verify()
-            dimensions = [image.width, image.height]
-            image_format = image.format
-    except Exception as error:
-        raise PocFailed("downloaded_file_artwork_invalid") from error
-    if image_format != "JPEG" or min(dimensions) <= 0:
+    dimensions = _jpeg_size(payload)
+    if dimensions is None:
         raise PocFailed("downloaded_file_artwork_invalid")
     return {
         "artwork_embedded": True,
         "artwork_container": container,
         "artwork_bytes": len(payload),
-        "artwork_dimensions": dimensions,
-        "artwork_format": image_format,
+        "artwork_dimensions": list(dimensions),
+        "artwork_format": "JPEG",
     }
 
 
@@ -518,15 +520,10 @@ def _check(component: dict, temp_root: Path) -> dict:
     if blowfish.decrypt(encrypted) != blowfish_payload:
         raise PocFailed("blowfish_self_check_failed")
 
-    image_buffer = io.BytesIO()
-    component["Image"].new("RGB", (32, 24), "#6536f2").save(
-        image_buffer, format="JPEG"
-    )
-    image_buffer.seek(0)
-    with component["Image"].open(image_buffer) as image:
-        resized = image.resize((16, 12))
-        if image.format != "JPEG" or resized.size != (16, 12):
-            raise PocFailed("pillow_jpeg_self_check_failed")
+    # APP0, then the header of a frame of 32 x 24
+    jpeg = bytes.fromhex("ffd8ffe000104a46494600010100000100010000ffc0000b080018002001011100")
+    if _jpeg_size(jpeg) != (32, 24) or _jpeg_size(jpeg[:24]) or _jpeg_size(b"<html>"):
+        raise PocFailed("jpeg_self_check_failed")
 
     credential = temp_root / "credential"
     expected = secrets.token_hex(96)
@@ -579,17 +576,14 @@ def _check(component: dict, temp_root: Path) -> dict:
         "credential_io": "one_shot_file_removed",
         "global_config_dir": "untouched",
         "tls_verification": "certifi_required",
-        "artwork": "pillow_jpeg_ready",
+        "artwork": "jpeg_ready",
         "cryptography": "aes_blowfish_ready",
-        "pillow_wheel": PILLOW_WHEEL,
-        "pillow_wheel_sha256": PILLOW_WHEEL_SHA256,
         **{
             key: component[key]
             for key in (
                 "streamrip_version",
                 "streamrip_commit",
                 "certifi_version",
-                "pillow_version",
             )
         },
     }

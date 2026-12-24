@@ -105,8 +105,6 @@ jobs:
 
       - name: Build release artifacts
         working-directory: ${{ env.SRC }}/shell
-        env:
-          SYNCBOX_RELEASE_HOST_TOOLCHAIN: unpinned
         run: pnpm bundle:macos
 
       # The build regenerates the manifest from the archive it just froze;

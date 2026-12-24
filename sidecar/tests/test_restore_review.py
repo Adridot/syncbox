@@ -9,7 +9,7 @@ from contextlib import closing
 
 import pytest
 from demo import server as demo
-from pyrekordbox.db6.registry import RekordboxAgentRegistry
+from pyrekordbox.masterdb.registry import RekordboxAgentRegistry
 from starlette.testclient import TestClient
 
 from syncbox import api, appdb, rb

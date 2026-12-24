@@ -3,21 +3,14 @@
    screen keeps its own keys on a row, its ticks and its panels. */
 
 import {
-  type Ref,
-  computed,
-  nextTick,
-  onActivated,
-  onBeforeUnmount,
-  onDeactivated,
-  onMounted,
-  ref,
+  type Ref, computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useTemplateRef,
 } from 'vue'
 
 import { useVirtualRows } from './virtualRows'
 
 export function useTrackList<Row extends { id: number }>(visible: () => Row[], query: Ref<string>) {
   const stage = ref<HTMLElement | null>(null)
-  const search = ref<HTMLInputElement | null>(null)
+  const search = useTemplateRef<HTMLInputElement>('search')
   const body = ref<HTMLElement | null>(null)
   const activeId = ref<number | null>(null)
   /** The row that Tab reaches: the active one, or the first when it is hidden. */
@@ -81,7 +74,7 @@ export function useTrackList<Row extends { id: number }>(visible: () => Row[], q
   const hiddenOf = (batch: Array<{ id: number }>) => batch.filter(isHidden).length
 
   return {
-    stage, search, body, activeId, reach, list,
+    stage, body, activeId, reach, list,
     focusRow, focusPanel, enterPanel, keepFocus, onSearchKey, isHidden, hiddenOf,
   }
 }

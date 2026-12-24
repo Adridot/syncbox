@@ -11,7 +11,7 @@
           "sha256": "427bb3a5372024a26e2c290b24382512bcc7ca123431c4dd178dd613beea7eee"
         },
         {
-          "path": "texts/bundled-native/c-ares-1.34.5/c-ares-1.34.5-LICENSE.md",
+          "path": "texts/bundled-native/c-ares/c-ares-LICENSE.md",
           "sha256": "460f5e768fda3752ca2169a95df062578a10fb126bfd65f3b9b1a1bed2f84807"
         }
       ],
@@ -25,11 +25,11 @@
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/python/aiohttp-3.14.1/00-LICENSE.txt",
+          "path": "texts/python/aiohttp-3.14.5/00-LICENSE.txt",
           "sha256": "2e4be5fc6c4c72a466fcb665d726e049a6891981fe536c4f04b6366749461d23"
         },
         {
-          "path": "texts/python/aiohttp-3.14.1/01-LICENSE",
+          "path": "texts/python/aiohttp-3.14.5/01-LICENSE",
           "sha256": "628168d68bb5a8a17e0bbefb3bd74e326e1edc20583d76f52f457c82c921867d"
         },
         {
@@ -39,181 +39,31 @@
       ],
       "name": "llhttp",
       "scope": "optional-static-extension",
-      "source": "https://github.com/nodejs/llhttp/tree/96b15fb3bc00117d2db3df8e87fa6d3e9bcff328",
-      "version": "9.4.1 (aiohttp 3.14.1 submodule 96b15fb3bc00117d2db3df8e87fa6d3e9bcff328)"
-    },
-    {
-      "artifact_paths": [
-        "PIL/_imaging.cpython-313-darwin.so"
-      ],
-      "bundled_components": [
-        {
-          "artifact_aliases": {
-            "libXau.6.0.0.dylib": "PIL/.dylibs/libXau.6.0.0.dylib"
-          },
-          "artifact_paths": [
-            "PIL/.dylibs/libXau.6.0.0.dylib"
-          ],
-          "license": "MIT-open-group",
-          "license_files": [
-            {
-              "path": "texts/python/pillow-10.4.0/00-LICENSE",
-              "sha256": "0cef99f9dfd4f7522c38333595416ffb96023db2b8338fe1088a5bfc977052e4"
-            }
-          ],
-          "name": "libXau",
-          "source": "https://www.x.org/archive/individual/lib/libXau-1.0.11.tar.xz",
-          "version": "1.0.11"
-        },
-        {
-          "artifact_aliases": {
-            "libjpeg.62.4.0.dylib": "PIL/.dylibs/libjpeg.62.4.0.dylib"
-          },
-          "artifact_paths": [
-            "PIL/.dylibs/libjpeg.62.4.0.dylib"
-          ],
-          "license": "IJG",
-          "license_files": [
-            {
-              "path": "texts/python/pillow-10.4.0/00-LICENSE",
-              "sha256": "0cef99f9dfd4f7522c38333595416ffb96023db2b8338fe1088a5bfc977052e4"
-            }
-          ],
-          "name": "libjpeg-turbo",
-          "source": "https://github.com/libjpeg-turbo/libjpeg-turbo/tree/3.0.3",
-          "version": "3.0.3"
-        },
-        {
-          "artifact_aliases": {
-            "liblzma.5.dylib": "PIL/.dylibs/liblzma.5.dylib"
-          },
-          "artifact_paths": [
-            "PIL/.dylibs/liblzma.5.dylib"
-          ],
-          "license": "LicenseRef-XZ-Utils-Public-Domain",
-          "license_files": [
-            {
-              "path": "texts/python/pillow-10.4.0/00-LICENSE",
-              "sha256": "0cef99f9dfd4f7522c38333595416ffb96023db2b8338fe1088a5bfc977052e4"
-            }
-          ],
-          "name": "XZ liblzma",
-          "source": "https://github.com/tukaani-project/xz/tree/v5.4.5",
-          "version": "5.4.5"
-        },
-        {
-          "artifact_aliases": {
-            "libopenjp2.2.5.2.dylib": "PIL/.dylibs/libopenjp2.2.5.2.dylib"
-          },
-          "artifact_paths": [
-            "PIL/.dylibs/libopenjp2.2.5.2.dylib"
-          ],
-          "license": "BSD-2-Clause",
-          "license_files": [
-            {
-              "path": "texts/python/pillow-10.4.0/00-LICENSE",
-              "sha256": "0cef99f9dfd4f7522c38333595416ffb96023db2b8338fe1088a5bfc977052e4"
-            }
-          ],
-          "name": "OpenJPEG",
-          "source": "https://github.com/uclouvain/openjpeg/tree/v2.5.2",
-          "version": "2.5.2"
-        },
-        {
-          "artifact_aliases": {
-            "libtiff.6.dylib": "PIL/.dylibs/libtiff.6.dylib"
-          },
-          "artifact_paths": [
-            "PIL/.dylibs/libtiff.6.dylib"
-          ],
-          "license": "libtiff AND LicenseRef-libtiff-LZW",
-          "license_files": [
-            {
-              "path": "texts/python/pillow-10.4.0/00-LICENSE",
-              "sha256": "0cef99f9dfd4f7522c38333595416ffb96023db2b8338fe1088a5bfc977052e4"
-            },
-            {
-              "path": "texts/bundled-native/libtiff-4.6.0/libtiff-4.6.0-LZW-LICENSE.txt",
-              "sha256": "c11eaa10dcf1bfaf9d3574900e5064edd63ed951388d8ecd15bc218712ba454c"
-            }
-          ],
-          "name": "libtiff",
-          "source": "https://gitlab.com/libtiff/libtiff/-/tree/v4.6.0",
-          "version": "4.6.0"
-        },
-        {
-          "artifact_aliases": {
-            "libxcb.1.1.0.dylib": "PIL/.dylibs/libxcb.1.1.0.dylib"
-          },
-          "artifact_paths": [
-            "PIL/.dylibs/libxcb.1.1.0.dylib"
-          ],
-          "license": "X11",
-          "license_files": [
-            {
-              "path": "texts/python/pillow-10.4.0/00-LICENSE",
-              "sha256": "0cef99f9dfd4f7522c38333595416ffb96023db2b8338fe1088a5bfc977052e4"
-            }
-          ],
-          "name": "libxcb",
-          "source": "https://www.x.org/archive/individual/lib/libxcb-1.17.0.tar.xz",
-          "version": "1.17.0"
-        },
-        {
-          "artifact_aliases": {
-            "libz.1.3.1.dylib": "PIL/.dylibs/libz.1.3.1.dylib"
-          },
-          "artifact_paths": [
-            "PIL/.dylibs/libz.1.3.1.dylib"
-          ],
-          "license": "Zlib",
-          "license_files": [
-            {
-              "path": "texts/python/pillow-10.4.0/00-LICENSE",
-              "sha256": "0cef99f9dfd4f7522c38333595416ffb96023db2b8338fe1088a5bfc977052e4"
-            }
-          ],
-          "name": "zlib",
-          "source": "https://github.com/madler/zlib/tree/v1.3.1",
-          "version": "1.3.1"
-        }
-      ],
-      "ecosystem": "bundled-native",
-      "license": "HPND",
-      "license_files": [
-        {
-          "path": "texts/python/pillow-10.4.0/00-LICENSE",
-          "sha256": "0cef99f9dfd4f7522c38333595416ffb96023db2b8338fe1088a5bfc977052e4"
-        }
-      ],
-      "name": "Pillow macOS arm64 wheel native libraries",
-      "scope": "optional-dynamic-libraries",
-      "source": "https://files.pythonhosted.org/packages/cf/76/f658cbfa49405e5ecbfb9ba42d07074ad9792031267e782d409fd8fe7c69/pillow-10.4.0-cp313-cp313-macosx_11_0_arm64.whl",
-      "version": "10.4.0",
-      "wheel_sha256": "6209bb41dc692ddfee4942517c19ee81b86c864b626dbfca272ec0f7cff5d9fb"
+      "source": "https://github.com/nodejs/llhttp/tree/01e105a30fd06e248bc8ac73c4adb34a63d4114a",
+      "version": "9.4.2 (aiohttp 3.14.5 submodule 01e105a30fd06e248bc8ac73c4adb34a63d4114a)"
     },
     {
       "ecosystem": "native-runtime",
       "license": "GPL-2.0-or-later WITH Bootloader-exception",
       "license_files": [
         {
-          "path": "texts/build-runtime/pyinstaller-bootloader-6.21.0/00-COPYING.txt",
-          "sha256": "dcf75fdb959db1e3b41c0f8505069d2ece781b5ec6b3d0a4d30975cfc6580245"
+          "path": "texts/build-runtime/pyinstaller-bootloader-6.22.3/00-COPYING.txt",
+          "sha256": "0598064c7d2718e38d7914a7d08343b2fa008e3bea9ebba2aa7a6ffa5900dd64"
         }
       ],
       "name": "pyinstaller-bootloader",
       "package_source": {
-        "source": "https://files.pythonhosted.org/packages/d5/4d/ec706c3fcf39e26888c35b39615ff4d5865d184069666c47492cff1fbe50/pyinstaller-6.21.0.tar.gz",
-        "source_sha256": "bb9fab705983e393a2d1cac77d6972513057ad800215fd861dc15ff5272e98fd",
-        "source_size": 4061519
+        "source": "https://files.pythonhosted.org/packages/63/41/f90302845945abd4ed647933ff5ee7c6ac93983187be67f897b6cb613331/pyinstaller-6.22.3.tar.gz",
+        "source_sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d",
+        "source_size": 4437180
       },
       "scope": "optional-executable-loader",
-      "source": "https://github.com/pyinstaller/pyinstaller/tree/v6.21.0",
-      "version": "6.21.0"
+      "source": "https://github.com/pyinstaller/pyinstaller/tree/v6.22.3",
+      "version": "6.22.3"
     },
     {
-      "archive": "cpython-3.13.11+20260127-aarch64-apple-darwin-install_only_stripped.tar.gz",
-      "archive_sha256": "718a87bf84d81cb81355488ca37be1f66c2252304be2090721016948de96e7ca",
+      "archive": "cpython-3.13.18+20261201-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "archive_sha256": "268742d897c489ab565f7d6d00079ddf27cf5960abae4901dfb9abe51a774474",
       "ecosystem": "native-runtime",
       "embedded": "libpython3.13.dylib and PyInstaller-selected built-in modules",
       "license": "LicenseRef-CPython-and-Statically-Linked-Components",
@@ -257,8 +107,8 @@
       ],
       "name": "python-build-standalone-cpython",
       "scope": "optional-embedded-runtime",
-      "source": "https://github.com/astral-sh/python-build-standalone/releases/tag/20260127",
-      "source_archive_sha256": "9c1fe39cfabe451f4ed2643894ecaf81270c01260ffed63e148d7b6b2f2b8483",
+      "source": "https://github.com/astral-sh/python-build-standalone/releases/tag/20261201",
+      "source_archive_sha256": "5de0c386507f65a9bc1c406540d1f5ce00b0ecf01f0e75dcd2fb19b32251795e",
       "statically_linked_components": [
         {
           "license": "LicenseRef-CPython-Composite",
@@ -269,9 +119,9 @@
             }
           ],
           "name": "CPython",
-          "source": "https://www.python.org/ftp/python/3.13.11/Python-3.13.11.tar.xz",
-          "source_sha256": "16ede7bb7cdbfa895d11b0642fa0e523f291e6487194d53cf6d3b338c3a17ea2",
-          "version": "3.13.11"
+          "source": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+          "source_sha256": "abb0102e6d4ae027509bcb82327d9dd85515b44a3ba8ad538cfc5e9847029f68",
+          "version": "3.13.18"
         },
         {
           "license": "bzip2-1.0.6",
@@ -295,9 +145,9 @@
             }
           ],
           "name": "Expat",
-          "source": "https://github.com/libexpat/libexpat/releases/download/R_2_6_3/expat-2.6.3.tar.xz",
-          "source_sha256": "274db254a6979bde5aad404763a704956940e465843f2a9bd9ed7af22e2c0efc",
-          "version": "2.6.3"
+          "source": "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz",
+          "source_sha256": "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa",
+          "version": "2.11.0"
         },
         {
           "license": "MIT",
@@ -308,9 +158,9 @@
             }
           ],
           "name": "libffi",
-          "source": "https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz",
-          "source_sha256": "b0dea9df23c863a7a50e825440f3ebffabd65df1497108e5d437747843895a4e",
-          "version": "3.4.6"
+          "source": "https://github.com/libffi/libffi/releases/download/v3.8.2/libffi-3.8.2.tar.gz",
+          "source_sha256": "a699fda2b090c4b46cb79cf60c4dacfce480eb05742c0de66acf3af174a47f92",
+          "version": "3.8.2"
         },
         {
           "license": "ISC",
@@ -321,9 +171,9 @@
             }
           ],
           "name": "XZ liblzma",
-          "source": "https://github.com/tukaani-project/xz/releases/download/v5.8.1/xz-5.8.1.tar.gz",
-          "source_sha256": "507825b599356c10dca1cd720c9d0d0c9d5400b9de300af00e4d1ea150795543",
-          "version": "5.8.1"
+          "source": "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz",
+          "source_sha256": "0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9",
+          "version": "5.8.4"
         },
         {
           "license": "BSD-3-Clause",
@@ -360,9 +210,9 @@
             }
           ],
           "name": "OpenSSL",
-          "source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.5/openssl-3.5.5.tar.gz",
-          "source_sha256": "b28c91532a8b65a1f983b4c28b7488174e4a01008e29ce8e69bd789f28bc2a89",
-          "version": "3.5.5"
+          "source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+          "source_sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+          "version": "3.5.10"
         },
         {
           "license": "LicenseRef-SQLite-Public-Domain",
@@ -373,9 +223,9 @@
             }
           ],
           "name": "SQLite",
-          "source": "https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz",
-          "source_sha256": "a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18",
-          "version": "3.50.4"
+          "source": "https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
+          "source_sha256": "926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e",
+          "version": "3.54.1"
         }
       ],
       "system_dynamic_libraries_not_distributed": [
@@ -384,7 +234,7 @@
         "libpanel.5.4.dylib",
         "libz.1.dylib 1.2.12"
       ],
-      "version": "3.13.11+20260127"
+      "version": "3.13.18+20261201"
     },
     {
       "ecosystem": "python",
@@ -439,36 +289,36 @@
       "license": "Apache-2.0 AND MIT",
       "license_files": [
         {
-          "path": "texts/python/aiohttp-3.14.1/00-LICENSE.txt",
+          "path": "texts/python/aiohttp-3.14.5/00-LICENSE.txt",
           "sha256": "2e4be5fc6c4c72a466fcb665d726e049a6891981fe536c4f04b6366749461d23"
         },
         {
-          "path": "texts/python/aiohttp-3.14.1/01-LICENSE",
+          "path": "texts/python/aiohttp-3.14.5/01-LICENSE",
           "sha256": "628168d68bb5a8a17e0bbefb3bd74e326e1edc20583d76f52f457c82c921867d"
         }
       ],
       "name": "aiohttp",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/82/78/8ea7308cac6934de8c74a14f3d5f65d1c89287426688be79538d0e5c013d/aiohttp-3.14.1.tar.gz",
-      "source_sha256": "307f2cff90a764d329e77040603fa032db89c5c24fdad50c4c15334cba744035",
-      "source_size": 7955794,
-      "version": "3.14.1"
+      "source": "https://files.pythonhosted.org/packages/6c/4c/bdccd81e9ee225b69c60e7766c9a5b05364f118f4d383713b89a682d772d/aiohttp-3.14.5.tar.gz",
+      "source_sha256": "5558a7f5a05af9ecf744af91e5baefc436f93c9333e656c27ec253f9a6bbe178",
+      "source_size": 8078052,
+      "version": "3.14.5"
     },
     {
       "ecosystem": "python",
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/python/aiolimiter-1.2.1/00-LICENSE.txt",
+          "path": "texts/python/aiolimiter-1.3.0/00-LICENSE.txt",
           "sha256": "738bacef848b9e5890c0558c71fe86510289a00e0de77686fcd4b6f0b1731fee"
         }
       ],
       "name": "aiolimiter",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/f1/23/b52debf471f7a1e42e362d959a3982bdcb4fe13a5d46e63d28868807a79c/aiolimiter-1.2.1.tar.gz",
-      "source_sha256": "e02a37ea1a855d9e832252a105420ad4d15011505512a1a1d814647451b5cca9",
-      "source_size": 7185,
-      "version": "1.2.1"
+      "source": "https://files.pythonhosted.org/packages/26/60/0d16f90083a2f0ae9421d11ad98287f7942414f091ae9ad318389a764f85/aiolimiter-1.3.0.tar.gz",
+      "source_sha256": "7343008c2228e89def7d4ce29ab98ee98822bf5db69018c09c90088929f7c104",
+      "source_size": 10051,
+      "version": "1.3.0"
     },
     {
       "ecosystem": "python",
@@ -523,64 +373,64 @@
       "license": "MPL-2.0",
       "license_files": [
         {
-          "path": "texts/python/certifi-2026.6.17/00-LICENSE",
+          "path": "texts/python/certifi-2026.11.20/00-LICENSE",
           "sha256": "e93716da6b9c0d5a4a1df60fe695b370f0695603d21f6f83f053e42cfc10caf7"
         }
       ],
       "name": "certifi",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/c9/c7/424b75da314c1045981bd9777432fad05a9e0c69daa4ed7e308bbaffe405/certifi-2026.6.17.tar.gz",
-      "source_sha256": "024c88eeec92ca068db80f02b8b07c9cef7b9fe261d1d535abfd5abd6f6af432",
-      "source_size": 134594,
-      "version": "2026.6.17"
+      "source": "https://files.pythonhosted.org/packages/51/33/4cd27639502f010084bcef7a2036391dd637439901341ce1a530f36f6e51/certifi-2026.11.20.tar.gz",
+      "source_sha256": "af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e",
+      "source_size": 128901,
+      "version": "2026.11.20"
     },
     {
       "ecosystem": "python",
       "license": "MIT-0",
       "license_files": [
         {
-          "path": "texts/python/cffi-2.1.0/00-LICENSE",
+          "path": "texts/python/cffi-2.1.1/00-LICENSE",
           "sha256": "5ba24ddc57067f9249add644c3afc41a5d6dc37e23433ef759d95df370b0af63"
         }
       ],
       "name": "cffi",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/57/5f/ff100cae70ebe9d8df1c01a00e510e45d9adb5c1fdda84791b199141de97/cffi-2.1.0.tar.gz",
-      "source_sha256": "efc1cdd798b1aaf39b4610bba7aad28c9bea9b910f25c784ccf9ec1fa719d1f9",
-      "source_size": 531036,
-      "version": "2.1.0"
+      "source": "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz",
+      "source_sha256": "dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be",
+      "source_size": 530807,
+      "version": "2.1.1"
     },
     {
       "ecosystem": "python",
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/python/charset-normalizer-3.4.9/00-LICENSE",
+          "path": "texts/python/charset-normalizer-3.5.3/00-LICENSE",
           "sha256": "6d0d41bfe170ac6c7dc248c9a63e254d0fb45a60d50a8257d0af92c6e249b887"
         }
       ],
       "name": "charset-normalizer",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/bd/2a/23f34ec9d04624958e137efdc394888716353190e75f25dd22c7a2c7a8aa/charset_normalizer-3.4.9.tar.gz",
-      "source_sha256": "673611bbd43f0810bec0b0f028ddeaaa501190339cac411f347ac76917c3ae7b",
-      "source_size": 152439,
-      "version": "3.4.9"
+      "source": "https://files.pythonhosted.org/packages/c2/c3/cae6d3bdefd96a941ffc247c714ac4babc488a69012e11c058f6c17c6c47/charset_normalizer-3.5.3.tar.gz",
+      "source_sha256": "a250888753faa289e2997962fbb17c4960cbdb58575533ca6fceee68c224bdff",
+      "source_size": 189359,
+      "version": "3.5.3"
     },
     {
       "ecosystem": "python",
       "license": "BSD-3-Clause",
       "license_files": [
         {
-          "path": "texts/python/click-8.4.2/00-LICENSE.txt",
+          "path": "texts/python/click-8.5.1/00-LICENSE.txt",
           "sha256": "9a8ad106a394e853bfe21f42f4e72d592819a22805d991b5f3275029292b658d"
         }
       ],
       "name": "click",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/76/d4/81420972a676e8ffea40450d8c8c92943e7218a78fe9b64359836cc9876b/click-8.4.2.tar.gz",
-      "source_sha256": "9a6cea6e60b17ebe0a44c5cc636d94f09bd66142c1cd7d8b4cd731c4917a15f6",
-      "source_size": 338000,
-      "version": "8.4.2"
+      "source": "https://files.pythonhosted.org/packages/45/37/edbf1b0707709013c0cf2e8317e03d97ed29bf4cac709fe328904ae92a38/click-8.5.1.tar.gz",
+      "source_sha256": "9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4",
+      "source_size": 399151,
+      "version": "8.5.1"
     },
     {
       "ecosystem": "python",
@@ -635,16 +485,16 @@
       "license": "BSD-3-Clause",
       "license_files": [
         {
-          "path": "texts/python/idna-3.18/00-LICENSE.md",
+          "path": "texts/python/idna-3.22/00-LICENSE.md",
           "sha256": "1a9a4f0e3d479a27240ddd59a9137a66ab4a0f9dfdc8ca6188cc0bfd85187f04"
         }
       ],
       "name": "idna",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/cd/63/9496c57188a2ee585e0f1db071d75089a11e98aa86eb99d9d7618fc1edce/idna-3.18.tar.gz",
-      "source_sha256": "ffb385a7e039654cef1ab9ef32c6fafe283c0c0467bba1d9029738ce4a14a848",
-      "source_size": 196711,
-      "version": "3.18"
+      "source": "https://files.pythonhosted.org/packages/f4/93/83426e4c44739bb1a111a50d9bbb4a6153da9626b0a662a5abf646d95a02/idna-3.22.tar.gz",
+      "source_sha256": "136575f565152762663bf6bd8c7f11b78fc2e31c9b7bc2305c5a7bc61b7788ed",
+      "source_size": 227462,
+      "version": "3.22"
     },
     {
       "ecosystem": "python",
@@ -683,20 +533,20 @@
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/python/markdown-it-py-4.2.0/00-LICENSE",
+          "path": "texts/python/markdown-it-py-4.4.0/00-LICENSE",
           "sha256": "4a2260d6e2cd0f5a151a1e86dbfe7d3ed552b1e2beabf9941c1ba5c49cbce484"
         },
         {
-          "path": "texts/python/markdown-it-py-4.2.0/01-LICENSE.markdown-it",
+          "path": "texts/python/markdown-it-py-4.4.0/01-LICENSE.markdown-it",
           "sha256": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473"
         }
       ],
       "name": "markdown-it-py",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/06/ff/7841249c247aa650a76b9ee4bbaeae59370dc8bfd2f6c01f3630c35eb134/markdown_it_py-4.2.0.tar.gz",
-      "source_sha256": "04a21681d6fbb623de53f6f364d352309d4094dd4194040a10fd51833e418d49",
-      "source_size": 82454,
-      "version": "4.2.0"
+      "source": "https://files.pythonhosted.org/packages/d6/42/7307c420a8571c10f5a10ecc9f5cccbb433093f4ba69e03f32efb09e05e6/markdown_it_py-4.4.0.tar.gz",
+      "source_sha256": "fd3818d620986c906b06e15cd8d2013a55fe58c948ce1fe6f2ebf926145a0503",
+      "source_size": 266697,
+      "version": "4.4.0"
     },
     {
       "ecosystem": "python",
@@ -719,16 +569,16 @@
       "license": "Apache-2.0",
       "license_files": [
         {
-          "path": "texts/python/multidict-6.7.1/00-LICENSE",
-          "sha256": "93d11a968e2f0f36373c40811ff6d20e173f58c3cab5884cd6617bbfd795492a"
+          "path": "texts/python/multidict-7.3.0/00-LICENSE",
+          "sha256": "2e4be5fc6c4c72a466fcb665d726e049a6891981fe536c4f04b6366749461d23"
         }
       ],
       "name": "multidict",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/1a/c2/c2d94cbe6ac1753f3fc980da97b3d930efe1da3af3c9f5125354436c073d/multidict-6.7.1.tar.gz",
-      "source_sha256": "ec6652a1bee61c53a3e5776b6049172c53b6aaba34f18c9ad04f82712bac623d",
-      "source_size": 102010,
-      "version": "6.7.1"
+      "source": "https://files.pythonhosted.org/packages/92/4d/3739e382b5af9b00f9a28e139931dcdb435e846627799766888ade5ffffa/multidict-7.3.0.tar.gz",
+      "source_sha256": "585b872616cf8b13fb406ade703174f8adc7787e947e2819ce7558cb6e56ae1c",
+      "source_size": 391753,
+      "version": "7.3.0"
     },
     {
       "ecosystem": "python",
@@ -764,39 +614,23 @@
     },
     {
       "ecosystem": "python",
-      "license": "HPND",
-      "license_files": [
-        {
-          "path": "texts/python/pillow-10.4.0/00-LICENSE",
-          "sha256": "0cef99f9dfd4f7522c38333595416ffb96023db2b8338fe1088a5bfc977052e4"
-        }
-      ],
-      "name": "pillow",
-      "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/cd/74/ad3d526f3bf7b6d3f408b73fde271ec69dfac8b81341a318ce825f2b3812/pillow-10.4.0.tar.gz",
-      "source_sha256": "166c1cd4d24309b30d61f79f4a9114b7b2313d7450912277855ff5dfd7cd4a06",
-      "source_size": 46555059,
-      "version": "10.4.0"
-    },
-    {
-      "ecosystem": "python",
       "license": "Apache-2.0",
       "license_files": [
         {
-          "path": "texts/python/propcache-0.5.2/00-LICENSE",
+          "path": "texts/python/propcache-0.5.4/00-LICENSE",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         },
         {
-          "path": "texts/python/propcache-0.5.2/01-NOTICE",
+          "path": "texts/python/propcache-0.5.4/01-NOTICE",
           "sha256": "56d6ac6c8105c0a51304c21db060e361af9a8ea0af9a75c239c28b5d13693838"
         }
       ],
       "name": "propcache",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/ec/44/c87281c333769159c50594f22610f77398a47ccbfbbf23074e744e86f87c/propcache-0.5.2.tar.gz",
-      "source_sha256": "01c4fc7480cd0598bb4b57022df55b9ca296da7fc5a8760bd8451a7e63a7d427",
-      "source_size": 50208,
-      "version": "0.5.2"
+      "source": "https://files.pythonhosted.org/packages/b3/9a/9fbf4e4ec0c2d7f1c32519fff782ef467859b8faa9fbc5331a96f6395d43/propcache-0.5.4.tar.gz",
+      "source_sha256": "ff6b113f50bc066a698db5d944d2c6dc7507168dd3341e255a8892fd0715a558",
+      "source_size": 61545,
+      "version": "0.5.4"
     },
     {
       "ecosystem": "python",
@@ -819,56 +653,56 @@
       "license": "BSD-3-Clause",
       "license_files": [
         {
-          "path": "texts/python/pycparser-3.0/00-LICENSE",
-          "sha256": "0c846399369ea76ddd7b5c44fe6d16497415fcf015f5cbb508c24bf98b81c5b1"
+          "path": "texts/python/pycparser-3.12/00-LICENSE",
+          "sha256": "0a9e78156ae8b96caf1b4f11ac2df424b83de29736f9e757630548a6272fdf90"
         }
       ],
       "name": "pycparser",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/1b/7d/92392ff7815c21062bea51aa7b87d45576f649f16458d78b7cf94b9ab2e6/pycparser-3.0.tar.gz",
-      "source_sha256": "600f49d217304a5902ac3c37e1281c9fe94e4d0489de643a9504c5cdfdfc6b29",
-      "source_size": 103492,
-      "version": "3.0"
+      "source": "https://files.pythonhosted.org/packages/cb/27/eeb9f307bf07060f3d9f9aa0fb8c15b01bdfded0a941e4b2719c7f94cacd/pycparser-3.12.tar.gz",
+      "source_sha256": "f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6",
+      "source_size": 158785,
+      "version": "3.12"
     },
     {
       "ecosystem": "python",
       "license": "BSD-2-Clause AND LicenseRef-Public-Domain",
       "license_files": [
         {
-          "path": "texts/python/pycryptodomex-3.23.0/00-AUTHORS.rst",
+          "path": "texts/python/pycryptodomex-3.24.2/00-AUTHORS.rst",
           "sha256": "1cb670b6cc5bc3a1c38d7e12cdf944442ca790425cf2a628ffbe3012445fe1e4"
         },
         {
-          "path": "texts/python/pycryptodomex-3.23.0/01-LICENSE.rst",
+          "path": "texts/python/pycryptodomex-3.24.2/01-LICENSE.rst",
           "sha256": "4e04660d77c1c64e89d79537919fb8240fa21484a7e3db29f358b2c7f84ea073"
         }
       ],
       "name": "pycryptodomex",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/c9/85/e24bf90972a30b0fcd16c73009add1d7d7cd9140c2498a68252028899e41/pycryptodomex-3.23.0.tar.gz",
-      "source_sha256": "71909758f010c82bc99b0abf4ea12012c98962fbf0583c2164f8b84533c2e4da",
-      "source_size": 4922157,
-      "version": "3.23.0"
+      "source": "https://files.pythonhosted.org/packages/f3/c2/f5855412372e47d635599a97c00cfcf9fc40accac9436a11bf9ded19f859/pycryptodomex-3.24.2.tar.gz",
+      "source_sha256": "e4dbc29e2575365d15e272f769329106277649aea081e2119cf43d66950f8f8f",
+      "source_size": 4963137,
+      "version": "3.24.2"
     },
     {
       "ecosystem": "python",
       "license": "BSD-2-Clause",
       "license_files": [
         {
-          "path": "texts/python/pygments-2.20.0/00-AUTHORS",
-          "sha256": "0db603a5f4499f690c4425477ff664c166da325d3acc3b5a8d4de3db072443d0"
+          "path": "texts/python/pygments-2.21.1/00-AUTHORS",
+          "sha256": "71a83872ad82f57be692cf827e048e2cd51d45169cfa1ea3f28706d97a872c0f"
         },
         {
-          "path": "texts/python/pygments-2.20.0/01-LICENSE",
+          "path": "texts/python/pygments-2.21.1/01-LICENSE",
           "sha256": "a9d66f1d526df02e29dce73436d34e56e8632f46c275bbdffc70569e882f9f17"
         }
       ],
       "name": "pygments",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/c3/b2/bc9c9196916376152d655522fdcebac55e66de6603a76a02bca1b6414f6c/pygments-2.20.0.tar.gz",
-      "source_sha256": "6757cd03768053ff99f3039c1a36d6c0aa0b263438fcab17520b30a303a82b5f",
-      "source_size": 4955991,
-      "version": "2.20.0"
+      "source": "https://files.pythonhosted.org/packages/79/ed/5d12f19e8ad5e6a2ba0e1e10cdb1de6ee77a266065dc893645412aeb82bc/pygments-2.21.1.tar.gz",
+      "source_sha256": "53c6f74de0141a082ac434e208b3f467b4698804b75b40e5e1570f331b04243d",
+      "source_size": 5025033,
+      "version": "2.21.1"
     },
     {
       "ecosystem": "python",
@@ -957,36 +791,36 @@
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/python/urllib3-2.7.0/00-LICENSE.txt",
+          "path": "texts/python/urllib3-2.8.1/00-LICENSE.txt",
           "sha256": "130e3a64d5fdd5d096a752694634a7d9df284469de86e5732100268041e3d686"
         }
       ],
       "name": "urllib3",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/53/0c/06f8b233b8fd13b9e5ee11424ef85419ba0d8ba0b3138bf360be2ff56953/urllib3-2.7.0.tar.gz",
-      "source_sha256": "231e0ec3b63ceb14667c67be60f2f2c40a518cb38b03af60abc813da26505f4c",
-      "source_size": 433602,
-      "version": "2.7.0"
+      "source": "https://files.pythonhosted.org/packages/d4/a4/bbf89623456fed491a6620fb1983795ae40d3bdd29baa3816895f4047240/urllib3-2.8.1.tar.gz",
+      "source_sha256": "e7d3300530d62cdca7358781619e2d9ec169098e948ec0a2c5bef45b652f6b95",
+      "source_size": 538743,
+      "version": "2.8.1"
     },
     {
       "ecosystem": "python",
       "license": "Apache-2.0",
       "license_files": [
         {
-          "path": "texts/python/yarl-1.24.2/00-LICENSE",
+          "path": "texts/python/yarl-1.25.1/00-LICENSE",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         },
         {
-          "path": "texts/python/yarl-1.24.2/01-NOTICE",
+          "path": "texts/python/yarl-1.25.1/01-NOTICE",
           "sha256": "56d6ac6c8105c0a51304c21db060e361af9a8ea0af9a75c239c28b5d13693838"
         }
       ],
       "name": "yarl",
       "scope": "optional-runtime",
-      "source": "https://files.pythonhosted.org/packages/79/12/1e8f37460ea0f7eb59c221fdaf0ed75e7ac43e97f8093b9c6f411df50a78/yarl-1.24.2.tar.gz",
-      "source_sha256": "9ac374123c6fd7abf64d1fec93962b0bd4ee2c19751755a762a72dd96c0378f8",
-      "source_size": 210798,
-      "version": "1.24.2"
+      "source": "https://files.pythonhosted.org/packages/75/16/e8be8e2fb175bbf41a0680381a319f1199fae256588241a2ac8677eafb49/yarl-1.25.1.tar.gz",
+      "source_sha256": "03dd38de09bc213e9a8b29761eec33ee1d5318dac0e49d8af36e4d27830e23a7",
+      "source_size": 246245,
+      "version": "1.25.1"
     },
     {
       "distributed": false,
@@ -1028,32 +862,32 @@
       "license": "Apache-2.0 OR BSD-2-Clause",
       "license_files": [
         {
-          "path": "texts/python-build/packaging-26.2/00-LICENSE",
+          "path": "texts/python-build/packaging-26.4/00-LICENSE",
           "sha256": "cad1ef5bd340d73e074ba614d26f7deaca5c7940c3d8c34852e65c4909686c48"
         },
         {
-          "path": "texts/python-build/packaging-26.2/01-LICENSE.APACHE",
+          "path": "texts/python-build/packaging-26.4/01-LICENSE.APACHE",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
         },
         {
-          "path": "texts/python-build/packaging-26.2/02-LICENSE.BSD",
+          "path": "texts/python-build/packaging-26.4/02-LICENSE.BSD",
           "sha256": "b70e7e9b742f1cc6f948b34c16aa39ffece94196364bc88ff0d2180f0028fac5"
         },
         {
-          "path": "texts/python-build/packaging-26.2/03-__init__.py",
-          "sha256": "fc9c745d1883ff9f296a5b169f22eb2ee879f59a4608f20f5cb29d668f4e26f4"
+          "path": "texts/python-build/packaging-26.4/03-__init__.py",
+          "sha256": "e0184dcd384af0043325511a6871eabf6d49ce92d74fa90da678e28456373cb0"
         },
         {
-          "path": "texts/python-build/packaging-26.2/04-_spdx.py",
-          "sha256": "596ec35e2ca0ebcba9fd8343ff0a51625af548786257815f24b41f7e08613314"
+          "path": "texts/python-build/packaging-26.4/04-_spdx.py",
+          "sha256": "3535b48e8ea739daed1fed42f5a1814f5e6537516f749fb04846c75766a32c68"
         }
       ],
       "name": "packaging",
       "scope": "optional-build-only",
-      "source": "https://files.pythonhosted.org/packages/d7/f1/e7a6dd94a8d4a5626c03e4e99c87f241ba9e350cd9e6d75123f992427270/packaging-26.2.tar.gz",
-      "source_sha256": "ff452ff5a3e828ce110190feff1178bb1f2ea2281fa2075aadb987c2fb221661",
-      "source_size": 228134,
-      "version": "26.2"
+      "source": "https://files.pythonhosted.org/packages/c3/75/ffb1dc0ed12352139fb4ca0e3fde4325a23e3d0f3f40efe89717bc4f557b/packaging-26.4.tar.gz",
+      "source_sha256": "c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a",
+      "source_size": 355877,
+      "version": "26.4"
     },
     {
       "distributed": false,
@@ -1061,16 +895,16 @@
       "license": "GPL-2.0-or-later WITH Bootloader-exception",
       "license_files": [
         {
-          "path": "texts/python-build/pyinstaller-6.21.0/00-COPYING.txt",
-          "sha256": "dcf75fdb959db1e3b41c0f8505069d2ece781b5ec6b3d0a4d30975cfc6580245"
+          "path": "texts/python-build/pyinstaller-6.22.3/00-COPYING.txt",
+          "sha256": "0598064c7d2718e38d7914a7d08343b2fa008e3bea9ebba2aa7a6ffa5900dd64"
         }
       ],
       "name": "pyinstaller",
       "scope": "optional-build-only",
-      "source": "https://files.pythonhosted.org/packages/d5/4d/ec706c3fcf39e26888c35b39615ff4d5865d184069666c47492cff1fbe50/pyinstaller-6.21.0.tar.gz",
-      "source_sha256": "bb9fab705983e393a2d1cac77d6972513057ad800215fd861dc15ff5272e98fd",
-      "source_size": 4061519,
-      "version": "6.21.0"
+      "source": "https://files.pythonhosted.org/packages/63/41/f90302845945abd4ed647933ff5ee7c6ac93983187be67f897b6cb613331/pyinstaller-6.22.3.tar.gz",
+      "source_sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d",
+      "source_size": 4437180,
+      "version": "6.22.3"
     },
     {
       "distributed": false,
@@ -1078,16 +912,16 @@
       "license": "GPL-2.0-or-later AND Apache-2.0",
       "license_files": [
         {
-          "path": "texts/python-build/pyinstaller-hooks-contrib-2026.6/00-LICENSE",
+          "path": "texts/python-build/pyinstaller-hooks-contrib-2026.11/00-LICENSE",
           "sha256": "91d0baaff00773038e72c0a1fc9d5d2d38706b7a2b9c04f34296608f931b9cd0"
         }
       ],
       "name": "pyinstaller-hooks-contrib",
       "scope": "optional-build-only",
-      "source": "https://files.pythonhosted.org/packages/94/5b/c9fe0db5e83ee1c39b2258fa21d23b15e1a60786b6c5990ee5074ead8bb6/pyinstaller_hooks_contrib-2026.6.tar.gz",
-      "source_sha256": "bef5002c32f4f50bd55b005da12cff64eca8783e7eaf86a06a62410164bab725",
-      "source_size": 173354,
-      "version": "2026.6"
+      "source": "https://files.pythonhosted.org/packages/3f/e8/6b548b5b5a43e830406ba8bbcaffaa15e1488d4ea5f5abd774db96976d0b/pyinstaller_hooks_contrib-2026.11.tar.gz",
+      "source_sha256": "f7e95f6fccc8a7120464fb3cd2bcaad8e89009665290cedb1e72231fc0314de8",
+      "source_size": 184537,
+      "version": "2026.11"
     },
     {
       "distributed": false,
@@ -1095,95 +929,95 @@
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/python-build/setuptools-83.0.0/00-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/00-LICENSE",
           "sha256": "86da0f01aeae46348a3c3d465195dc1ceccde79f79e87769a64b8da04b2a4741"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/01-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/01-LICENSE",
           "sha256": "ade78d04982d69972d444a8e14a94f87a2334dd3855cc80348ea8e240aa0df2d"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/02-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/02-LICENSE",
           "sha256": "86da0f01aeae46348a3c3d465195dc1ceccde79f79e87769a64b8da04b2a4741"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/03-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/03-LICENSE",
           "sha256": "458502e12d97bbf64438606a20044aa85eb05fb0a8a807bb35dbec253fd1fc04"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/04-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/04-LICENSE",
           "sha256": "86da0f01aeae46348a3c3d465195dc1ceccde79f79e87769a64b8da04b2a4741"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/05-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/05-LICENSE",
           "sha256": "9755a18519666e5f0f4cae3daad3d7012bcae48a600b31237d75e9fe134e6683"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/06-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/06-LICENSE",
           "sha256": "5a57cb4db85e2a2dd88c290628908add57e3451449e0a9a71fdfb38776fd759d"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/07-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/07-LICENSE",
           "sha256": "09f1c8c9e941af3e584d59641ea9b87d83c0cb0fd007eb5ef391a7e2643c1a46"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/08-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/08-LICENSE",
           "sha256": "cad1ef5bd340d73e074ba614d26f7deaca5c7940c3d8c34852e65c4909686c48"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/09-LICENSE.APACHE",
+          "path": "texts/python-build/setuptools-84.2.1/09-LICENSE.APACHE",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/10-LICENSE.BSD",
+          "path": "texts/python-build/setuptools-84.2.1/10-LICENSE.BSD",
           "sha256": "b70e7e9b742f1cc6f948b34c16aa39ffece94196364bc88ff0d2180f0028fac5"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/11-__init__.py",
-          "sha256": "4f05cb1d9097c1281d17044b3f15bad364fa99289eba74851cce9fa7ca605bbf"
+          "path": "texts/python-build/setuptools-84.2.1/11-__init__.py",
+          "sha256": "590d12eee73ddbec53b4e9ee5bfc64d9cb3aacb4940e8ebcba260757ce56740b"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/12-_spdx.py",
+          "path": "texts/python-build/setuptools-84.2.1/12-_spdx.py",
           "sha256": "596ec35e2ca0ebcba9fd8343ff0a51625af548786257815f24b41f7e08613314"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/13-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/13-LICENSE",
           "sha256": "29e0fd62e929850e86eb28c3fdccf0cefdf4fa94879011cffb3d0d4bed6d4db6"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/14-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/14-LICENSE",
           "sha256": "b80816b0d530b8accb4c2211783790984a6e3b61922c2b5ee92f3372ab2742fe"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/15-LICENSE.txt",
+          "path": "texts/python-build/setuptools-84.2.1/15-LICENSE.txt",
           "sha256": "30c23618679108f3e8ea1d2a658c7ca417bdfc891c98ef1a89fa4ff0c9828654"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/16-LICENSE",
+          "path": "texts/python-build/setuptools-84.2.1/16-LICENSE",
           "sha256": "5a57cb4db85e2a2dd88c290628908add57e3451449e0a9a71fdfb38776fd759d"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/17-NOTICE",
+          "path": "texts/python-build/setuptools-84.2.1/17-NOTICE",
           "sha256": "2dddf08818297a3b89d43d95ff659d8da85741108c9136dfa3a4d856c0623bd8"
         },
         {
-          "path": "texts/python-build/setuptools-83.0.0/18-NOTICE",
+          "path": "texts/python-build/setuptools-84.2.1/18-NOTICE",
           "sha256": "09c9bcea95ca086f8bc5bed174e40bc835b297d40fb5f86bbbb570fe0a5581a7"
         }
       ],
       "name": "setuptools",
       "scope": "optional-build-only",
-      "source": "https://files.pythonhosted.org/packages/34/26/f5d29e25ffdb535afef2d35cdb55b325298f96debd670da4c325e08d70f4/setuptools-83.0.0.tar.gz",
-      "source_sha256": "025bccbbf0fa05b6192bc64ae1e7b16e001fd6d6d4d5de03c97b1c1ade523bef",
-      "source_size": 1154254,
-      "version": "83.0.0"
+      "source": "https://files.pythonhosted.org/packages/70/b3/c19426f783614d625699a4b247faf628ea9ab1db228674491767b417f9e1/setuptools-84.2.1.tar.gz",
+      "source_sha256": "3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc",
+      "source_size": 1230289,
+      "version": "84.2.1"
     }
   ],
   "inputs": {
     "cargo_lock_sha256": null,
     "pnpm_lock_sha256": null,
-    "python_lock_sha256": "2130686d7522cc0f8650a9969667e2b6c6580536e9603e11b74bd691ff6c41a4",
-    "release_build_sha256": "0626f4c389864cad6b74193442d19f1522cc6bc7a1db3e786a88963082cd2c3a"
+    "python_lock_sha256": "8d168224375cae4cb4d41ad7c7bb201a26f6f6e02ade71a2a7a4790fc9ac35e4",
+    "release_build_sha256": "9c750ef1958f2b2ba7c76d14f53bd3020017b138b1114668a7f379c1da5adc1c"
   },
   "project": {
     "assets": [],

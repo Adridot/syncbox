@@ -20,8 +20,9 @@ import uuid
 from pathlib import Path
 
 from mutagen import File as MutagenFile
-from pyrekordbox.db6 import Rekordbox6Database, tables
-from pyrekordbox.db6.smartlist import LogicalOperator, Operator, SmartList
+from pyrekordbox.masterdb import MasterDatabase
+from pyrekordbox.masterdb import models as tables
+from pyrekordbox.masterdb.smartlist import LogicalOperator, Operator, SmartList
 
 from syncbox import source_identity
 from syncbox.matching import _isrc, find_recording
@@ -37,12 +38,12 @@ NEW_ROW_STATUS = {
 }
 
 
-def open_rekordbox(db_path, *, playlist_xml=False) -> Rekordbox6Database:
+def open_rekordbox(db_path, *, playlist_xml=False) -> MasterDatabase:
     """The open_db callable to inject into safety.mutate(). pyrekordbox rewrites
     the playlist file after the commit, where a failure would pass for a write
     that did not happen. Rekordbox rebuilds it from the database (POC 05): only
     a write that adds to it (``playlist_xml``) opens it."""
-    db = Rekordbox6Database(path=db_path, unlock=True)
+    db = MasterDatabase(path=db_path, unlock=True)
     if not playlist_xml:
         db.playlist_xml = None
     # pyrekordbox 0.4.4 can leave process-wide USN tracking disabled

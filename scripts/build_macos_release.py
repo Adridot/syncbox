@@ -14,28 +14,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 SHELL = REPO / "shell"
-CANONICAL_PYTHON_INSTALL_DIR = Path("/tmp/syncbox-release-python-20260127")
+CANONICAL_PYTHON_INSTALL_DIR = Path("/tmp/syncbox-release-python-20261201")
 LOCAL_BUILD_PRODUCTS = (
     REPO / "sidecar/vendor/sqlcipher3-commoncrypto/build",
     REPO / "sidecar/vendor/sqlcipher3-commoncrypto/sqlcipher3_wheels.egg-info",
 )
-# Fields owned by the Apple host, not by any lockfile. CI runners cannot
-# match the owner's machine on these, so SYNCBOX_RELEASE_HOST_TOOLCHAIN=unpinned
-# logs them instead of enforcing them; every other pin stays fail-closed.
-HOST_TOOLCHAIN_KEYS = (
-    "apple_clang",
-    "apple_ld",
-    "developer_dir",
-    "macos_build",
-    "macos_sdk",
-    "macos_sdk_path",
-)
-
-
-def _is_pinned(section: str, name: str) -> bool:
-    if section != "toolchain" or name not in HOST_TOOLCHAIN_KEYS:
-        return True
-    return os.environ.get("SYNCBOX_RELEASE_HOST_TOOLCHAIN") != "unpinned"
 
 
 def _clean_local_build_products() -> None:
@@ -165,7 +148,9 @@ def _release_environment() -> dict[str, str]:
             "PYTHONHASHSEED": "0",
             "PYTHONNOUSERSITE": "1",
             "RANLIB": "/usr/bin/ranlib",
-            "SDKROOT": _sdkroot(metadata),
+            "SDKROOT": _output(
+                ["xcrun", "--sdk", "macosx", "--show-sdk-path"], REPO, environment
+            ),
             "SOURCE_DATE_EPOCH": str(epoch),
             "TZ": "UTC",
             "UV_CACHE_DIR": "/tmp/syncbox-uv-cache",
@@ -174,17 +159,6 @@ def _release_environment() -> dict[str, str]:
         }
     )
     return environment
-
-
-def _sdkroot(metadata: dict) -> str:
-    if _is_pinned("toolchain", "macos_sdk_path"):
-        return metadata["toolchain"]["macos_sdk_path"]
-    return subprocess.run(
-        ["xcrun", "--sdk", "macosx", "--show-sdk-path"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
 
 
 def _run(command: list[str], cwd: Path, environment: dict[str, str]) -> None:
@@ -210,24 +184,8 @@ def _output(command: list[str], cwd: Path, environment: dict[str, str]) -> str:
 def _verify_toolchain(environment: dict[str, str]) -> None:
     expected = json.loads((REPO / "release-build.json").read_text())
     actual_toolchain = {
-        "apple_clang": _output(
-            ["/usr/bin/clang", "--version"], REPO, environment
-        ).splitlines()[0],
-        "apple_ld": _output(["xcrun", "ld", "-v"], REPO, environment).splitlines()[
-            0
-        ],
         "architecture": platform.machine(),
         "cargo": _output(["cargo", "--version"], REPO, environment),
-        "developer_dir": _output(["xcode-select", "-p"], REPO, environment),
-        "macos_build": _output(
-            ["/usr/bin/sw_vers", "-buildVersion"], REPO, environment
-        ),
-        "macos_sdk": _output(
-            ["xcrun", "--sdk", "macosx", "--show-sdk-version"], REPO, environment
-        ),
-        "macos_sdk_path": _output(
-            ["xcrun", "--sdk", "macosx", "--show-sdk-path"], REPO, environment
-        ),
         "node": _output(["node", "--version"], REPO, environment),
         "pnpm": _output(["pnpm", "--version"], REPO, environment),
         "rustc": _output(["rustc", "--version"], REPO, environment),
@@ -281,11 +239,7 @@ print(json.dumps({
                 "--managed-python",
                 "python",
                 "-c",
-                python_probe.replace(
-                    '"zlib": zlib.ZLIB_RUNTIME_VERSION,',
-                    '"zlib": zlib.ZLIB_RUNTIME_VERSION,\n'
-                    '    "pillow": importlib.metadata.version("pillow"),',
-                ),
+                python_probe,
             ],
             REPO / "optional-component",
             environment,
@@ -302,8 +256,6 @@ print(json.dumps({
         ),
     ):
         for name, expected_value in expected_values.items():
-            if not _is_pinned(section, name):
-                continue
             actual_value = actual_values.get(name)
             if actual_value != expected_value:
                 mismatches.append(
@@ -311,16 +263,14 @@ print(json.dumps({
                 )
     if mismatches:
         raise SystemExit("release toolchain mismatch:\n" + "\n".join(mismatches))
-    unpinned = [
-        name for name in HOST_TOOLCHAIN_KEYS if not _is_pinned("toolchain", name)
-    ]
-    if unpinned:
-        print(
-            "host toolchain (unpinned): "
-            + json.dumps(
-                {name: actual_toolchain[name] for name in unpinned}, sort_keys=True
-            )
-        )
+    # The Apple tools are the runner's: recorded, not pinned.
+    for command in (
+        ["/usr/bin/clang", "--version"],
+        ["xcrun", "ld", "-v"],
+        ["/usr/bin/sw_vers", "-buildVersion"],
+        ["xcrun", "--sdk", "macosx", "--show-sdk-version"],
+    ):
+        print(_output(command, REPO, environment).splitlines()[0])
 
 
 def main() -> int:

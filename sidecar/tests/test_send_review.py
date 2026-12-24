@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from demo import server as demo
-from pyrekordbox.db6.registry import RekordboxAgentRegistry
+from pyrekordbox.masterdb.registry import RekordboxAgentRegistry
 from sqlalchemy import event as sqlalchemy_event
 from starlette.testclient import TestClient
 

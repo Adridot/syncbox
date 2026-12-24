@@ -8,8 +8,9 @@ from itertools import count
 from pathlib import Path
 
 import pytest
-from pyrekordbox.db6 import database, tables
-from pyrekordbox.db6.registry import RekordboxAgentRegistry
+from pyrekordbox.masterdb import database
+from pyrekordbox.masterdb import models as tables
+from pyrekordbox.masterdb.registry import RekordboxAgentRegistry
 from sqlalchemy import event
 from test_api import make_env, seed_source
 from test_synthetic_collection import _CollectionSession, _engine, _seed_collection
@@ -302,7 +303,7 @@ def test_real_pyrekordbox_commit_on_disposable_plain_collection(merge, monkeypat
 
     def open_collection(path):
         assert Path(path) == merge.db_file
-        writer = database.Rekordbox6Database(path=path, unlock=False)
+        writer = database.MasterDatabase(path=path, unlock=False)
 
         @event.listens_for(writer.session, "after_commit")
         def stop_after_commit(session):

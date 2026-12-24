@@ -234,7 +234,7 @@ function stateNote({ track, work }: EventRow): string {
 
 // --- where the user is ------------------------------------------------------
 const {
-  stage, search, body, activeId, reach, list,
+  stage, body, activeId, reach, list,
   focusRow, focusPanel, enterPanel, onSearchKey, hiddenOf,
 } = useTrackList(() => visible.value, query)
 const { rowItems, totalSize, measure, rowStyle } = list

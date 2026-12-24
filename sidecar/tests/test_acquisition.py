@@ -56,11 +56,6 @@ def _install_marker(data_dir):
         "sha256": manifest["sha256"],
         "streamrip_version": acquisition.STREAMRIP_VERSION,
         "streamrip_commit": acquisition.STREAMRIP_COMMIT,
-        "certifi_version": acquisition.CERTIFI_VERSION,
-        "python_version": acquisition.OPTIONAL_PYTHON_VERSION,
-        "pillow_version": acquisition.PILLOW_VERSION,
-        "pillow_wheel": acquisition.PILLOW_WHEEL,
-        "pillow_wheel_sha256": acquisition.PILLOW_WHEEL_SHA256,
     }
     (acquisition.component_root(data_dir) / "syncbox-component.json").write_text(
         json.dumps(marker), encoding="utf-8"
@@ -218,11 +213,6 @@ def _test_manifest(archive):
         "download_url": "https://example.invalid/component.zip",
         "streamrip_version": acquisition.STREAMRIP_VERSION,
         "streamrip_commit": acquisition.STREAMRIP_COMMIT,
-        "certifi_version": acquisition.CERTIFI_VERSION,
-        "python_version": acquisition.OPTIONAL_PYTHON_VERSION,
-        "pillow_version": acquisition.PILLOW_VERSION,
-        "pillow_wheel": acquisition.PILLOW_WHEEL,
-        "pillow_wheel_sha256": acquisition.PILLOW_WHEEL_SHA256,
     }
 
 
@@ -240,11 +230,7 @@ def test_component_archive_is_verified_checked_and_installed_atomically(
                 "result": "CHECK_PASSED",
                 "streamrip_version": acquisition.STREAMRIP_VERSION,
                 "streamrip_commit": acquisition.STREAMRIP_COMMIT,
-                "certifi_version": acquisition.CERTIFI_VERSION,
-                "pillow_version": acquisition.PILLOW_VERSION,
-                "pillow_wheel": acquisition.PILLOW_WHEEL,
-                "pillow_wheel_sha256": acquisition.PILLOW_WHEEL_SHA256,
-                "artwork": "pillow_jpeg_ready",
+                "artwork": "jpeg_ready",
                 "cryptography": "aes_blowfish_ready",
             }
         )
