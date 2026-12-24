@@ -391,6 +391,18 @@ def cover_of(album):
     return provider_http.artwork_url(images[-1].get("url")) if images else None
 
 
+def get_track(client, track_id):
+    """One track, asked for once, or None when only this id is at fault: removed
+    or malformed. Any other refusal concerns the next ones too, and is raised."""
+    path = "/tracks/" + urllib.parse.quote(str(track_id), safe="")
+    try:
+        return client.get(path, retry=False) if isinstance(client, SpotifyClient) else client.get(path)
+    except SpotifyApiError as exc:
+        if exc.status_code in {400, 404}:
+            return None
+        raise
+
+
 def resolve_track_meta(ids, client, transport=None, *, on_attempt=None) -> dict:
     """Spotify track ids -> {id: {"title", "artist", ...}}, the one shared
     resolution ladder (Prestations history, event track additions):
@@ -413,8 +425,7 @@ def resolve_track_meta(ids, client, transport=None, *, on_attempt=None) -> dict:
             if on_attempt is not None:
                 on_attempt(track_id)
             try:
-                path = "/tracks/" + urllib.parse.quote(str(track_id), safe="")
-                track = client.get(path, retry=False) if isinstance(client, SpotifyClient) else client.get(path)
+                track = get_track(client, track_id)
                 if track and track.get("name"):
                     out[track_id] = {
                         "title": track.get("name"),
@@ -423,10 +434,6 @@ def resolve_track_meta(ids, client, transport=None, *, on_attempt=None) -> dict:
                         "isrc": (track.get("external_ids") or {}).get("isrc"),
                         "cover_url": cover_of(track.get("album")),
                     }
-            except SpotifyApiError as exc:
-                if exc.status_code in {400, 404}:
-                    continue  # this id only (removed or malformed); the batch endpoint returned null for it
-                break
             except Exception:  # noqa: BLE001 - metadata enrichment is best effort
                 break
     transport = transport or _default_transport

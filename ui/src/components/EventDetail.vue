@@ -396,7 +396,8 @@ const next = computed(() =>
   loaded.value && !loadError.value && !status.recoveryPending && !unfinished.value ? nextAction(rows.value) : null,
 )
 const label = computed(() => (next.value ? nextLabel(next.value, leadFor) : ''))
-const hiddenNext = computed(() => hiddenOf(next.value?.rows ?? []))
+// all that wait, as the button counts them, even when it opens only the first
+const hiddenNext = computed(() => hiddenOf(rows.value.filter((row) => row.work === next.value?.kind)))
 const left = computed(() => rows.value.filter((row) => row.work === 'left'))
 const hiddenReady = computed(() => hiddenOf(rows.value.filter((row) => row.work === 'ready')))
 /** The panel already offers it: one button for one thing. */

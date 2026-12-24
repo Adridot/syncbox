@@ -119,7 +119,7 @@ def fetch_playlist(spotify_client, playlist_id: str) -> list[dict]:
 def _to_db_row(row: dict) -> dict:
     """One sync.sync_source output row -> library_tracks column dict.
 
-    Rows carrying fresh Spotify metadata refresh title/artist/duration/isrc;
+    Rows carrying fresh Spotify metadata refresh title/artist/duration/isrc/cover;
     removed_from_source rows (no 'spotify' key) keep their stored fields.
     """
     spotify = row.get("spotify")
@@ -134,7 +134,7 @@ def _to_db_row(row: dict) -> dict:
         "prior_status": row.get("prior_status"),
     }
     fields = spotify if spotify is not None else row
-    for column in ("title", "artist", "duration_ms", "isrc"):
+    for column in ("title", "artist", "duration_ms", "isrc", "cover_url"):
         out[column] = fields.get(column)
     return out
 

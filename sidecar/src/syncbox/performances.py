@@ -32,7 +32,9 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from itertools import islice
 
+from syncbox.provider_http import artwork_url
 from syncbox.rb import open_readonly
+from syncbox.repos import store_covers
 from syncbox.safety.mutate import fingerprint
 
 from syncbox.spotify import (
@@ -193,6 +195,7 @@ def resolve_spotify_titles(
                 "UPDATE plays SET spotify_metadata_attempts = ? WHERE spotify_track_id = ?",
                 [(pending[track_id] + 1, track_id) for track_id in attempted],
             )
+            store_covers(conn, {i: fields.get("cover_url") for i, fields in meta.items()})
             for track_id, fields in meta.items():
                 if fields.get("artist") is not None:
                     conn.execute(
@@ -434,11 +437,27 @@ def played_event(conn, performance_id: int) -> dict | None:
 
 
 def performance_tracks(conn, performance_id: int) -> list[dict]:
+    """The artwork of a local file is the one of the track Syncbox linked to it,
+    even once that track left its playlist: what was played does not change. A
+    link still to be confirmed does not count. A followed track that left does
+    not say whether it was one: only a match that is never a guess is kept, so
+    not one by title ('fuzzy')."""
     return [
-        dict(row)
+        # checked again on the way out: a database can come from an import
+        {**dict(row), "cover_url": artwork_url(row["cover_url"])}
         for row in conn.execute(
             "SELECT uuid, content_id, title, artist, spotify_track_id,"
-            " played_at, rb_history_name FROM plays WHERE performance_id = ?"
+            " played_at, rb_history_name, COALESCE(cover_url,"
+            "  (SELECT t.cover_url FROM event_tracks t WHERE t.content_id = plays.content_id"
+            "   AND CASE t.status WHEN 'removed_upstream' THEN t.prior_status ELSE t.status END"
+            "    IN ('applied', 'matched') AND t.cover_url IS NOT NULL"
+            "   ORDER BY t.id DESC LIMIT 1),"
+            "  (SELECT t.cover_url FROM library_tracks t WHERE t.content_id = plays.content_id"
+            "   AND (CASE t.status WHEN 'ignored' THEN t.prior_status ELSE t.status END"
+            "    IN ('imported', 'matched') OR (t.status = 'removed_from_source'"
+            "    AND (t.match_method IS NULL OR t.match_method IN ('isrc', 'manual')))) AND t.cover_url IS NOT NULL"
+            "   ORDER BY t.id DESC LIMIT 1)) AS cover_url"
+            " FROM plays WHERE performance_id = ?"
             " ORDER BY played_at, track_no",
             (performance_id,),
         )

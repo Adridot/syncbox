@@ -50,7 +50,7 @@ const out = computed(() => ['left', 'ignored'].includes(props.row.work))
 <template>
   <SidePanel :title="t('trackPanel.title')" @close="emit('close')">
     <div class="identity">
-      <TrackSleeve :title="row.track.title" :artist="row.track.artist" />
+      <TrackSleeve :title="row.track.title" :artist="row.track.artist" :cover="row.track.cover_url" />
       <div>
         <h2>{{ row.track.title || t('track.untitled') }}</h2>
         <p class="dim">{{ row.track.artist }}</p>

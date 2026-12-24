@@ -165,11 +165,6 @@ PROJECT_ASSET_SPECS = (
         "Contents/MacOS/syncbox-shell",
         "embedded-exact-bytes",
     ),
-    (
-        "ui/src/assets/logo.png",
-        "Contents/MacOS/syncbox-shell",
-        "embedded-exact-bytes",
-    ),
 )
 
 
@@ -1034,6 +1029,7 @@ def notice(target: str, entries: list[dict], reviewed: list[dict]) -> str:
 def project_assets(target: str) -> list[dict[str, str]]:
     if target == "optional":
         return []
+    version = json.loads((REPO / "ui/package.json").read_text())["version"]
     return [
         {
             "artifact_path": artifact_path,
@@ -1041,9 +1037,7 @@ def project_assets(target: str) -> list[dict[str, str]]:
             "license": "MIT",
             "provenance": "owner-confirmed original Syncbox project asset",
             "sha256": sha256(REPO / source_path),
-            "source": (
-                "https://github.com/Adridot/syncbox/blob/v0.2.2/" + source_path
-            ),
+            "source": f"https://github.com/Adridot/syncbox/blob/v{version}/{source_path}",
             "source_path": source_path,
         }
         for source_path, artifact_path, embedding in PROJECT_ASSET_SPECS

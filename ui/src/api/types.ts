@@ -40,6 +40,7 @@ export interface LibraryTrack {
   artist: string | null
   duration_ms: number | null
   isrc: string | null
+  cover_url?: string | null
   status: string
   content_id: string | null
   match_method: string | null
@@ -474,6 +475,7 @@ export interface PerformanceTrack {
   title: string | null
   artist: string | null
   spotify_track_id: string | null
+  cover_url?: string | null
   played_at: string
   rb_history_name: string
 }

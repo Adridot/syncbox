@@ -328,17 +328,19 @@ def test_inventory_paths_and_hashes_are_relocatable(materialized):
 def test_project_assets_are_complete_and_source_hashed():
     base = _inventory("base")["project"]["assets"]
     optional = _inventory("optional")["project"]["assets"]
+    version = json.loads((REPO / "ui/package.json").read_text())["version"]
     assert optional == []
     assert {item["source_path"] for item in base} == {
         "shell/src-tauri/icons/icon.icns",
         "shell/src-tauri/icons/128x128@2x.png",
-        "ui/src/assets/logo.png",
     }
     for item in base:
         source = REPO / item["source_path"]
         assert item["license"] == "MIT"
         assert item["provenance"] == "owner-confirmed original Syncbox project asset"
         assert item["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+        # the very file that was hashed, not the one of an older release
+        assert item["source"].endswith(f"/blob/v{version}/{item['source_path']}")
 
 
 def test_frozen_runtime_and_build_only_boundaries_are_explicit():

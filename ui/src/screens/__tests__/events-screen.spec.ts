@@ -613,6 +613,17 @@ test('the button says what it takes, even out of view, and never follows the fil
   wrapper.unmount()
 })
 
+test('every track the button counts is out of view, not only the one it opens', async () => {
+  const { wrapper } = await open([
+    ...['Falaise', 'Ondes', 'Verre'].map((title, i) => eventTrack({ id: i + 1, title, status: 'missing' })),
+    eventTrack({ id: 4, title: 'Mirage', status: 'applied' }),
+  ])
+  await search(wrapper).setValue('mirage')
+  expect(button(wrapper, 'Find 3 missing tracks')).toBeDefined()
+  expect(wrapper.get('footer.next').text()).toContain('3 out of view')
+  wrapper.unmount()
+})
+
 test('a version is chosen by the user alone, for this event', async () => {
   const candidate = (content_id: string, title: string, confidence: number) => ({
     content_id, title, artist: 'Nora Venn', duration_ms: 268000, bit_rate: 320, confidence,
@@ -627,7 +638,7 @@ test('a version is chosen by the user alone, for this event', async () => {
       'POST /api/events/1/tracks/1/match': () => setStatus(state, 1, 'matched'),
     }),
   )
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   const radios = wrapper.findAll<HTMLInputElement>('.side-panel [type="radio"]')
   // the engine's best guess is not a choice
   expect(radios.map(({ element }) => element.checked)).toEqual([false, false])
@@ -657,7 +668,7 @@ test('a delayed choice updates its row without closing the next track', async ()
       return {}
     },
   }))
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   await wrapper.get('.side-panel input').setValue(true)
   await press(wrapper, 'Use it in Summer Set')
   await look(wrapper, 'Nocturne')
@@ -998,7 +1009,7 @@ test('a version comparison preserves source and removal actions even without can
   ], {}, () => ({
     [`GET ${root}/candidates`]: { candidates: [] },
   }))
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   expect(button(wrapper, 'Open the link')).toBeDefined()
   expect(button(wrapper, 'Remove from the event')).toBeDefined()
   await press(wrapper, 'Mark as missing')
@@ -1011,7 +1022,7 @@ test('an ambiguous track can be removed from its version panel', async () => {
     'GET /api/events/1/tracks/1/candidates': { candidates: [] },
     'DELETE /api/events/1/tracks/1': () => (state.tracks = []),
   }))
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   await press(wrapper, 'Remove from the event')
   expect(calls).toContainEqual({ method: 'DELETE', path: '/api/events/1/tracks/1', body: undefined })
   expect(wrapper.find('.side-panel').exists()).toBe(false)
@@ -1030,7 +1041,7 @@ test('after a choice the keyboard is back on the row, even if the busy button lo
     },
   }))
   document.body.appendChild(wrapper.element)
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   await wrapper.get('.side-panel input').setValue(true)
   button(wrapper, 'Use it in Summer Set')!.element.focus()
   await press(wrapper, 'Use it in Summer Set')
@@ -1049,7 +1060,7 @@ test('an alternate cut is visible, the other request is read-only and no cut is 
       other_requests: [{ name: 'Club Atlas', position: 2 }],
     },
   }))
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   expect(wrapper.get('.side-panel details .choice').text()).toContain('Unrelated')
   expect(wrapper.findAll('.side-panel .choices > div .choice')).toHaveLength(2)
   expect(wrapper.get('.scope').text()).toContain('Club Atlas #2')
@@ -1136,7 +1147,7 @@ test('two downloads, one fails: it alone starts again, and the version ticked me
   expect(others.text()).not.toContain('Settled')
 
   // the choice goes on while the files come in
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   expect(panel().text()).toContain('MP3')
   expect(panel().text()).toContain('Analysis unknown')
   await panel().findAll('[type="radio"]')[1].setValue(true)
@@ -1223,7 +1234,7 @@ test('a file no track uses any more is named after a choice, one click from its 
   unlisted = [{ path: '/Music/a/Mirage.mp3', mark: 'm1' }]
   const claims = () => calls.filter((call) => call.path.endsWith('/claim')).length
   const before = claims()
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   await wrapper.get('.side-panel [type="radio"]').setValue(true)
   await press(wrapper, 'Use it in Summer Set')
   await flushPromises()
@@ -1329,7 +1340,7 @@ test('the folder is only searched for a track when none of the versions fits', a
   await look(wrapper, 'Gone')
   await press(wrapper, 'Keep')
   expect([count('/claim'), count('/unlisted')]).toEqual([claims, looks + 1])
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   await press(wrapper, 'Mark as missing')
   await flushPromises()
   expect(count('/claim')).toBe(claims + 1)
@@ -1366,12 +1377,12 @@ test('a version ticked in the folded group is still in sight on return', async (
       { content_id: 'far', title: 'Something else', confidence: 12 },
     ] },
   }))
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   const group = () => wrapper.get<HTMLDetailsElement>('.side-panel details')
   expect(group().element.open).toBe(false)
   await group().get('[type="radio"]').setValue(true)
   await wrapper.get('[aria-label="Close the panel"]').trigger('click')
-  await press(wrapper, 'Compare Mirage')
+  await press(wrapper, 'Pick a version for 1 track')
   expect(group().element.open).toBe(true)
   expect(group().get<HTMLInputElement>('[type="radio"]').element.checked).toBe(true)
   wrapper.unmount()

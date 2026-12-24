@@ -168,12 +168,13 @@ def test_spotify_titles_resolved_through_client(conn):
                         "id": "190jyVPHYjAqEaOGmMzdyk",
                         "name": "Le titre résolu",
                         "artists": [{"name": "A"}, {"name": "B"}],
+                        "album": {"images": [{"url": "https://i.scdn.co/image/a"}]},
             }
 
     assert resolve_spotify_titles(conn, FakeClient()) == 1
     assert resolve_spotify_titles(conn, FakeClient()) == 0  # nothing pending
-    row = conn.execute("SELECT title, artist FROM plays WHERE uuid = 'u1'").fetchone()
-    assert (row["title"], row["artist"]) == ("Le titre résolu", "A, B")
+    row = conn.execute("SELECT title, artist, cover_url FROM plays WHERE uuid = 'u1'").fetchone()
+    assert tuple(row) == ("Le titre résolu", "A, B", "https://i.scdn.co/image/a")
 
 
 def test_spotify_title_fallback_via_oembed_without_session(conn):
@@ -283,6 +284,7 @@ def test_metadata_attempt_migration_preserves_existing_history(tmp_path, monkeyp
         appdb.migrate(connection)
         after = dict(connection.execute("SELECT * FROM plays").fetchone())
         assert after.pop("spotify_metadata_attempts") == 0
+        assert after.pop("cover_url") is None
         assert after == before
     finally:
         connection.close()

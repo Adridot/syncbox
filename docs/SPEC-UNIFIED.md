@@ -448,6 +448,13 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     whose answer was lost is in the folder.
   - Covers come only from the image hosts of Spotify and Deezer. Disconnecting
     Spotify clears its cover addresses and its links kept by the interface.
+    Missing covers are filled in the background at startup, once Spotify is
+    connected, after an import or a restore, and after a sync if the last run was
+    cut short; only `cover_url` changes. A played file shows the cover of the event
+    or followed track it is linked to, even once that track was ignored or left its
+    playlist, never that of a link still to be confirmed. A followed track matched
+    by title only loses its cover in the history once it leaves its playlist: its
+    row no longer says whether the link was confirmed.
   - The event review covers every matched or ready row, including those
     hidden by search or filters. The UI sends the event name, tag, creation
     time and the ordered row IDs, states, content IDs and staging paths in

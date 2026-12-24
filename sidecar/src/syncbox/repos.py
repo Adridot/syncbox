@@ -38,6 +38,7 @@ _TRACK_COLUMNS = (
     "staging_file_path",
     "tags",
     "prior_status",
+    "cover_url",
 )
 
 
@@ -235,6 +236,22 @@ def restore_track(conn, track_id: int) -> dict:
         conn.execute("ROLLBACK")
         raise
     return get_track(conn, track_id)
+
+
+def store_covers(conn, covers: dict) -> int:
+    """{spotify_track_id: artwork} on every row of it that has none; how many
+    got theirs. Nothing else moves, updated_at neither: a picture is not a
+    change to the music."""
+    found = [(cover, track_id) for track_id, cover in covers.items() if cover]
+    with transaction(conn):
+        return sum(
+            conn.executemany(
+                f"UPDATE {table} SET cover_url = ?"
+                " WHERE spotify_track_id = ? AND cover_url IS NULL",
+                found,
+            ).rowcount
+            for table in ("library_tracks", "event_tracks", "plays")
+        ) if found else 0
 
 
 # --- sync runs -------------------------------------------------------------------

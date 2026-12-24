@@ -34,7 +34,7 @@
   "release": {
     "source_date_epoch_basis": "versioned-release-metadata",
     "source_date_epoch_utc": "2026-12-24T00:00:00Z",
-    "version": "0.11.0"
+    "version": "0.11.1"
   },
   "schema": 1,
   "source_date_epoch": 1798070400,
