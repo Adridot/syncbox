@@ -30,7 +30,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:8766; img-src 'self' data: https://*.scdn.co https://*.spotifycdn.com https://*.dzcdn.net https://*.deezer.com; media-src 'self' https://*.dzcdn.net https://*.deezer.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:8766; img-src 'self' data: https://*.scdn.co https://*.spotifycdn.com https://*.dzcdn.net https://*.deezer.com; media-src 'self' http://127.0.0.1:8766 https://*.dzcdn.net https://*.deezer.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
     }
   },
   "bundle": {

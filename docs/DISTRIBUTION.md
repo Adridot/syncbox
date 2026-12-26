@@ -58,22 +58,17 @@ cd ../web-audio-component
 uv lock --check
 uv sync --locked --managed-python
 
-cd ..
-export SOURCE_DATE_EPOCH="$(jq -r .source_date_epoch release-build.json)"
-uv run --project web-audio-component python scripts/build_web_audio_native.py
-uv run --project web-audio-component python -m pytest web-audio-component/tests -q
-uv run --project web-audio-component python scripts/package_web_audio_component.py
-
-cd shell
+cd ../shell
 pnpm bundle:macos
 ```
 
 `bundle:macos` performs these ordered steps:
 
-1. builds the Vue production bundle;
-2. freezes the optional component with its own lock and PyInstaller;
-3. creates its deterministic ZIP container and writes the exact size and
-   SHA-256 to `sidecar/src/syncbox/optional_component.json`;
+1. freezes the Deezer component with its own lock and PyInstaller and writes
+   the ZIP size and SHA-256 to `sidecar/src/syncbox/optional_component.json`;
+2. builds the pinned native Web Audio tools, runs the component tests and
+   packages its ZIP and `sidecar/src/syncbox/web_audio_component.json`;
+3. builds the Vue production bundle;
 4. builds the locally inventoried `sqlcipher3-wheels` fork with SQLCipher
    and Apple's CommonCrypto provider; its extension must link only
    Security, CoreFoundation, and libSystem, never a separate OpenSSL library;

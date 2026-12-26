@@ -105,7 +105,7 @@ Verification from the repository root:
 ```sh
 uv run --project sidecar python -m pytest sidecar/tests/test_optional_component_runner.py sidecar/tests/test_acquisition.py -q
 uv run --project optional-component python scripts/run_b1_deezer_acquisition.py --check
-uv run --project optional-component python openspec/changes/add-event-multiplatform-link-import/checks/deezer_identity.py
+uv run --project optional-component python openspec/changes/archive/2026-12-26-add-event-multiplatform-link-import/checks/deezer_identity.py
 ```
 
 Results: 57 tests passed; component `CHECK_PASSED`; pinned streamrip's real

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Connecting Spotify. Spotify asks each user to register the app once: the
 // steps are spelled out, with the address to paste, to the character.
-import { ref, watch } from 'vue'
+import { onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { api } from '../api/client'
@@ -12,6 +12,8 @@ import { usePlaceStore } from '../stores/place'
 import { useSettingsStore } from '../stores/settings'
 import { useStatusStore } from '../stores/status'
 import ModalShell from './ModalShell.vue'
+
+defineProps<{ compact?: boolean }>()
 
 const REDIRECT_URI = 'http://127.0.0.1:8765/callback' // spotify.py REDIRECT_URI
 
@@ -27,6 +29,9 @@ watch(
   { immediate: true },
 )
 const copied = ref(false)
+const copyFailed = ref(false)
+let resetCopy: ReturnType<typeof setTimeout> | undefined
+onUnmounted(() => clearTimeout(resetCopy))
 const leaving = ref(false)
 
 async function saveAndConnect() {
@@ -52,9 +57,15 @@ async function disconnect() {
   }
 }
 async function copy() {
-  await navigator.clipboard.writeText(REDIRECT_URI).catch(() => {})
-  copied.value = true
-  setTimeout(() => (copied.value = false), 2000)
+  clearTimeout(resetCopy)
+  copied.value = copyFailed.value = false
+  try {
+    await navigator.clipboard.writeText(REDIRECT_URI)
+    copied.value = true
+    resetCopy = setTimeout(() => (copied.value = false), 2000)
+  } catch {
+    copyFailed.value = true
+  }
 }
 </script>
 
@@ -68,12 +79,12 @@ async function copy() {
   <form v-else class="field" @submit.prevent="saveAndConnect">
     <label for="client-id">{{ t('spotifyAccount.clientId') }}</label>
     <div class="line">
-      <input id="client-id" v-model="clientId" autocomplete="off" :spellcheck="false" />
-      <button class="btn-primary" type="submit" :disabled="connecting || !clientId.trim()">
+      <input id="client-id" v-model="clientId" name="client-id" autocomplete="off" :spellcheck="false" />
+      <button :class="compact ? 'btn-secondary' : 'btn-primary'" type="submit" :disabled="connecting || !clientId.trim()">
         {{ t(connecting ? 'spotifyAccount.connecting' : 'spotifyAccount.connect') }}
       </button>
     </div>
-    <details :open="!settings.values?.spotify_client_id">
+    <details :open="!compact && !settings.values?.spotify_client_id">
       <summary>{{ t('spotifyAccount.howTo') }}</summary>
       <ol>
         <li>
@@ -92,6 +103,7 @@ async function copy() {
           <button type="button" class="btn-secondary" @click="copy">
             {{ t(copied ? 'spotifyAccount.copied' : 'spotifyAccount.copy') }}
           </button>
+          <span v-if="copyFailed" role="alert" class="field-error">{{ t('spotifyAccount.copyFailed') }}</span>
         </li>
         <li>{{ t('spotifyAccount.step4') }}</li>
         <li>{{ t('spotifyAccount.step5') }}</li>
@@ -134,5 +146,11 @@ ol {
 }
 li {
   padding: 3px 0;
+}
+.path {
+  user-select: all;
+  -webkit-user-select: all;
+  display: inline-block;
+  margin-right: 8px;
 }
 </style>

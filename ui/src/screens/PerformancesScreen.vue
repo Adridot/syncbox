@@ -14,6 +14,7 @@ import type {
   PerformanceSummary,
 } from '../api/types'
 import EditableTitle from '../components/EditableTitle.vue'
+import EmptyArtwork from '../components/EmptyArtwork.vue'
 import ExportPanel from '../components/ExportPanel.vue'
 import Icon from '../components/Icon.vue'
 import MenuButton from '../components/MenuButton.vue'
@@ -294,6 +295,7 @@ const marks = computed(
     </div>
     <div v-else-if="!performances.length" class="split-detail">
       <div class="empty">
+        <EmptyArtwork place="performances" />
         <h2>{{ t('performances.noneTitle') }}</h2>
         <p>{{ t('performances.noneBody') }}</p>
       </div>
@@ -348,7 +350,7 @@ const marks = computed(
           <ol :key="detail.id" class="table-body" :class="{ timed: !detail.bulk_import }" tabindex="0" :aria-label="title(detail)" @keydown.esc="exporting && !writing && closeExport()">
             <li class="table-head" aria-hidden="true">
               <span class="end">#</span>
-              <span>{{ t('events.column.title') }}</span>
+              <span class="title-heading">{{ t('events.column.title') }}</span>
               <span class="artist">{{ t('events.column.artist') }}</span>
               <span v-if="!detail.bulk_import" class="end">{{ t('performances.played') }}</span>
             </li>
@@ -461,20 +463,20 @@ ol:focus-visible {
 }
 .table-head,
 .row {
-  grid-template-columns: 26px minmax(0, 1.9fr) minmax(0, 1fr);
+  grid-template-columns: 36px minmax(0, 1.9fr) minmax(0, 1fr);
 }
 .timed > .table-head,
 .timed > .row {
-  grid-template-columns: 26px minmax(0, 1.9fr) minmax(0, 1fr) 62px;
+  grid-template-columns: 36px minmax(0, 1.9fr) minmax(0, 1fr) 62px;
 }
 @container (max-width: 670px) {
   .table-head,
   .row {
-    grid-template-columns: 26px minmax(0, 1fr);
+    grid-template-columns: 36px minmax(0, 1fr);
   }
   .timed > .table-head,
   .timed > .row {
-    grid-template-columns: 26px minmax(0, 1fr) 62px;
+    grid-template-columns: 36px minmax(0, 1fr) 62px;
   }
 }
 .mark {

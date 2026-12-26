@@ -1,20 +1,36 @@
+# event-source-acquisition Specification
+
 ## Purpose
 
 Acquire the exact linked event item from supported direct sources while preserving Spotify's existing Deezer association and the application's durable staging and guarded import behavior.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Direct links retain their exact provider item
 
-Deezer, YouTube, and SoundCloud link additions SHALL acquire the identified provider item. The system SHALL NOT substitute another item, another provider, or an approximate local/staged match automatically. This constraint SHALL apply to initial matching, later rematching, staged-file claiming, retries, and manual acquisition requests. An unavailable exact item SHALL remain unresolved with an explanation. Existing files SHALL only be reused automatically with recorded provenance for the same provider item and a valid file; other local associations SHALL require explicit user selection.
+Deezer, YouTube and SoundCloud links SHALL acquire the exact item or explain why it remains unresolved. Automatic local reuse SHALL require a valid file with matching provider and item provenance or, failing that, an active local recording with the same ISRC that passes the duration and version checks. Other associations SHALL require explicit selection. Syncbox SHALL recheck ISRC matches before writing and reject the entire reviewed event plan if a match is no longer valid.
 
 #### Scenario: Remix resembles a local original
-- **WHEN** a linked remix resembles a local original by title, artist, duration, or ISRC
+- **WHEN** a linked remix resembles a local original by title, artist, or duration and the two carry different ISRCs
 - **THEN** the original is not automatically selected and the remix retains its exact-source acquisition target
+
+#### Scenario: Linked item already in the collection under another acquisition
+- **WHEN** a linked Deezer item carries an ISRC, no recorded provenance resolves it, and an active local collection content carries the same ISRC within the duration guard
+- **THEN** the track is matched to that content with full confidence and no acquisition is offered
+
+#### Scenario: Linked item without ISRC
+- **WHEN** a linked item carries no ISRC and no recorded provenance resolves it
+- **THEN** the track remains unresolved and no fuzzy or staged-file association is made
+
+#### Scenario: ISRC association no longer valid at apply time
+- **WHEN** an ISRC-matched exact-source row is applied and the matched content is no longer active or no longer carries that ISRC
+- **THEN** Syncbox returns `stale_snapshot` without writing any track to Rekordbox
+- **AND** sending the remaining tracks requires a new review and confirmation
 
 #### Scenario: Exact Deezer item is unavailable
 - **WHEN** a linked Deezer item is unavailable but another item has the same ISRC
 - **THEN** acquisition fails for the linked item without automatically downloading the other item
+- **AND** retries and manual acquisition requests cannot silently substitute another provider or item
 
 #### Scenario: Subsequent rematch or staged-file scan
 - **WHEN** a linked SoundCloud item is still missing and a later matching or staging scan finds an approximate candidate
@@ -58,7 +74,7 @@ Each queued job SHALL persist the acquisition provider and immutable item select
 
 ### Requirement: Downloaded files are validated and quality is described accurately
 
-An event row SHALL become ready only after a regular audio file is validated inside its job workspace and published through the existing staging path. The result SHALL identify the actual final file after processing. Output SHALL be compatible with the supported Rekordbox import formats. Available source quality and measured output properties SHALL be distinguishable; transcoding SHALL NOT be described as increased source quality. Validation SHALL handle legitimate short web-audio tracks, absent artwork, unavailable metadata, and incomplete downloads without applying Deezer-specific preview assumptions to every provider.
+A row SHALL become ready only after a regular audio file inside its job workspace passes validation and is published through staging. The result SHALL identify the final file in a supported Rekordbox format and distinguish source quality from measured output. Transcoding SHALL NOT imply improved source quality. Validation SHALL accommodate short tracks and missing artwork or metadata, reject incomplete downloads and apply Deezer preview rules only to Deezer.
 
 #### Scenario: Valid short track
 - **WHEN** a complete 20-second SoundCloud item is acquired

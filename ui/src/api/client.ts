@@ -27,7 +27,7 @@ export interface ApiErrorBody extends Partial<PlaylistSyncResult> {
   error: ApiErrorCode
   message: string
   message_key?: string
-  /** stale_snapshot: the sidecar guarantees nothing was written, no backup */
+  /** stale_snapshot: no collection changes were committed */
   action?: 'rerun_dry_run'
   consent?: 'anlz' | 'permanent_delete'
   /** missing_tags: their names, as one text */

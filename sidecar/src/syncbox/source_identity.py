@@ -1,12 +1,62 @@
 """Shared eligibility for automatically associating exact linked recordings."""
 
 import hashlib
+import json
 import os
+import stat
 from pathlib import Path
 
 from syncbox import matching
 from syncbox.safety.mutate import StaleSnapshotError
 from syncbox.safety.paths import resolve_stored_path
+
+
+def review_identity(track, content) -> str | None:
+    """Bind the requested track to its recording and the file at review time.
+
+    Listing a library must not read every audio stream. Hash the stat fields
+    with the metadata here, keeping nanosecond timestamps out of JS numbers.
+    Explicit file choices still require their full content hash at apply.
+    """
+    if track["status"] == "ready":
+        content = {}
+        path = track.get("staging_file_path")
+    elif track["status"] in ("matched", "imported") and content and matching.local_candidate(content):
+        path = content.get("resolved_path") or content.get("file_path")
+    else:
+        return None
+    if not path:
+        return None
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+
+    metadata = ("title", "artist", "duration_ms", "isrc")
+    requested = metadata + (
+        "id", "status", "source_id", "spotify_track_id", "source_provider", "source_item_id",
+        "chosen_content_id", "match_method", "selected_local_path", "selected_local_sha256",
+    )
+    linked = metadata + ("content_id", "content_uuid", "remixer", "file_path")
+    identity = (
+        [track.get(key) for key in requested],
+        [content.get(key) for key in linked],
+        str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+    )
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def check_review(track, current, identities, *, allow_missing=False):
+    """A vanished file still follows the library or event missing-file policy."""
+    if identities is None:
+        return
+    actual = review_identity(track, current.get(str(track["content_id"])))
+    if actual is None and allow_missing:
+        return
+    if actual is None or actual != identities.get(track["id"]):
+        raise StaleSnapshotError("The reviewed recording or its file changed.")
 
 
 def file_identity(path):
@@ -84,7 +134,7 @@ def valid_link(conn, track, content, storage_root):
     return track["status"] == "imported" or not matching.conflicting_versions(track, content)
 
 
-def require_current_audio(conn, track, current, storage_root):
+def require_current_audio(conn, track, current, storage_root, identities=None):
     """The backup may have taken minutes since preflight. Recheck before writing."""
     if track["status"] == "ready":
         valid = eligible_file(conn, track, track.get("staging_file_path"))
@@ -95,6 +145,7 @@ def require_current_audio(conn, track, current, storage_root):
         raise StaleSnapshotError(
             "The audio selection changed during preparation. Retry the operation."
         )
+    check_review(track, current, identities)
 
 
 def exact_source(track):

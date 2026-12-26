@@ -9,6 +9,7 @@ import type { MissingEntry, Unreachable } from '../../api/types'
 import DownloadAll from '../../components/DownloadAll.vue'
 import FindActions from '../../components/FindActions.vue'
 import type { Notice } from '../../components/NoticeBar.vue'
+import TrackTitle from '../../components/TrackTitle.vue'
 import { acquisitionError } from '../../lib/acquisition'
 import { useCheck, whereIs } from '../../lib/check'
 import { fileName, trackName } from '../../lib/tracks'
@@ -25,6 +26,7 @@ const check = useCheck<{ entries: MissingEntry[] }>('/api/missing/collection', (
 const entries = computed(() =>
   check.data && [...check.data.entries].sort((a, b) => Number(!!a.unreachable) - Number(!!b.unreachable)),
 )
+const downloadable = computed(() => entries.value?.some((entry) => entry.acquisition?.available))
 const away = computed(() => entries.value?.flatMap((entry) => entry.unreachable ?? []) ?? [])
 /** what to do about them, one sentence for each cause */
 const causes = computed(() => {
@@ -96,7 +98,12 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => entries.
         {{ t(check.checking ? 'recovery.checking' : 'recovery.check') }}
       </button>
     </div>
-    <div class="table-body">
+    <div class="table-body" :class="{ downloadable }">
+      <div class="table-head">
+        <span class="title-heading">{{ t('events.column.title') }}</span>
+        <span class="artist">{{ t('events.column.artist') }}</span>
+        <span>{{ t('trackPanel.file') }}</span>
+      </div>
       <div ref="body" class="v-rows" :style="{ height: `${totalSize}px` }">
         <div
           v-for="{ item, row } in rowItems"
@@ -106,8 +113,8 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => entries.
           :data-index="item.index"
           :style="rowStyle(item)"
         >
-          <span class="cut" :title="row.title ?? ''">{{ row.title || t('track.untitled') }}</span>
-          <span class="cut soft" :title="row.artist ?? ''">{{ row.artist }}</span>
+          <TrackTitle :track="row" :unnamed="t('track.untitled')" />
+          <span class="artist cut dim" :title="row.artist ?? ''">{{ row.artist }}</span>
           <span class="cut dim" :title="row.file_path ?? ''">{{ fileName(row.file_path) }}</span>
           <span class="row-actions">
             <FindActions :entry="row" @changed="relinked(row)">
@@ -137,7 +144,24 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => entries.
 .hint {
   padding-top: 10px;
 }
+.table-body {
+  --actions: 132px;
+}
+.downloadable {
+  --actions: 240px;
+}
+.table-head,
 .row {
-  grid-template-columns: minmax(0, 4fr) minmax(0, 2fr) minmax(0, 4fr) minmax(32px, auto);
+  grid-template-columns: minmax(0, 4fr) minmax(0, 2fr) minmax(0, 4fr) var(--actions);
+}
+.row-note {
+  padding-left: var(--track-indent);
+  margin-top: 0;
+}
+@container (max-width: 670px) {
+  .table-head,
+  .row {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--actions);
+  }
 }
 </style>

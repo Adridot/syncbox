@@ -49,7 +49,8 @@ def validate_url(url, hosts):
         raise ValueError("unsupported_network_destination") from None
 
 
-ARTWORK_HOSTS = (".scdn.co", ".spotifycdn.com", ".dzcdn.net")
+DEEZER_ARTWORK_HOST = ".dzcdn.net"
+ARTWORK_HOSTS = (".scdn.co", ".spotifycdn.com", DEEZER_ARTWORK_HOST)
 
 
 def artwork_url(value):
@@ -69,6 +70,24 @@ def artwork_url(value):
         ):
             return value
     except (AttributeError, TypeError, ValueError):
+        pass
+    return None
+
+
+def is_deezer_artwork(value):
+    """Older event rows only identify the artwork provider by its image host."""
+    return bool(artwork_url(value) and urlsplit(value).hostname.endswith(DEEZER_ARTWORK_HOST))
+
+
+def deezer_preview_url(value):
+    if not isinstance(value, str) or not value.startswith("https://"):
+        return None
+    try:
+        host = urlsplit(value).hostname
+        if host and host.endswith((".dzcdn.net", ".deezer.com")) and re.fullmatch(r"[a-z0-9.-]+", host):
+            validate_url(value, {host})
+            return value
+    except ValueError:
         pass
     return None
 

@@ -9,6 +9,7 @@ unrelated; the safety net for this DB is VACUUM INTO: the export/import path,
 and the copy an update makes before it migrates.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -248,14 +249,12 @@ def adopt(path: Path, settings: dict) -> None:
         conn.execute("COMMIT")
 
 
-def import_data(db_path, source, *, settings=()) -> Path | None:
-    """Atomically import a validated DB after taking a durable safety backup.
+@contextmanager
+def staged_import(db_path, source):
+    """Check and migrate one private copy on the destination filesystem.
 
-    Returns the safety backup path. The incoming file is validated (it must
-    open and pass integrity_check) before anything is touched. The source is
-    copied and revalidated in the destination directory, then ``os.replace``
-    publishes it atomically. ``settings`` hold over the ones of the file.
-    Caller must reopen connections afterwards.
+    The digest identifies the original export, before migration changes any
+    bytes. Neither inspection nor publication reopens the user-selected path.
     """
     db_path = Path(db_path)
     source = Path(source).resolve(strict=True)
@@ -263,31 +262,39 @@ def import_data(db_path, source, *, settings=()) -> Path | None:
     if db_path.exists() and source.samefile(db_path):
         raise ValueError("import source is the live Syncbox database")
 
-    validate_import_source(source)
-    fd, staged_name = tempfile.mkstemp(
-        prefix=f".{db_path.name}.import-", suffix=".tmp", dir=db_path.parent
-    )
-    os.close(fd)
-    staged = Path(staged_name)
-    try:
-        shutil.copy2(source, staged)
+    with tempfile.TemporaryDirectory(prefix=f".{db_path.name}.import-", dir=db_path.parent) as tmp:
+        staged = Path(tmp) / db_path.name
+        staged.touch(mode=0o600)
+        shutil.copyfile(source, staged)
+        with staged.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        validate_import_source(staged)
         with _judging("not a valid Syncbox data export"):
             _prepare_import(staged)
-        adopt(staged, dict(settings))
-        _fsync_file(staged)
+        yield staged, digest
 
-        backup = None
-        if db_path.exists():
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            backup = db_path.with_name(f"{db_path.name}.pre-import-{stamp}")
-            shutil.copy2(db_path, backup)
-            _fsync_file(backup)
 
-        os.replace(staged, db_path)
-        _fsync_directory(db_path.parent)
-        return backup
-    finally:
-        staged.unlink(missing_ok=True)
+def publish_import(db_path: Path, staged: Path, *, settings) -> Path | None:
+    """Publish a checked staged_import with all live connections closed."""
+    db_path = Path(db_path)
+    adopt(staged, settings)
+    _fsync_file(staged)
+    backup = None
+    if db_path.exists():
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        backup = db_path.with_name(f"{db_path.name}.pre-import-{stamp}")
+        shutil.copy2(db_path, backup)
+        _fsync_file(backup)
+
+    os.replace(staged, db_path)
+    _fsync_directory(db_path.parent)
+    return backup
+
+
+def import_data(db_path, source, *, settings=()) -> Path | None:
+    """Import an offline database. The caller must reopen connections afterwards."""
+    with staged_import(db_path, source) as (staged, _):
+        return publish_import(db_path, staged, settings=dict(settings))
 
 
 def validate_import_source(path: Path) -> None:

@@ -2,7 +2,7 @@
 
 ### Requirement: Single resolution ladder shared by all consumers
 
-The sidecar SHALL provide one reusable resolution function mapping Spotify track ids to metadata including title and artist, and duration and ISRC when returned by Spotify. With a connected Spotify session it SHALL use Web API endpoints supported by the account's access mode; it SHALL support individual track requests when batch retrieval is unavailable. Resolution SHALL bound request concurrency and work per operation, honor rate-limit retry guidance without blocking unrelated requests, and preserve already resolved results when later requests fail. Without a session, or when API resolution fails, it SHALL fall back to the anonymous oEmbed endpoint for unresolved ids (title only, bounded batch). Resolution SHALL be best-effort: failures leave ids unresolved for a later retry and never raise to the caller. These changes SHALL NOT alter the existing Spotify-to-Deezer acquisition policy.
+The shared resolver SHALL return Spotify titles and artists, plus duration and ISRC when supplied. It SHALL use supported authenticated endpoints, including individual requests when batches are unavailable. Work and concurrency SHALL be bounded. Without a session or on API failure it SHALL use anonymous oEmbed for a bounded set of unresolved IDs (titles only). Failures SHALL preserve results and leave unresolved IDs for retry without raising. Spotify-to-Deezer acquisition SHALL remain unchanged.
 
 #### Scenario: Connected session
 - **WHEN** multiple distinct ids need resolution and a Spotify session exists
@@ -18,7 +18,7 @@ The sidecar SHALL provide one reusable resolution function mapping Spotify track
 
 #### Scenario: Partial authenticated failure
 - **WHEN** some authenticated requests succeed and a later request fails or is rate-limited
-- **THEN** successful metadata is retained, retries respect the provider's guidance, and fallback work remains bounded
+- **THEN** successful metadata is retained, retries respect the provider's guidance without blocking unrelated requests, and fallback work remains bounded
 
 #### Scenario: Offline
 - **WHEN** the network is unavailable

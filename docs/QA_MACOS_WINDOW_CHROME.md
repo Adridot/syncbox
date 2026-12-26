@@ -14,11 +14,20 @@ This matrix records the native release verification for the integrated macOS tit
 
 | Target | Exact macOS version | macOS build | Safari version | Safari build | WebKit version | WebKit build | Host and notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Current development host | 26.5.2 | 25F84 | 26.5.2 | 21624.2.5.11.8 | 21624 | 21624.2.5.11.8 | Local host inventory captured 2026-08-03 |
+| Current development host | 27.2.1 | 26B131 | 27.2 | 22625.2.8.11.9 | 22625 | 22625.2.8.11.9 | 2026-12-26, scrollbars set to `Always` |
+| August baseline | 26.5.2 | 25F84 | 26.5.2 | 21624.2.5.11.8 | 21624 | 21624.2.5.11.8 | Local host inventory captured 2026-08-03 |
 
-## Supplementary local observation log
+## Native observations on 2026-12-26
 
-These observations used an unsigned debug `.app` built from this change on the current host above. Most automated observations used the configured initial window size of `1280x820`; the manual minimum-size and drag observations explicitly identify `980x640`.
+The ad hoc signed arm64 QA bundle used the current Tauri shell and production UI build, a separate app identifier, the demo sidecar and a `980x640` starting window. The navigation now lives in the [title bar](../ui/src/components/TitleBar.vue). The August sidebar observations remain historical.
+
+- **C01.** The focused window had a continuous dark header. Opening Settings from the header and returning to Events worked. A simulated Command-comma left Events visible, so the shortcut still needs a physical keyboard check. The sharing indicator obscured the native controls in the capture. Inactive appearance, first click, drag and hit targets remain unverified.
+- **C03 and C04.** The native Window > Zoom and View > Toggle Full Screen commands each enlarged the window and restored it to `980x640`. The selection in the 41-track event survived both round trips. Capture dimensions went from `1960x1280` to `3024x1898` pixels and back. This did not exercise a `1440x900` starting size or all overlays.
+- **S06.** The event table showed a gray scrollbar against a dark background. Automated wheel input moved from the last tracks to the first. Clicking a track opened its detail panel and the Down arrow selected the next track. Thumb dragging, track transparency and physical trackpad input remain unverified. The system preference stayed on `Always`.
+
+## Supplementary observations on 2026-08-03
+
+These observations used an unsigned debug `.app` on the August host configuration. Most automated observations used the configured initial window size of `1280x820`. The manual minimum-size and drag observations explicitly identify `980x640`.
 
 | Area | Result | Evidence or notes |
 | --- | --- | --- |
@@ -37,14 +46,14 @@ These observations used an unsigned debug `.app` built from this change on the c
 
 ## Window chrome matrix
 
-Every result cell covers all of the following checks: native traffic-light placement and full hit targets; dark window/webview background continuity; brand and navigation clearance; focused or inactive native appearance; dragging from the empty region; sidebar routes; kept-alive routed content; the Settings shortcut; Rekordbox banner; onboarding; consent; backend-down state; modals; and coherent transition and restoration behavior.
+A pass requires correct native traffic-light placement and full hit targets, dark window and webview continuity, brand and navigation clearance, focused or inactive appearance, and empty-region dragging. Check navigation, kept-alive views, the Settings shortcut, Rekordbox banner, onboarding, consent, backend-down state and modals across transitions and restoration.
 
 | Case | Starting/restored size | Window state | Current host result / evidence |
 | --- | --- | --- | --- |
-| C01 | 980x640 | Normal, focused | PARTIAL — minimum size, focused chrome, empty-region dragging, and selection policy passed manually; remaining overlay cases are not yet run |
+| C01 | 980x640 | Normal, focused | PARTIAL — see the December C01 observations on the header and Settings |
 | C02 | 980x640 | Normal, inactive | NOT RUN |
-| C03 | 980x640 | Maximized, then restored | NOT RUN |
-| C04 | 980x640 | Fullscreen, then restored | NOT RUN |
+| C03 | 980x640 | Maximized, then restored | PARTIAL — native zoom restored size and selection on 2026-12-26 |
+| C04 | 980x640 | Fullscreen, then restored | PARTIAL — native fullscreen restored size and selection on 2026-12-26 |
 | C05 | 1440x900 | Normal, focused | NOT RUN |
 | C06 | 1440x900 | Normal, inactive | NOT RUN |
 | C07 | 1440x900 | Maximized, then restored | NOT RUN |
@@ -61,7 +70,7 @@ Every result cell covers native visibility behavior, normal native pointer targe
 | S03 | 980x640 | Main routed content | Always | NOT RUN |
 | S04 | 980x640 | Table or panel | Auto | NOT RUN |
 | S05 | 980x640 | Table or panel | Scrolling | NOT RUN |
-| S06 | 980x640 | Table or panel | Always | NOT RUN |
+| S06 | 980x640 | Table or panel | Always | PARTIAL — see the December S06 observations on the event table |
 | S07 | 980x640 | Onboarding | Auto | NOT RUN |
 | S08 | 980x640 | Onboarding | Scrolling | NOT RUN |
 | S09 | 980x640 | Onboarding | Always | NOT RUN |

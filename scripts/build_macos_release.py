@@ -336,6 +336,14 @@ def main() -> int:
         )
         if component_only:
             return 0
+        # Local and CI builds must freeze the same two install manifests.
+        web_python = [
+            "uv", "run", "--project", "web-audio-component", "--locked",
+            "--managed-python", "python",
+        ]
+        _run([*web_python, "scripts/build_web_audio_native.py"], REPO, environment)
+        _run([*web_python, "-m", "pytest", "web-audio-component/tests", "-q"], REPO, environment)
+        _run([*web_python, "scripts/package_web_audio_component.py"], REPO, environment)
         _run(
             [
                 "pnpm",

@@ -13,6 +13,7 @@ import {
 } from '../../__tests__/engine'
 import type { EventSummary, EventTrack } from '../../api/types'
 import { useDownloadsStore } from '../../stores/downloads'
+import { usePlaceStore } from '../../stores/place'
 import { useStatusStore } from '../../stores/status'
 import EventsScreen from '../EventsScreen.vue'
 
@@ -71,6 +72,16 @@ const titles = (wrapper: Shown) =>
 const notice = (wrapper: Shown) => wrapper.get('.notice').text()
 const setStatus = (state: State, id: number, status: string) =>
   (state.tracks = state.tracks.map((track) => (track.id === id ? { ...track, status } : track)))
+
+test('a discarded event cannot save its old view over a restored collection', async () => {
+  const { wrapper } = await open([eventTrack()])
+  const place = usePlaceStore()
+  expect(place.events[1]).toBeDefined()
+  place.views[2] = { filter: 'all', query: 'before', scroll: null }
+  place.afterRestore()
+  wrapper.unmount()
+  expect(place.views).toEqual({})
+})
 
 test('each event says its day and how much it still waits for, the nearest first', async () => {
   stubEngine({
@@ -139,8 +150,8 @@ test('an event is applied with its exact figures, and only with Rekordbox closed
     default_tag: 'Summer Set',
     created_at: event().created_at,
     tracks: [
-      { id: 1, status: 'ready', content_id: null, staging_file_path: null },
-      { id: 2, status: 'matched', content_id: null, staging_file_path: null },
+      { id: 1, status: 'ready', content_id: null, staging_file_path: null, review_identity: 'event-recording' },
+      { id: 2, status: 'matched', content_id: null, staging_file_path: null, review_identity: 'event-recording' },
     ],
   })
   expect(notice(wrapper)).toBe('2 tracks are in Rekordbox, in the playlist “Summer Set”.')
@@ -652,6 +663,32 @@ test('a version is chosen by the user alone, for this event', async () => {
   expect(button(wrapper, 'Review 1 track to send')).toBeDefined()
 })
 
+test('namesakes show their file and, only when needed, their folder or entry ID', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {})
+  const candidate = (content_id: string, file_path: string) => ({
+    content_id, file_path, title: 'Mirage', artist: 'Nora Venn', duration_ms: 268000,
+    format: 'WAV', analysed: null, same_title_artist: true, confidence: 99,
+  })
+  const { wrapper, calls } = await open([eventTrack({ status: 'ambiguous', title: 'Mirage' })], {}, () => ({
+    'GET /api/events/1/tracks/1/candidates': { candidates: [
+      candidate('1', '/Live/Edit.wav'),
+      candidate('2', '/Studio/Edit.wav'),
+      candidate('3', '/Live/Radio.wav'),
+      candidate('4', '/Studio/Edit.wav'),
+    ] },
+  }))
+  await press(wrapper, 'Pick a version for 1 track')
+  const files = wrapper.findAll('.version .file').map((file) => file.text().replace(/\s+/g, ''))
+  expect(files).toEqual(['/Live/Edit.wav', '/Studio/Edit.wav#2', 'Radio.wav', '/Studio/Edit.wav#4'])
+  expect(wrapper.get('.version').text()).toContain('Analysis unknown')
+  expect(wrapper.findAll('.version .listen')).toHaveLength(4)
+  await wrapper.findAll('.version .btn-icon')[1].trigger('click')
+  expect(openedFolder).toHaveBeenLastCalledWith('/Studio/Edit.wav')
+  expect(wrapper.find('.version input:checked').exists()).toBe(false)
+  expect(calls.some(({ path }) => path.endsWith('/tracks/1/match'))).toBe(false)
+  wrapper.unmount()
+})
+
 test('a delayed choice updates its row without closing the next track', async () => {
   let finish!: () => void
   const saved = new Promise<void>((resolve) => { finish = resolve })
@@ -660,7 +697,7 @@ test('a delayed choice updates its row without closing the next track', async ()
     eventTrack({ id: 2, title: 'Nocturne', status: 'applied' }),
   ], {}, (state) => ({
     'GET /api/events/1/tracks/1/candidates': {
-      candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }],
+      candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }],
     },
     'POST /api/events/1/tracks/1/match': async () => {
       await saved
@@ -733,7 +770,7 @@ test('what is ready can be sent while the rest downloads, from the menu and the 
   wrapper.unmount()
 })
 
-test('a different recording arriving during review blocks confirmation even at the same count', async () => {
+test.each(['long', 'radio'])('a replacement during review blocks confirmation with content ID %s', async (id) => {
   const { wrapper, state, calls } = await open([eventTrack({
     title: 'Mirage', status: 'matched', content_id: 'long',
     matched_version: { artist: 'Nora Venn', title: 'Mirage (Extended Mix)', duration_ms: 375000 },
@@ -741,7 +778,10 @@ test('a different recording arriving during review blocks confirmation even at t
   await press(wrapper, 'Review 1 track to send')
   expect(wrapper.get('.modal li').text()).toContain('Mirage (Extended Mix)')
   expect(wrapper.get('.modal li').text()).toContain('6:15')
-  state.tracks = [eventTrack({ title: 'Mirage', status: 'matched', content_id: 'radio' })]
+  state.tracks = [eventTrack({
+    title: 'Mirage', status: 'matched', content_id: id,
+    review_identity: id === 'long' ? 'replacement' : 'event-recording',
+  })]
   useDownloadsStore().finished++
   await flushPromises()
   expect(wrapper.find('.modal .btn-play').exists()).toBe(false)
@@ -1032,7 +1072,7 @@ test('an ambiguous track can be removed from its version panel', async () => {
 test('after a choice the keyboard is back on the row, even if the busy button lost it', async () => {
   const { wrapper } = await open([eventTrack({ status: 'ambiguous', title: 'Mirage' })], {}, (state) => ({
     'GET /api/events/1/tracks/1/candidates': {
-      candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }],
+      candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }],
     },
     'POST /api/events/1/tracks/1/match': () => {
       // what a browser does to a focused button that gets disabled
@@ -1053,9 +1093,9 @@ test('an alternate cut is visible, the other request is read-only and no cut is 
   const { wrapper, calls } = await open([eventTrack({ status: 'ambiguous', title: 'Mirage' })], {}, () => ({
     'GET /api/events/1/tracks/1/candidates': {
       candidates: [
-        { content_id: 'radio', title: 'Radio Edit', confidence: 99 },
-        { content_id: 'long', title: 'Extended Mix', confidence: 0, same_title_artist: true },
-        { content_id: 'other', title: 'Unrelated', confidence: 25 },
+        { content_id: 'radio', title: 'Radio Edit', artist: null, confidence: 99 },
+        { content_id: 'long', title: 'Extended Mix', artist: null, confidence: 0, same_title_artist: true },
+        { content_id: 'other', title: 'Unrelated', artist: null, confidence: 25 },
       ],
       other_requests: [{ name: 'Club Atlas', position: 2 }],
     },
@@ -1128,8 +1168,8 @@ test('two downloads, one fails: it alone starts again, and the version ticked me
     }),
     'GET /api/events/1/tracks/3/candidates': {
       candidates: [
-        { content_id: 'radio', title: 'Radio Edit', confidence: 99, format: 'MP3', analysed: true },
-        { content_id: 'long', title: 'Extended Mix', confidence: 98, analysed: null },
+        { content_id: 'radio', title: 'Radio Edit', artist: null, confidence: 99, format: 'MP3', analysed: true },
+        { content_id: 'long', title: 'Extended Mix', artist: null, confidence: 98, analysed: null },
       ],
     },
     'POST /api/events/1/tracks/3/match': () => setStatus(state, 3, 'matched'),
@@ -1213,7 +1253,7 @@ test('“mark as missing” can be undone, and a download turned off says where 
     eventTrack({ status: 'missing', title: 'Mirage', chosen_content_id: '' }),
   ], {}, () => ({
     'GET /api/missing/event': { entries: [{ id: 1, purchase_links: [], acquisition: { available: false, provider: 'deezer', reason: 'disabled' } }] },
-    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }] },
   }))
   await look(wrapper, 'Mirage')
   expect(wrapper.get('.side-panel').text()).toContain('Deezer downloads are not turned on.')
@@ -1227,7 +1267,7 @@ test('a file no track uses any more is named after a choice, one click from its 
   let unlisted: { path: string; mark: string }[] = []
   const { wrapper, calls } = await open([eventTrack({ status: 'ambiguous', title: 'Mirage' })], {}, (state) => ({
     'GET /api/events/1/unlisted': () => ({ unlisted }),
-    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }] },
     'POST /api/events/1/tracks/1/match': () => setStatus(state, 1, 'matched'),
   }))
   expect(button(wrapper, '1 file outside the list')).toBeUndefined()
@@ -1331,7 +1371,7 @@ test('the folder is only searched for a track when none of the versions fits', a
     eventTrack({ id: 1, status: 'ambiguous', title: 'Mirage' }),
     eventTrack({ id: 2, status: 'removed_upstream', prior_status: 'ready', title: 'Gone' }),
   ], {}, (state) => ({
-    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }] },
     'POST /api/events/1/tracks/1/match': () => setStatus(state, 1, 'missing'),
   }))
   const count = (end: string) => calls.filter((call) => call.path.endsWith(end)).length
@@ -1353,7 +1393,7 @@ test('closing the downloads does not go back to the comparison of another track'
     eventTrack({ id: 2, status: 'acquisition_failed', title: 'Ondes' }),
   ], {}, () => ({
     'GET /api/missing/event': { entries: [{ id: 2, purchase_links: [], acquisition: { available: true, provider: 'deezer' } }] },
-    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }] },
   }))
   await look(wrapper, 'Mirage')
   if (button(wrapper, 'Compare')) await press(wrapper, 'Compare')
@@ -1372,9 +1412,9 @@ test('a version ticked in the folded group is still in sight on return', async (
     eventTrack({ id: 1, status: 'ambiguous', title: 'Mirage' }),
   ], {}, () => ({
     'GET /api/events/1/tracks/1/candidates': { candidates: [
-      { content_id: 'near', title: 'Mirage', confidence: 99 },
-      { content_id: 'next', title: 'Mirages', confidence: 60 },
-      { content_id: 'far', title: 'Something else', confidence: 12 },
+      { content_id: 'near', title: 'Mirage', artist: null, confidence: 99 },
+      { content_id: 'next', title: 'Mirages', artist: null, confidence: 60 },
+      { content_id: 'far', title: 'Something else', artist: null, confidence: 12 },
     ] },
   }))
   await press(wrapper, 'Pick a version for 1 track')

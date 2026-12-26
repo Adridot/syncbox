@@ -1004,7 +1004,7 @@ def test_event_apply_and_reapply_wire_only_delta(tmp_path, monkeypatch):
 def reviewed(event, *tracks):
     """What the confirmation sends back: the event and each track as shown."""
     return {**{key: event[key] for key in ("name", "default_tag", "created_at")}, "tracks": [
-        {key: track[key] for key in ("id", "status", "content_id", "staging_file_path")}
+        {key: track[key] for key in ("id", "status", "content_id", "staging_file_path", "review_identity")}
         for track in tracks
     ]}
 
@@ -1024,6 +1024,7 @@ def test_event_apply_requires_the_exact_reviewed_delta(tmp_path, monkeypatch, op
             "status": "matched",
             "content_id": "7",
             "staging_file_path": None,
+            "review_identity": "first",
         },
     ]
     calls, sent = [], []
@@ -1066,6 +1067,7 @@ def test_event_apply_requires_the_exact_reviewed_delta(tmp_path, monkeypatch, op
             "status": "ready",
             "content_id": None,
             "staging_file_path": "previous.mp3",
+            "review_identity": "second",
         }
     )
     assert_stale(review)
@@ -1082,14 +1084,14 @@ def test_an_unplugged_drive_stops_the_apply_and_loses_no_track(tmp_path, gone):
     event = env.client.post("/api/events", json={"name": "Gig"}).json()
     track = env.client.post(f"/api/events/{event['id']}/tracks", json={"title": "Mirage"}).json()
     api.events_service.choose_match(env.conn, track, "7")
-    rows = api.events_service.list_event_tracks(env.conn, event["id"])
+    rows = env.client.get(f"/api/events/{event['id']}").json()["tracks"]
     unplugged = {"storage_root": env.storage, "rekordbox_db_path": env.db_file}[gone]
     unplugged.rename(tmp_path / "unplugged")
     response = env.client.post(f"/api/events/{event['id']}/apply", json={"review": reviewed(event, *rows)})
     assert response.status_code == 409
     assert response.json()["message"] == {
         "storage_root": "storage_unavailable", "rekordbox_db_path": "database_unavailable"}[gone]
-    assert api.events_service.list_event_tracks(env.conn, event["id"]) == rows
+    assert env.client.get(f"/api/events/{event['id']}").json()["tracks"] == rows
 
 
 def test_event_delete_preview_default_and_consent_428(tmp_path, monkeypatch):
@@ -2229,8 +2231,11 @@ def test_status_reports_rb_and_spotify_truthfully(tmp_path, monkeypatch):
 def test_track_candidates_scored_shape(tmp_path):
     """G2 read half: matcher-scored shortlist, ISRC pinned first, capped."""
     rows = [
-        rb_row("exact", title="Whatever", artist="Whoever", isrc="USX17600001"),
-        rb_row("close", title="Song", artist="A"),
+        rb_row(
+            "exact", title="Whatever", artist="Whoever", isrc="USX17600001",
+            resolved_path="/Volumes/Club/exact.mp3", analysed=1,
+        ),
+        rb_row("close", title="Song", artist="A", analysed=None),
         rb_row("far", title="Completely Different", artist="Zzz"),
     ]
     env = make_env(tmp_path, rows=rows)
@@ -2251,6 +2256,11 @@ def test_track_candidates_scored_shape(tmp_path):
     candidates = body["candidates"]
     assert [c["content_id"] for c in candidates[:2]] == ["exact", "close"]
     assert candidates[0]["confidence"] == 100
+    assert candidates[0]["file_path"] == "/Volumes/Club/exact.mp3"
+    assert candidates[0]["format"] == "MP3"
+    assert candidates[0]["analysed"] is True
+    assert candidates[1]["file_path"] == "/music/close.mp3"
+    assert candidates[1]["analysed"] is None
     assert set(candidates[0]) == {
         "content_id",
         "title",
@@ -2258,6 +2268,9 @@ def test_track_candidates_scored_shape(tmp_path):
         "duration_ms",
         "bit_rate",
         "confidence",
+        "file_path",
+        "format",
+        "analysed",
     }
     confidences = [c["confidence"] for c in candidates]
     assert confidences == sorted(confidences, reverse=True)
@@ -2967,6 +2980,13 @@ def test_settings_import_rejects_foreign_file(tmp_path):
     )
 
 
+def inspected_import(client, source):
+    body = {"path": str(source)}
+    checked = client.post("/api/data/inspect", json=body)
+    assert checked.status_code == 200, checked.text
+    return {**body, "sha256": checked.json()["sha256"]}
+
+
 def test_data_export_import_roundtrip_swaps_live_connection(tmp_path):
     env = make_env(tmp_path)
     env.deps.settings.update({"language": "fr"})
@@ -2987,7 +3007,7 @@ def test_data_export_import_roundtrip_swaps_live_connection(tmp_path):
     )
 
     env.deps.settings.update({"language": "en"})
-    imported = env.client.post("/api/data/import", json={"path": str(dest)})
+    imported = env.client.post("/api/data/import", json=inspected_import(env.client, dest))
     assert imported.status_code == 200
     assert imported.json()["backup"]  # pre-import safety backup was taken
     # the swapped connection serves follow-up requests with the imported data

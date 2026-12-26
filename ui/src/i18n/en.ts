@@ -100,6 +100,12 @@ export const en = {
     link: 'Use it in {name}',
     confirm: 'Use this version',
   },
+  preview: {
+    local: 'Local file',
+    stop: 'Stop preview',
+    unavailable: 'Preview unavailable. Check the file or open the source.',
+    openFailed: 'Could not open the source.',
+  },
   deezer: {
     title: 'Search on Deezer',
     query: 'Artist and title',
@@ -752,6 +758,7 @@ export const en = {
       'In the settings of the app, copy the “Client ID” (not the secret) and paste it here. To connect another account than yours, add it first under “User Management”.',
     copy: 'Copy',
     copied: 'Copied',
+    copyFailed: 'Clipboard unavailable. Select the address and copy it manually.',
   },
   setup: {
     title: 'Set up Syncbox',

@@ -42,7 +42,11 @@ p {
   margin: 0;
   font: inherit;
 }
+h1, h2, h3 {
+  text-wrap: balance;
+}
 h1 {
+  letter-spacing: -0.025em;
   font-size: var(--size-title);
   font-weight: 600;
   line-height: 30px; /* the buttons beside it */
@@ -373,7 +377,7 @@ input[type='radio'] {
 }
 .split-item[aria-current='true'],
 .split-item[aria-current='page'] {
-  background: var(--bg-high);
+  background: var(--bg-active);
 }
 .split-item .name {
   display: block;
@@ -473,11 +477,16 @@ input[type='radio'] {
   z-index: 1;
   min-height: 28px;
   border-bottom: 1px solid var(--line);
-  background: var(--bg-base);
+  background: var(--bg-side);
   color: var(--text-dim);
   font-size: var(--size-small);
+  font-weight: 500;
+}
+.title-heading {
+  padding-left: var(--track-indent);
 }
 .table-body {
+  scroll-padding-top: 28px;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -491,6 +500,8 @@ input[type='radio'] {
   inset: 0 0 auto;
 }
 .row {
+  /* An extra line must not squeeze the artwork against the row above. */
+  grid-template-rows: minmax(calc(var(--row) - 1px), auto);
   min-height: var(--row);
   border-bottom: 1px solid var(--line-soft);
 }
@@ -526,16 +537,26 @@ input[type='radio'] {
   flex: 1;
   container-type: inline-size;
 }
+.stage .detail-head h1 {
+  font-size: 24px;
+  letter-spacing: -0.03em;
+}
 .stage .end {
   text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.stage .track {
+.track .sleeve {
+  width: var(--sleeve);
+  height: var(--sleeve);
+}
+.track {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
 }
-.stage .names {
+.track .names {
   flex: 1;
   min-width: 0;
 }
@@ -544,16 +565,16 @@ input[type='radio'] {
 }
 .names .artist-under {
   display: none;
+  margin-top: -1px;
+  font-size: var(--size-small);
+  line-height: 15px;
 }
 @container (max-width: 670px) {
-  .stage .artist {
+  .row .artist, .table-head .artist {
     display: none;
   }
   .names .artist-under {
     display: block;
-    margin-top: -1px;
-    font-size: var(--size-small);
-    line-height: 15px;
   }
 }
 /* above the bar, never above the list: no row moves under the pointer */
@@ -588,11 +609,18 @@ input[type='radio'] {
   gap: 10px;
 }
 .identity .sleeve {
-  width: 40px;
-  height: 40px;
+  width: 56px;
+  height: 56px;
 }
-.identity h2 {
+.identity > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.identity h2, .identity h3 {
+  color: var(--text);
   font-size: 18px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
 }
 .facts {
   display: grid;
@@ -617,19 +645,51 @@ input[type='radio'] {
 /* --- messages ------------------------------------------------------------- */
 .empty {
   max-width: 420px;
-  margin: 72px auto 0;
-  padding: 0 24px;
+  margin: auto;
+  padding: 24px;
+  overflow-y: auto;
+  text-wrap: pretty;
   color: var(--text-soft);
   text-align: center;
 }
 .empty h2 {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   color: var(--text);
+  font-size: 19px;
+  letter-spacing: -0.02em;
 }
 .empty button {
   margin-top: 16px;
+  min-height: 34px;
+}
+.empty.none {
+  margin-top: 24px;
+}
+.empty.none > .icon {
+  width: 28px;
+  height: 28px;
+  margin-bottom: 10px;
+  color: var(--text-dim);
 }
 
+/* Only animate surfaces the user opens, never a virtualized row. */
+@media (prefers-reduced-motion: no-preference) {
+  .split-item, .filter, .place, .btn-icon, .btn-quiet, .btn-secondary, .btn-primary, .btn-play, .btn-danger {
+    transition: background-color var(--motion) ease-out, color var(--motion) ease-out;
+  }
+  .side-panel {
+    animation: panel-in var(--motion) ease-out;
+  }
+  .modal {
+    animation: dialog-in var(--motion) ease-out;
+  }
+  @keyframes panel-in {
+    from { opacity: 0; transform: translateX(6px); }
+  }
+  @keyframes dialog-in {
+    from { opacity: 0; transform: translateY(4px) scale(0.99); }
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

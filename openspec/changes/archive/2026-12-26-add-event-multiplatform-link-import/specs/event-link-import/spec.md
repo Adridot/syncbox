@@ -22,7 +22,7 @@ The system SHALL accept Spotify and Deezer track, album, and playlist links; You
 
 ### Requirement: Collection contents are previewed before addition
 
-Album and playlist resolution SHALL run without blocking unrelated application requests. The preview SHALL show the collection identity, entries in source order, available metadata, already-present items, and unavailable entries disclosed by the provider. Users SHALL be able to select all importable entries or a subset before confirming. Preview resolution and dismissal SHALL NOT add event tracks, download audio, or write to Rekordbox. A failed or incomplete enumeration SHALL NOT be presented as a complete collection.
+Album and playlist previews SHALL resolve without blocking unrelated requests. They SHALL show the collection identity, entries in source order, available metadata, items already present and provider-reported unavailable entries. Users SHALL be able to select all importable entries or a subset. Resolving or dismissing a preview SHALL NOT add tracks, download audio or write to Rekordbox. Failed or incomplete previews SHALL NOT appear complete.
 
 #### Scenario: Multi-page album or playlist
 - **WHEN** the provider returns a collection over several pages
@@ -42,7 +42,7 @@ Album and playlist resolution SHALL run without blocking unrelated application r
 
 ### Requirement: Confirmed imports use a stable snapshot
 
-Confirmation SHALL add only the selected entries from the completed preview snapshot. Every newly added row SHALL retain its canonical item identity, collection provenance when applicable, and original position. Confirmation SHALL NOT silently re-enumerate a changed playlist. Added rows SHALL be classified as manual additions and SHALL NOT create or replace the event's synchronized playlist source. Source positions SHALL describe the imported snapshot without changing the event's existing playlist ordering contract.
+Confirmation SHALL import only the selected entries from the completed preview, without silently fetching a changed playlist again. Each new row SHALL retain its canonical item identity, original position and any collection provenance. These manual additions SHALL NOT create or replace the event's synchronized playlist source. Positions describe the snapshot and SHALL NOT change event playlist ordering.
 
 #### Scenario: Playlist changes after preview
 - **WHEN** a playlist changes between preview completion and confirmation
@@ -54,7 +54,7 @@ Confirmation SHALL add only the selected entries from the completed preview snap
 
 ### Requirement: Repeated additions are idempotent by source identity
 
-Replaying the same confirmation SHALL return the original result without duplicate rows or downloads. Repeated occurrences of the same provider item within one import SHALL map to one active event row, retaining the first source position. A separate import of an item already active in the event SHALL report it as already present without changing its status, origin, or file. Identity-based deduplication SHALL NOT collapse different provider items based only on title, artist, or ISRC. Previously removed or ignored rows SHALL be identified separately and SHALL require an explicit restore or re-add choice rather than being silently resurrected.
+Replaying a confirmation SHALL return its original result without duplicate rows or downloads. Each provider item SHALL map to one active row at its first position. Later imports SHALL report active items without changing their status, origin or file. Matching titles, artists or ISRCs alone SHALL NOT merge distinct items. Removed or ignored items SHALL be listed separately and require explicit restoration or re-addition.
 
 #### Scenario: Lost confirmation response
 - **WHEN** confirmation commits successfully but the client retries because its response was lost

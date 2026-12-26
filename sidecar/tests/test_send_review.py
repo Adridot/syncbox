@@ -49,7 +49,7 @@ def _three_ready(tmp_path, monkeypatch):
 def _review(client):
     now = client.get(ROOT).json()
     return {**{key: now[key] for key in ("name", "default_tag", "created_at")}, "tracks": [
-        {key: t[key] for key in ("id", "status", "content_id", "staging_file_path")}
+        {key: t[key] for key in ("id", "status", "content_id", "staging_file_path", "review_identity")}
         for t in now["tracks"] if t["status"] in ("matched", "ready")
     ]}
 
@@ -149,6 +149,27 @@ def test_a_collection_that_moved_is_shown_again_and_the_write_is_proven(tmp_path
     assert show(moved) == 200  # a wrong choice is no dead end
     assert client.post("/api/doctor/links/recover").json() == {"status": "repaired"}
     assert not _pending_tracks(client)
+    deps.conn.close()
+
+
+@pytest.mark.parametrize("change", ["recording", "staged", "missing_identity"])
+def test_an_event_rejects_replaced_audio_even_at_the_same_path(tmp_path, monkeypatch, change):
+    deps, collection, client, audio = _three_ready(tmp_path, monkeypatch)
+    plan = _review(client)
+    if change == "recording":
+        with closing(sqlite3.connect(collection)) as db, db:
+            db.execute("UPDATE djmdContent SET Title = 'Another track' WHERE ID = 'mirage-long'")
+    elif change == "staged":
+        staged = audio / "Lumen - Ondes.wav"
+        other = audio / "replacement.wav"
+        demo.silent_file(other)
+        other.replace(staged)
+    else:
+        plan["tracks"][0].pop("review_identity")
+    refused = _send(client, plan)
+    assert (refused.status_code, refused.json().get("error")) == (409, "stale_snapshot")
+    assert _tagged(collection) == [] and not list(deps.backups_root.glob("*"))
+    assert _send(client, _review(client)).json()["applied"] == 3
     deps.conn.close()
 
 

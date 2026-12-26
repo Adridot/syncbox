@@ -10,7 +10,8 @@ import { openExternal } from '../shell'
 import { useStatusStore } from '../stores/status'
 import MenuButton from './MenuButton.vue'
 import SidePanel from './SidePanel.vue'
-import TrackSleeve from './TrackSleeve.vue'
+import PreviewSleeve from './PreviewSleeve.vue'
+import VersionChoice from './VersionChoice.vue'
 
 const props = defineProps<{
   event: EventSummary
@@ -48,26 +49,26 @@ const picked = computed(() => candidates.value?.find((one) => one.content_id ===
 
 <template>
   <SidePanel :title="t('version.panel')" @close="emit('close')">
-    <div class="request">
-      <TrackSleeve :title="track.title" :artist="track.artist" :cover="track.cover_url" />
-      <div>
-        <h2>{{ track.title || t('track.untitled') }}</h2>
-        <p class="dim">
-          {{ track.artist }}
-          <template v-if="track.duration_ms">
-            · {{ t('version.wanted', { duration: formatDuration(track.duration_ms) }) }}
-          </template>
-        </p>
+    <template #context>
+      <div class="request identity">
+        <PreviewSleeve :track="track" />
+        <div>
+          <h2>{{ track.title || t('track.untitled') }}</h2>
+          <p class="dim">{{ track.artist }}</p>
+          <p v-if="track.duration_ms" class="soft">
+            {{ t('version.wanted', { duration: formatDuration(track.duration_ms) }) }}
+          </p>
+        </div>
+        <MenuButton :label="t('common.more')">
+          <button v-if="track.source_url" role="menuitem" @click="openExternal(track.source_url)">
+            {{ t('events.openSource') }}
+          </button>
+          <button class="danger" role="menuitem" :disabled="locked" @click="emit('remove')">
+            {{ t('events.remove') }}
+          </button>
+        </MenuButton>
       </div>
-      <MenuButton :label="t('common.more')">
-        <button v-if="track.source_url" role="menuitem" @click="openExternal(track.source_url)">
-          {{ t('events.openSource') }}
-        </button>
-        <button class="danger" role="menuitem" :disabled="locked" @click="emit('remove')">
-          {{ t('events.remove') }}
-        </button>
-      </MenuButton>
-    </div>
+    </template>
 
     <p v-if="!candidates && !error" role="status">{{ t('common.loading') }}</p>
     <p v-else-if="candidates && !candidates.length">{{ t('version.none') }}</p>
@@ -76,21 +77,17 @@ const picked = computed(() => candidates.value?.find((one) => one.content_id ===
         <component
           :is="index && near.length ? 'details' : 'div'"
           v-if="list.length"
-          class="choices"
           :open="list.some((one) => one.content_id === kept) || undefined"
         >
           <summary v-if="index && near.length">{{ t('version.others', list.length) }}</summary>
-          <label v-for="one in list" :key="one.content_id" class="choice">
-            <input v-model="selected" type="radio" name="version" :value="one.content_id" :disabled="busy" />
-            <span>
-              <b>{{ one.title || t('track.untitled') }}</b>
-              <span class="dim">
-                {{ [one.artist, one.format, one.bit_rate && `${one.bit_rate} kbps`].filter(Boolean).join(' · ') }}
-              </span>
-              <span class="dim">{{ t(`analysis.${one.analysed ?? 'unknown'}`) }}</span>
-            </span>
-            <span class="duration">{{ formatDuration(one.duration_ms) }}</span>
-          </label>
+          <VersionChoice
+            v-for="one in list"
+            :key="one.content_id"
+            v-model="selected"
+            :candidate="one"
+            :candidates="candidates"
+            :busy="busy"
+          />
         </component>
       </template>
     </div>
@@ -128,60 +125,21 @@ const picked = computed(() => candidates.value?.find((one) => one.content_id ===
 </template>
 
 <style scoped>
-.request, .scope > div {
+.scope > div {
   display: flex;
   align-items: center;
   gap: 10px;
+  justify-content: space-between;
+  margin-bottom: 5px;
 }
 .request > div, .scope strong {
   flex: 1;
   min-width: 0;
 }
-.request .sleeve {
-  width: 40px;
-  height: 40px;
-}
-.request h2 {
-  font-size: 18px;
-  line-height: 1.3;
-}
-.choices {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
 summary {
+  padding: 8px 0;
   color: var(--text-soft);
   cursor: pointer;
-}
-details > .choice {
-  margin-top: 8px;
-}
-.choice {
-  align-items: center;
-  padding: 9px 10px;
-  border-color: var(--line-strong);
-}
-.choice:hover {
-  background: var(--bg-high);
-}
-.choice:has(input:checked) {
-  border-color: var(--play);
-  background: var(--bg-active);
-}
-.choice > span:nth-child(2) > * {
-  display: block;
-}
-.duration {
-  flex: none;
-}
-.scope {
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
-}
-.scope > div {
-  justify-content: space-between;
-  margin-bottom: 5px;
 }
 .scope > div > :last-child {
   flex: none;

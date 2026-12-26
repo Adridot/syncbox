@@ -61,15 +61,7 @@ jobs:
           pnpm --dir ui typecheck
           pnpm --dir ui test
 
-      - name: Build the web-audio component from pinned sources
-        working-directory: ${{ env.SRC }}
-        run: |
-          export SOURCE_DATE_EPOCH="$(jq -r .source_date_epoch release-build.json)"
-          uv run --project web-audio-component --locked --managed-python python scripts/build_web_audio_native.py
-          uv run --project web-audio-component --locked --managed-python python -m pytest web-audio-component/tests -q
-          uv run --project web-audio-component --locked --managed-python python scripts/package_web_audio_component.py
-
-      - name: Build release artifacts
+      - name: Build both optional components and the macOS app
         working-directory: ${{ env.SRC }}/shell
         run: pnpm bundle:macos
 

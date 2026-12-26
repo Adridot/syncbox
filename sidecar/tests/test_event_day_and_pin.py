@@ -95,6 +95,7 @@ def test_the_demo_nights_go_through_the_real_engine(tmp_path):
         "mirage-radio", "mirage-club", "mirage-long"
     }
     # what Rekordbox does not say stays unknown
+    assert all(one["file_path"] == f"/demo/{one['content_id']}.flac" for one in offered)
     assert {one["content_id"]: (one["analysed"], one["format"]) for one in offered} == {
         "mirage-radio": (True, "FLAC"), "mirage-club": (False, "FLAC"), "mirage-long": (None, "FLAC"),
     }

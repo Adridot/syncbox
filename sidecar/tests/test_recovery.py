@@ -285,7 +285,9 @@ def test_database_swap_refuses_active_downloads(deps, operation, running_row):
             api.doctor_restore(deps, request, {})
         else:
             exported = appdb.export_data(deps.conn, deps.data_dir / "exported.db")
-            api.data_import(deps, request, {"path": str(exported)})
+            body = {"path": str(exported)}
+            body["sha256"] = api.data_inspect(deps, None, body)["sha256"]
+            api.data_import(deps, request, body)
     assert deps.db_generation == 0
     assert deps.conn is original
     assert original.execute("SELECT 1").fetchone()[0] == 1
@@ -332,7 +334,9 @@ def test_swap_closes_handles_before_publication_and_starts_no_old_download(
                 request = SimpleNamespace(path_params={"name": saved.name})
                 api.doctor_restore(deps, request, {})
             else:
-                api.data_import(deps, None, {"path": str(saved)})
+                body = {"path": str(saved)}
+                body["sha256"] = api.data_inspect(deps, None, body)["sha256"]
+                api.data_import(deps, None, body)
             assert published == [deps.app_db_path]
             assert performances._ingested == {}  # the sets are read again
             assert link._cancelled({"id": "stale"}, generation)

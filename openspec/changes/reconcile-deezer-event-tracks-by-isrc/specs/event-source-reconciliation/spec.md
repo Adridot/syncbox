@@ -1,6 +1,6 @@
 ## Purpose
 
-Repair exact-source event rows that were downloaded or imported while an ISRC-equal recording already existed in the Rekordbox collection, through a previewed, trash-first, guarded operation.
+Historical v0.10 repair for downloads that duplicated a recording with the same ISRC. The repair was removed in v0.11.0. These scenarios document the former operation only. See [verification](../../verification.md).
 
 ## ADDED Requirements
 
@@ -30,7 +30,7 @@ For a `ready` exact-source row whose staged download duplicates exactly one acti
 
 ### Requirement: Duplicate applied contents are replaced by the original
 
-For an `applied` exact-source row whose Rekordbox content was created from its staged download and that duplicates exactly one other active local collection content with the same ISRC, execution SHALL, inside one guarded Rekordbox mutation with a backup: tag the original content with the event tag, remove the event tag from the duplicate, soft-delete the duplicate content, and then repoint the row to the original and trash the download file. The event SHALL keep its status, tag, and smart playlist.
+For an `applied` exact-source row imported from its staged download with exactly one other active local content sharing its ISRC, one guarded, backed-up Rekordbox mutation SHALL move the event tag to the original and soft-delete the duplicate. Execution SHALL then link the row to the original and trash the download. The event SHALL retain its status, tag and smart playlist.
 
 #### Scenario: Applied duplicate is replaced
 - **WHEN** execution processes an applied exact-source row whose content duplicates an older ISRC-equal content

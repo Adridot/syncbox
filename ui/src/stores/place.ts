@@ -53,10 +53,16 @@ export const usePlaceStore = defineStore('place', {
     doubted: {} as Record<string, string>,
     ...read(),
     views: {} as Record<number, View>,
+    /** Reports, selections and pending reviews belong to one collection. */
+    collectionRevision: 0,
     /** ticks when Spotify is disconnected: what is on screen forgets it too */
     spotifyLeft: 0,
   }),
   actions: {
+    afterRestore() {
+      this.collectionRevision += 1
+      this.views = {}
+    },
     save() {
       try {
         const { last, events, confirmed, doubted } = this

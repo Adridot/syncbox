@@ -777,6 +777,7 @@ def apply_event(
     event,
     *,
     track_ids=None,
+    reviewed_identities=None,
     only_delta=False,
     retention: int = 20,
     app_db_path=None,
@@ -814,6 +815,8 @@ def apply_event(
     reviewed = {track["id"] for track in applicable}
     collection = list(cache.get(storage_root)) if applicable else []
     current = {str(row["content_id"]): row for row in collection}
+    for track in applicable:
+        source_identity.check_review(track, current, reviewed_identities, allow_missing=True)
     invalid_matches = []
     for track in applicable:
         if track["status"] != "matched":
@@ -866,7 +869,7 @@ def apply_event(
             change.plan["playlist"] = playlist_id
             change.plan["tag"] = tag_id
             for track in applicable:
-                source_identity.require_current_audio(conn, track, current, storage_root)
+                source_identity.require_current_audio(conn, track, current, storage_root, reviewed_identities)
                 if track["status"] == "ready":
                     content_id = import_recording(db, track, collection, storage_root)
                 else:

@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { api } from '../api/client'
 import { WORKS } from '../lib/eventWork'
 import { type LibraryRow, isPending, tagsToAdd } from '../lib/libraryWork'
-import { useDoubleClickGuard, useReviewedWrite } from '../lib/reviewedWrite'
+import { recordingChanged, reviewedTrack, useDoubleClickGuard, useReviewedWrite } from '../lib/reviewedWrite'
 import { trackName } from '../lib/tracks'
 import { useStatusStore } from '../stores/status'
 import PlannedTracks from './PlannedTracks.vue'
@@ -45,8 +45,8 @@ const freeze = () => {
       .map((work) => ({ work, rows: props.rows.filter((row) => row.work === work && !ready.includes(row)) }))
       .filter((group) => group.rows.length),
     review: {
-      tracks: ready.map(({ track: { id, status, content_id, staging_file_path, tags, missing_tags } }) => ({
-        id, status, content_id, staging_file_path, tags, missing_tags,
+      tracks: ready.map(({ track }) => ({
+        ...reviewedTrack(track), tags: track.tags, missing_tags: track.missing_tags,
       })),
     },
   }
@@ -96,6 +96,8 @@ const files = computed(() => plan.value.ready.filter(({ track }) => track.status
 const report = computed(() =>
   [...plan.value.ready].sort((a, b) => Number(lost.value?.has(b.id)) - Number(lost.value?.has(a.id))),
 )
+const reviewedName = (track: LibraryRow['track']) =>
+  trackName(track.matched_version ?? track) || trackName(track) || t('track.untitled')
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const differences = computed(() => {
   if (!changed.value) return []
@@ -104,11 +106,10 @@ const differences = computed(() => {
     const { track, work } = now.get(id) ?? {}
     const why = !track || !work ? t('library.gone')
       : work !== 'ready' ? t(`work.${work}`)
-      : !same([track.status, track.content_id, track.staging_file_path],
-          [planned.status, planned.content_id, planned.staging_file_path]) ? t('apply.otherFile')
+      : recordingChanged(planned, track) ? t('apply.otherFile')
       : !same(tagsToAdd(track), tagsToAdd(planned)) ? t('library.otherTags')
       : ''
-    return why ? [{ key: id, name: trackName(planned) || t('track.untitled'), why }] : []
+    return why ? [{ key: id, name: reviewedName(planned), why }] : []
   })
 })
 const playlists = (rows: LibraryRow[]) => {
@@ -135,7 +136,7 @@ watch(
       <p v-if="lost.size" class="cue" role="alert">{{ t('library.notApplied', lost.size) }}</p>
       <PlannedTracks v-slot="{ row }" :rows="report">
         <span class="what">
-          {{ trackName(row.track) || t('track.untitled') }}
+          {{ reviewedName(row.track) }}
           <span class="effect dim">+ {{ tagsToAdd(row.track).join(', ') }}</span>
         </span>
         <span :class="lost.has(row.id) ? 'cue' : 'dim'">{{ t(lost.has(row.id) ? 'library.out' : 'work.applied') }}</span>
@@ -160,7 +161,7 @@ watch(
       <p v-if="plan.hidden" class="cue">{{ t('next.hidden', plan.hidden) }}</p>
       <PlannedTracks v-slot="{ row }" :rows="plan.ready">
         <span class="what">
-          {{ trackName(row.track) || t('track.untitled') }}
+          {{ reviewedName(row.track) }}
           <span class="effect dim">+ {{ tagsToAdd(row.track).join(', ') }}</span>
         </span>
       </PlannedTracks>

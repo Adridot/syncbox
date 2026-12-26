@@ -179,6 +179,7 @@ def test_snapshot_exposes_ownership_without_legacy_protection(monkeypatch, tmp_p
             16,
             0,
             1,
+            f"uuid-{content_id}",
         )
 
     class Connection:
@@ -209,6 +210,7 @@ def test_snapshot_exposes_ownership_without_legacy_protection(monkeypatch, tmp_p
     }
     assert all("protected" not in row for row in rows)
     assert all(row["remixer"] == "Remixer" for row in rows)
+    assert all(row["content_uuid"] == f"uuid-{row['content_id']}" for row in rows)
     assert conn.closed
 
 
@@ -221,7 +223,7 @@ def test_snapshot_recognizes_spotify_streaming_rows(monkeypatch, tmp_path):
         return (
             content_id, title, artist, remixer, 200, None, 320, path,
             "8A", "House", 0, None, "2026-07-11 12:00:00", 0, 1,
-            44_100, 16, 0, 1,
+            44_100, 16, 0, 1, f"uuid-{content_id}",
         )
 
     class Connection:

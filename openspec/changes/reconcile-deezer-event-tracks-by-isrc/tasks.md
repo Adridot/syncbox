@@ -1,7 +1,7 @@
 ## 1. ISRC matching for exact-source rows
 
 - [x] 1.1 In `events_service.match_event_tracks`, after the provenance lookup yields no candidate and no path, run `matching.match` and accept only `method == "isrc"`; verify with tests in `sidecar/tests/test_events_service.py` covering: ISRC hit → `matched`/confidence 100, fuzzy-only hit → stays `missing`, remix with a different ISRC → `missing`, provenance path still wins.
-- [x] 1.2 In `events_service.apply_event`, accept an exact-source `matched` row whose current snapshot content has the same normalized ISRC before the `eligible_file` demotion; verify with a test that an ISRC-matched row is tagged on apply and that a row whose content lost its ISRC is reclassified `missing` without aborting the apply.
+- [x] 1.2 Recheck exact-source ISRC matches on apply. Under the v0.11 review contract, an invalid match aborts the whole plan before writing. Verify that only a new review can send the remaining matches.
 - [x] 1.3 Confirm `claim_staged_files` still skips metadata scoring for exact-source rows; verify the existing claim tests pass unchanged.
 
 ## 2. Reconciliation module
@@ -21,5 +21,5 @@
 ## 5. Verification and docs
 
 - [x] 5.1 Run the full sidecar and UI test suites; verify green.
-- [ ] 5.2 Execute the reconciliation on production after the task 3.1 check, confirm in Rekordbox that each replaced event track points at the original content and that duplicates are gone, and record the outcome in `verification.md`.
+- [ ] 5.2 RETIRED in v0.11.0 — the production repair and Rekordbox readback were never verified. The repair command was removed. See [the historical preview](verification.md). Do not run this migration or archive its repair spec as a current feature.
 - [x] 5.3 Update `docs/SPEC-UNIFIED.md` and the user docs sentence on exact-source matching to state the ISRC rule; verify the docs mention both the ISRC proof and the fuzzy exclusion.

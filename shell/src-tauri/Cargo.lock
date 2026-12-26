@@ -2999,7 +2999,7 @@ dependencies = [
 
 [[package]]
 name = "syncbox-shell"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "libc",
  "objc2",

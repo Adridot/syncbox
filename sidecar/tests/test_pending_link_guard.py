@@ -1,15 +1,16 @@
 """HTTP and worker behavior while a collection write awaits verification."""
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from test_acquisition import seed_library_missing
-from test_api import make_env
+from test_api import inspected_import, make_env
 from test_playlist_consistency import delayed_first_read
 
-from syncbox import __main__, api, link_imports, link_recovery, performances, repos
+from syncbox import __main__, api, appdb, link_imports, link_recovery, performances, repos
 from syncbox.safety import backup, process_guard
 
 RECOVER = "/api/doctor/links/recover"
@@ -75,6 +76,32 @@ def test_unverifiable_intent_preserves_reads_and_stops_writes(env, monkeypatch):
     assert env.deps.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
 
+def test_an_interruption_during_import_validation_keeps_the_journal(env, tmp_path, monkeypatch):
+    deps = env.deps
+    source = appdb.export_data(deps.conn, tmp_path / "export.db")
+    body = inspected_import(env.client, source)
+    entered, release = threading.Event(), threading.Event()
+    validate = appdb.validate_import_source
+
+    def wait_for_write(path):
+        validate(path)
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(appdb, "validate_import_source", wait_for_write)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(env.client.post, "/api/data/import", json=body)
+        try:
+            assert entered.wait(5)
+            interrupt(deps)
+        finally:
+            release.set()
+        refused = pending.result(timeout=5)
+    assert (refused.status_code, refused.json().get("error")) == (409, "link_recovery_required")
+    assert deps.conn is env.conn and link_recovery.pending(deps.conn)
+    assert not list(tmp_path.glob("*.pre-import-*"))
+
+
 def test_paired_restore_can_replace_a_blocked_database_with_a_stale_claim(env):
     deps = env.deps
     saved = backup.create_backup(
@@ -128,7 +155,7 @@ def test_first_interruption_reports_the_pending_write_without_replaying_it(
         raise OSError("the collection writer failed after staging the links")
 
     monkeypatch.setattr(api.library_service, "apply_to_rekordbox", apply)
-    monkeypatch.setattr(api, "_reviewed_library_ids", lambda *args: [1])
+    monkeypatch.setattr(api, "_reviewed_library_tracks", lambda *args: {1: "reviewed"})
     result = env.client.post("/api/library/apply", json={})
     assert result.status_code == 409
     assert result.json()["error"] == "link_recovery_required"
@@ -338,16 +365,56 @@ def test_the_accounts_leave_this_mac_even_with_a_write_unsettled(env):
     deps = env.deps
     deps.spotify_auth, deps.oauth_listener, deps.secrets = Mock(), None, Mock()
     deps.secrets.get.return_value = None
-    repos.add_source(env.conn, "A" * 22)
+    repos.add_source(env.conn, "A" * 22, cover_url="https://i.scdn.co/image/playlist")
     repos.replace_source_tracks(env.conn, 1, [
         {"spotify_track_id": "t", "title": "T", "status": "matched", "cover_url": "https://i.scdn.co/image/t"}])
     interrupt(deps)
     result = env.client.delete("/api/spotify/session")
     assert result.status_code == 200 and result.json()["playlists_kept"] is True
     deps.spotify_auth.disconnect.assert_called_once_with()
-    assert repos.list_sources(env.conn) and link_recovery.pending(env.conn)
+    assert link_recovery.pending(env.conn)
     # the verification never reads the artwork: it goes at once
+    assert [s["cover_url"] for s in repos.list_sources(env.conn)] == [None]
     assert [t["cover_url"] for t in repos.list_source_tracks(env.conn, 1)] == [None]
     assert env.client.delete("/api/acquisition/deezer/arl").status_code == 200
     deps.secrets.delete.assert_called_once()
+
+
+def test_disconnect_scrubs_preview_artwork_without_breaking_import_references(env):
+    env.deps.spotify_auth = Mock()
+    conn = env.conn
+    event_id = env.client.post("/api/events", json={"name": "Night"}).json()["id"]
+    spotify_url = "https://open.spotify.com/track/" + "A" * 22
+    deezer_url = "https://www.deezer.com/track/101"
+    deezer_cover = "https://cdn-images.dzcdn.net:443/cover.jpg"
+
+    def preview(provider, url, cover, token):
+        row = link_imports.start(conn, event_id, url, token)
+        assert link_imports.claim(conn, "worker")["id"] == row["id"]
+        entry = {"item_id": row["resource_id"], "url": url, "available": True,
+                 "title": "Night", "cover_url": cover}
+        assert link_imports.finish(conn, row["id"], "worker", manifest={
+            "provider": provider, "url": url, "entries": [entry],
+        })
+        return row["id"]
+
+    ready = preview("spotify", spotify_url, "https://i.scdn.co/image/one", "preview_1")
+    committed = preview("spotify", spotify_url, "https://image.spotifycdn.com/two", "preview_2")
+    direct = preview("deezer", deezer_url, deezer_cover, "preview_3")
+    for key in (committed, direct):
+        entry = link_imports.get(conn, event_id, key)["manifest"]["entries"][0]
+        assert link_imports.commit(conn, event_id, key, [entry["entry_key"]])["added"] == 1
+
+    expected = {key: link_imports.get(conn, event_id, key) for key in (ready, committed, direct)}
+    for key in (ready, committed):
+        entry = expected[key]["manifest"]["entries"][0]
+        assert entry["cover_url"]
+        entry["cover_url"] = None
+    interrupt(env.deps)
+    assert env.client.delete("/api/spotify/session").json()["playlists_kept"] is True
+    assert link_recovery.pending(conn)
+    assert {key: link_imports.get(conn, event_id, key) for key in expected} == expected
+    assert dict(conn.execute("SELECT source_import_id, cover_url FROM event_tracks")) == {
+        committed: None, direct: deezer_cover,
+    }
 

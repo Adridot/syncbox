@@ -99,6 +99,12 @@ export const fr: typeof en = {
     link: 'Associer à {name}',
     confirm: 'Utiliser cette version',
   },
+  preview: {
+    local: 'Fichier local',
+    stop: 'Arrêter l’extrait',
+    unavailable: 'Extrait indisponible. Vérifie le fichier ou ouvre la source.',
+    openFailed: 'Impossible d’ouvrir la source.',
+  },
   deezer: {
     title: 'Chercher sur Deezer',
     query: 'Artiste et titre',
@@ -755,6 +761,7 @@ export const fr: typeof en = {
       'Dans les réglages de l’app, copie le « Client ID » (pas le secret) et colle-le ici. Pour connecter un autre compte que le tien, ajoute-le d’abord dans « User Management ».',
     copy: 'Copier',
     copied: 'Copié',
+    copyFailed: 'Presse-papiers indisponible. Sélectionne l’adresse et copie-la manuellement.',
   },
   setup: {
     title: 'Préparer Syncbox',

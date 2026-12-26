@@ -343,6 +343,22 @@ class TestMutateFailurePaths:
         assert log == ["guard"]  # guard ran first; nothing else did
         assert backup_dirs(backups_root) == []  # and NO backup was created
 
+    def test_collection_changed_during_backup_never_opens_the_writer(self, db, backups_root, monkeypatch):
+        install_fake_guard(monkeypatch)
+        backup = mutate_mod.create_backup
+
+        def changed(*args, **kwargs):
+            saved = backup(*args, **kwargs)
+            db.write_bytes(b"another collection")
+            return saved
+
+        monkeypatch.setattr(mutate_mod, "create_backup", changed)
+        with pytest.raises(StaleSnapshotError, match="during backup"):
+            with mutate(db, backups_root, expected_fingerprint=fingerprint(db),
+                        open_db=lambda _: pytest.fail("opened a different collection")):
+                pytest.fail("unexpected write")
+        assert len(backup_dirs(backups_root)) == 1
+
     def test_matching_fingerprint_proceeds(self, db, backups_root, monkeypatch):
         install_fake_guard(monkeypatch)
         log = []

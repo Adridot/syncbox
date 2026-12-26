@@ -12,7 +12,7 @@ import { downloadKey, useDownloadsStore } from '../stores/downloads'
 import { useStatusStore } from '../stores/status'
 import Icon from './Icon.vue'
 import SidePanel from './SidePanel.vue'
-import TrackSleeve from './TrackSleeve.vue'
+import PreviewSleeve from './PreviewSleeve.vue'
 import TrackStatus from './TrackStatus.vue'
 
 const props = defineProps<{
@@ -62,23 +62,25 @@ const reasonFor = (row: EventRow) =>
         :aria-posinset="item.index + 1"
         :style="rowStyle(item)"
       >
-        <button class="job" @click="emit('open', row)">
-          <TrackSleeve :title="row.track.title" :artist="row.track.artist" :cover="row.track.cover_url" />
-          <span class="names">
-            <b class="cut">{{ row.track.title || t('track.untitled') }}</b>
-            <span class="cut dim">{{ row.track.artist }}</span>
-          </span>
-          <span v-if="row.track.status === 'ready'" class="state play">
-            <Icon name="check" />{{ stateLabel('ready', stateFor(row)) }}
-          </span>
-          <TrackStatus
-            v-else
-            class="state"
-            :work="row.work === 'busy' ? 'busy' : 'failed'"
-            :status="row.track.status"
-            :download="stateFor(row)"
-          />
-        </button>
+        <div class="queued-track">
+          <PreviewSleeve :track="row.track" />
+          <button class="job" @click="emit('open', row)">
+            <span class="names">
+              <b class="cut">{{ row.track.title || t('track.untitled') }}</b>
+              <span class="cut dim">{{ row.track.artist }}</span>
+            </span>
+            <span v-if="row.track.status === 'ready'" class="state play">
+              <Icon name="check" />{{ stateLabel('ready', stateFor(row)) }}
+            </span>
+            <TrackStatus
+              v-else
+              class="state"
+              :work="row.work === 'busy' ? 'busy' : 'failed'"
+              :status="row.track.status"
+              :download="stateFor(row)"
+            />
+          </button>
+        </div>
         <p v-if="reasonFor(row)" class="reason">{{ reasonFor(row) }}</p>
       </li>
     </ul>
@@ -136,6 +138,15 @@ li {
 .v-rows > li {
   position: absolute;
   inset: 0 0 auto;
+}
+.queued-track {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.queued-track .job {
+  min-width: 0;
+  flex: 1;
 }
 .job {
   display: flex;

@@ -19,6 +19,16 @@ def test_the_packaged_app_must_hold_the_sha256_of_both_add_ons():
         assert manifest in BUILD
 
 
+def test_local_and_ci_builds_prepare_web_audio_before_freezing_the_app():
+    bundle = (REPO / "scripts/build_macos_release.py").read_text()
+    native = bundle.index("scripts/build_web_audio_native.py")
+    tests = bundle.index("web-audio-component/tests", native)
+    package = bundle.index("scripts/package_web_audio_component.py", tests)
+    assert native < tests < package < bundle.index('"tauri",', package)
+    assert "pnpm bundle:macos" in BUILD
+    assert "if not web_manifest.is_file()" in (REPO / "sidecar/sidecar.spec").read_text()
+
+
 def test_every_build_is_compared_and_only_tags_publish():
     assert "verify:\n    needs: build" in BUILD
     assert "gh release" not in BUILD + CI

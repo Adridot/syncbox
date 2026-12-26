@@ -7,6 +7,8 @@ import { requestConsent } from '../../api/client'
 import { refuse, show, stubEngine } from '../../__tests__/engine'
 import { i18n } from '../../i18n'
 import { router } from '../../router'
+import EventsScreen from '../../screens/EventsScreen.vue'
+import PerformancesScreen from '../../screens/PerformancesScreen.vue'
 import { useSettingsStore } from '../../stores/settings'
 import { useStatusStore } from '../../stores/status'
 import BackendDownOverlay from '../BackendDownOverlay.vue'
@@ -40,6 +42,25 @@ test('the settings and the downloads are read when the engine answers, even late
   await flushPromises()
   expect(useSettingsStore().setupOpen).toBe(true)
   expect(calls.some((call) => call.path === '/api/acquisition/jobs')).toBe(true)
+  wrapper.unmount()
+})
+
+test('first run lets the user skip both folders and Spotify, even with the guide open', async () => {
+  const calls = stubEngine({
+    'GET /api/events': { events: [] },
+    'GET /api/settings': { rekordbox_db_path: '', storage_root: '', language: 'en' },
+    'PUT /api/settings': () => refuse(400, 'invalid_request'),
+  })
+  const wrapper = await show(App, {}, () => { useStatusStore().loaded = true })
+  const setup = wrapper.get('.setup')
+  const disclosures = setup.findAll<HTMLDetailsElement>('details')
+  expect(disclosures.map(({ element }) => element.open)).toEqual([false, false])
+  for (const { element } of disclosures) element.open = true
+  expect(setup.get('ol').text()).toContain('http://127.0.0.1:8765/callback')
+  expect(setup.find('.scroll footer').exists()).toBe(false)
+  await setup.get('footer button').trigger('click')
+  expect(wrapper.find('.setup').exists()).toBe(false)
+  expect(calls.some(({ path }) => path.startsWith('/api/spotify'))).toBe(false)
   wrapper.unmount()
 })
 
@@ -117,6 +138,24 @@ test('the title bar drags the window; screens, overlays and dialogs never do', a
   // the keyboard stays on the first-run page: what it covers is out of reach
   for (const part of ['.titlebar', '.main'])
     expect(wrapper.get(part).attributes('inert'), part).toBe('true')
+  wrapper.unmount()
+})
+
+test('switching screens keeps each cached instance on its own route', async () => {
+  stubEngine({
+    'GET /api/events': { events: [] },
+    'GET /api/settings': { storage_root: '/music', rekordbox_db_path: '/db', language: 'en' },
+    'GET /api/performances': { performances: [] },
+  })
+  await router.push('/events')
+  const wrapper = await show(App, {}, () => { useStatusStore().loaded = true })
+  const events = wrapper.getComponent(EventsScreen).element
+  await router.push('/performances')
+  await flushPromises()
+  expect(wrapper.findComponent(PerformancesScreen).exists()).toBe(true)
+  await router.push('/events')
+  await flushPromises()
+  expect(wrapper.getComponent(EventsScreen).element).toBe(events)
   wrapper.unmount()
 })
 

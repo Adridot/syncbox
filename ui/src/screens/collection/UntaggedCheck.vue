@@ -8,6 +8,7 @@ import { ApiError, api } from '../../api/client'
 import type { MyTag, UntaggedList, UntaggedTrack } from '../../api/types'
 import MenuButton from '../../components/MenuButton.vue'
 import TagPicker from '../../components/TagPicker.vue'
+import TrackTitle from '../../components/TrackTitle.vue'
 import { useCheck, whereIs } from '../../lib/check'
 import { useRefreshOnReturn } from '../../lib/refresh'
 import { trackName } from '../../lib/tracks'
@@ -73,6 +74,11 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => tracks.v
       </button>
     </template>
     <div class="table-body">
+      <div class="table-head">
+        <span class="title-heading">{{ t('events.column.title') }}</span>
+        <span class="artist">{{ t('events.column.artist') }}</span>
+        <span>{{ t('library.tag') }}</span>
+      </div>
       <div ref="body" class="v-rows" :style="{ height: `${totalSize}px` }">
         <div
           v-for="{ item, row } in rowItems"
@@ -82,8 +88,8 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => tracks.v
           :data-index="item.index"
           :style="rowStyle(item)"
         >
-          <span class="cut" :title="row.title ?? ''">{{ row.title || t('track.untitled') }}</span>
-          <span class="cut soft" :title="row.artist ?? ''">{{ row.artist }}</span>
+          <TrackTitle :track="row" :unnamed="t('track.untitled')" />
+          <span class="artist cut dim" :title="row.artist ?? ''">{{ row.artist }}</span>
           <TagPicker
             :model-value="picked[row.id] ?? []"
             :catalog="catalog"
@@ -129,8 +135,19 @@ const { rowItems, totalSize, measure, rowStyle } = useVirtualRows(() => tracks.v
 </template>
 
 <style scoped>
+.table-head,
 .row {
-  grid-template-columns: minmax(0, 4fr) minmax(0, 2fr) minmax(0, 5fr) 28px;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 2fr) minmax(190px, 5fr) 28px;
+}
+.row-note {
+  padding-left: var(--track-indent);
+  margin-top: 0;
+}
+@container (max-width: 670px) {
+  .table-head,
+  .row {
+    grid-template-columns: minmax(0, 1fr) minmax(160px, 0.9fr) 28px;
+  }
 }
 .tags {
   padding: 3px 0;

@@ -6,8 +6,19 @@ import { type Ref, computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { ApiError, NetworkError } from '../api/client'
+import type { ReviewedTrack } from '../api/types'
 import { useStatusStore } from '../stores/status'
 import { describeError } from './errors'
+
+export function reviewedTrack(track: ReviewedTrack): ReviewedTrack {
+  const { id, status, content_id, staging_file_path, review_identity } = track
+  return { id, status, content_id, staging_file_path, review_identity }
+}
+
+export function recordingChanged(before: ReviewedTrack, now: ReviewedTrack): boolean {
+  return before.status !== now.status || before.content_id !== now.content_id ||
+    before.staging_file_path !== now.staging_file_path || before.review_identity !== now.review_identity
+}
 
 /* The button that writes comes under the pointer that asked for the review: the
    second click of a double click must not reach it.

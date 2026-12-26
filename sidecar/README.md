@@ -53,7 +53,11 @@ The release scanner in `scripts/run_phase6_packaging.py`
 performs the complementary app-tree, lock, license, architecture, signature,
 secret, and archive checks.
 
-The tests that write in an encrypted Rekordbox database skip unless
+The [history export and restore test](tests/test_history_export.py) creates its
+own encrypted collection in a temporary directory. See the [Rekordbox QA
+record](../docs/QA_REKORDBOX.md) for the separate checks in Rekordbox.
+
+Tests that rely on the shared collection skip unless
 `sidecar/tests/testdata/master.db` exists. Make one of made-up tracks, as CI does:
 `PYTHONPATH=src uv run python tests/make_collection.py`. A copy of a real one
 works too ([guide](tests/testdata/README.md)).

@@ -80,6 +80,7 @@ onBeforeUnmount(() => {
         :style="{ maxWidth: width ?? '520px' }"
       >
         <h2 :id="titleId">{{ title }}</h2>
+        <div v-if="$slots.context" class="context"><slot name="context" /></div>
         <div class="modal-body"><slot /></div>
         <div v-if="$slots.foot" class="modal-foot"><slot name="foot" /></div>
       </div>
@@ -110,7 +111,20 @@ onBeforeUnmount(() => {
   outline: none;
 }
 h2 {
-  padding: 18px 22px 10px;
+  flex: none;
+  max-height: 25vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: 18px 22px 12px;
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+.context {
+  flex: none;
+  max-height: 24vh;
+  overflow-y: auto;
+  padding: 4px 22px 14px;
+  border-bottom: 1px solid var(--line);
 }
 .modal-body {
   display: flex;
@@ -118,15 +132,30 @@ h2 {
   gap: 14px;
   min-height: 0;
   overflow-y: auto;
-  padding: 2px 22px 4px;
+  overscroll-behavior: contain;
+  scroll-padding-block: 8px;
+  padding: 4px 22px 18px;
+  overflow-wrap: anywhere;
   color: var(--text-soft);
+}
+.modal-body > :slotted(*) {
+  flex-shrink: 0;
 }
 .modal-foot {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 16px 22px 18px;
+  padding: 14px 22px;
+}
+.modal-foot > :slotted(button) {
+  min-height: 32px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .modal-foot > :slotted(.left) {
   margin-right: auto;

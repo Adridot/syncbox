@@ -27,7 +27,7 @@ A library or event track in status `ready` whose `staging_file_path` no longer p
 
 ### Requirement: Imports validate staged files before any Rekordbox write
 
-Library and event imports SHALL verify, before opening the Rekordbox write transaction, that every selected `ready` row's `staging_file_path` resolves to a regular file. Rows failing this check SHALL be reclassified to `missing` (staging path cleared, jobs retained). A library import SHALL exclude and report them and import the remaining selected rows normally. An event import SHALL refuse the whole reviewed plan with `stale_snapshot`, so that the user agrees to the new one. The Rekordbox database SHALL NOT be modified on behalf of a row whose staged file is unavailable.
+Before opening a Rekordbox write transaction, imports SHALL check that each selected `ready` row's `staging_file_path` points to a regular file. Failed rows SHALL become `missing` with paths cleared and jobs retained. They SHALL cause no Rekordbox writes. Library imports SHALL report and exclude them and import the remaining rows. Event imports SHALL reject the entire plan with `stale_snapshot` and require fresh approval.
 
 #### Scenario: Library import with one vanished staged file
 

@@ -10,7 +10,7 @@ import pytest
 
 from syncbox import api, appdb, link_imports, link_resolution, performances, provider_http
 from syncbox.music_links import LinkError
-from test_api import make_env
+from test_api import inspected_import, make_env
 
 SPOTIFY_ID = "A" * 22
 
@@ -210,7 +210,7 @@ def test_interrupted_preview_requeues_and_reset_discards_late_work(tmp_path):
     worker.start()
     try:
         assert entered.wait(2)
-        response = env.client.post("/api/data/import", json={"path": str(tmp_path / "replacement.db")})
+        response = env.client.post("/api/data/import", json=inspected_import(env.client, tmp_path / "replacement.db"))
         assert response.status_code == 200
         release.set()
     finally:

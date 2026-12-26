@@ -82,6 +82,12 @@ export const useDownloadsStore = defineStore('downloads', {
     running: (state) => state.total > 0,
   },
   actions: {
+    /** A backup can reuse job and track IDs. Replacing the jobs object also
+        lets requests still in flight recognize the end of their queue. */
+    afterRestore() {
+      this.$reset()
+      return this.resume()
+    },
     /** The one place where an answer of the engine is written down. */
     record(job: AcquisitionJob) {
       const key = jobKey(job)
@@ -103,9 +109,10 @@ export const useDownloadsStore = defineStore('downloads', {
     /** Where every download stands now. Reads, and starts nothing. What the
         engine does not tell any more (deleted event, imported data) goes. */
     async look() {
-      const before = new Set(Object.values(this.jobs).map((job) => job.id))
+      const queue = this.jobs
+      const before = new Set(Object.values(queue).map((job) => job.id))
       const list = await listJobs().catch(() => null)
-      if (!list) return // what is known stays on screen
+      if (!list || queue !== this.jobs) return
       const listed = [...list.active, ...list.recent].sort((a, b) => a.id - b.id)
       // an older job never hides the one that replaced it
       const last = new Map(listed.map((job) => [jobKey(job), job]))
@@ -127,9 +134,10 @@ export const useDownloadsStore = defineStore('downloads', {
         before its worker claims anything, so quitting the app mid-way never
         truncates the queue. `refused`: why the engine took none of them. */
     async run(items: DownloadItem[]): Promise<{ ok: number; failed: number; refused?: string }> {
+      const queue = this.jobs
       // replacing the file of a collection entry: one consent for the batch
       if (items.some((item) => item.relink)) {
-        if (!(await requestConsent('anlz'))) return { ok: 0, failed: 0 }
+        if (!(await requestConsent('anlz')) || queue !== this.jobs) return { ok: 0, failed: 0 }
         items = items.map((item) => (item.relink ? { ...item, anlz_consent: true } : item))
       }
       const keys = items.map(itemKey)
@@ -140,11 +148,13 @@ export const useDownloadsStore = defineStore('downloads', {
           '/api/acquisition/jobs/batch',
           { items },
         )
+        if (queue !== this.jobs) return { ok: 0, failed: 0 }
         const owners = new Set(jobs.map(jobKey))
         if (jobs.length !== items.length || !keys.every((key) => owners.has(key)))
           throw new Error('Acquisition response has missing or unknown owners')
         return await this.follow(jobs)
       } catch (cause) {
+        if (queue !== this.jobs) return { ok: 0, failed: 0 }
         // one of them is enough to refuse a batch: it says nothing of each track
         if (cause instanceof ApiError && items.length > 1) {
           for (const key of keys)
@@ -167,6 +177,7 @@ export const useDownloadsStore = defineStore('downloads', {
       )
     },
     async follow(jobs: AcquisitionJob[]): Promise<{ ok: number; failed: number }> {
+      const queue = this.jobs
       const waiting = new Set(jobs.map((job) => job.id))
       // the queue can be read again before the answer to the request that
       // filled it: whoever sees a job first counts it
@@ -192,9 +203,11 @@ export const useDownloadsStore = defineStore('downloads', {
         jobs.forEach(read)
         while (waiting.size) {
           await new Promise((resolve) => setTimeout(resolve, POLL_MS))
+          if (queue !== this.jobs) break
           let listed: AcquisitionJob[]
           try {
             const { active, recent } = await listJobs()
+            if (queue !== this.jobs) break
             listed = [...active, ...recent]
           } catch {
             continue // the engine is restarting: its queue is still there, ask again
@@ -211,8 +224,10 @@ export const useDownloadsStore = defineStore('downloads', {
         }
         return { ok, failed: jobs.length - ok }
       } finally {
-        this.done -= own.size
-        this.total -= own.size
+        if (queue === this.jobs) {
+          this.done -= own.size
+          this.total -= own.size
+        }
       }
     },
   },

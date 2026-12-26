@@ -253,6 +253,7 @@ def apply_to_rekordbox(
     storage_root,
     track_ids: list[int],
     *,
+    reviewed_identities=None,
     retention: int = 20,
     app_db_path=None,
 ) -> dict:
@@ -272,6 +273,11 @@ def apply_to_rekordbox(
             "only matched, ready or imported rows can be applied (5.6); refused: "
             + ", ".join(f"{t['id']}={t['status']}" for t in wrong_status)
         )
+    collection = list(cache.get(storage_root))
+    current = {str(row["content_id"]): row for row in collection}
+    for track in tracks:
+        source_identity.check_review(track, current, reviewed_identities, allow_missing=True)
+
     # staged-file-integrity: verify staged files BEFORE mutate() so no
     # Rekordbox write is attempted for a vanished file. Invalid rows are
     # reclassified 'missing' + excluded; the valid rows import normally.
@@ -286,10 +292,6 @@ def apply_to_rekordbox(
     if not tracks:
         return {"imported": 0, "reclassified_missing": reclassified}
 
-    # Refresh the snapshot so mutate's freshness guard covers exactly what
-    # this apply is based on (the cache invalidates itself on commit).
-    collection = list(cache.get(storage_root))
-    current = {str(row["content_id"]): row for row in collection}
     with repos.transaction(conn):
         for track in tracks:
             if track["status"] == "ready":
@@ -329,7 +331,7 @@ def apply_to_rekordbox(
         backup_reason="library_apply",
     ) as db:
         for track in tracks:
-            source_identity.require_current_audio(conn, track, current, storage_root)
+            source_identity.require_current_audio(conn, track, current, storage_root, reviewed_identities)
             content_id = track["content_id"]
             if track["status"] == "ready":
                 content_id = import_recording(db, track, collection, storage_root)

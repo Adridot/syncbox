@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { api, NetworkError } from '../../api/client'
+import { api, ApiError, NetworkError } from '../../api/client'
 import type { Holdings } from '../../api/types'
 import BeforeAfter from '../../components/BeforeAfter.vue'
 import LanguageSelect from '../../components/LanguageSelect.vue'
@@ -10,6 +10,8 @@ import ModalShell from '../../components/ModalShell.vue'
 import NoticeBar, { type Notice } from '../../components/NoticeBar.vue'
 import { describeError } from '../../lib/errors'
 import { hasShell, openExternal, pickFile, pickSaveFile, revealInFolder } from '../../shell'
+import { useDownloadsStore } from '../../stores/downloads'
+import { usePlaceStore } from '../../stores/place'
 import { useSettingsStore } from '../../stores/settings'
 import { useStatusStore } from '../../stores/status'
 
@@ -18,11 +20,14 @@ const PRIVACY_URL = `https://github.com/Adridot/syncbox/blob/v${__APP_VERSION__}
 const { t, te } = useI18n()
 const settings = useSettingsStore()
 const status = useStatusStore()
+const place = usePlaceStore()
+const downloads = useDownloadsStore()
 
 const notice = ref<Notice | null>(null)
 const busy = ref(false)
 /** the file about to replace everything Syncbox knows */
-const replacing = ref<{ path: string; now: Holdings; then: Holdings } | null>(null)
+type Inspection = { now: Holdings; then: Holdings; sha256: string }
+const replacing = ref<(Inspection & { path: string }) | null>(null)
 /** what it replaced: another import brings it back */
 const saved = ref('')
 const log = ref<{ path?: string; lines: string[] } | null>(null)
@@ -79,17 +84,20 @@ async function chooseData() {
   const path = await pickFile()
   if (!path) return
   await act(async () => {
-    const found = await api.post<{ now: Holdings; then: Holdings }>('/api/data/inspect', { path })
+    const found = await api.post<Inspection>('/api/data/inspect', { path })
     replacing.value = { path, ...found }
     return ''
   })
 }
-async function importData(path: string) {
+async function importData({ path, sha256 }: Inspection & { path: string }) {
   await act(async () => {
     let backup: string | null
     try {
-      backup = (await api.post<{ backup: string | null }>('/api/data/import', { path })).backup
+      backup = (await api.post<{ backup: string | null }>('/api/data/import', { path, sha256 })).backup
+      place.afterRestore()
+      void downloads.afterRestore()
     } catch (cause) {
+      if (cause instanceof ApiError && cause.code === 'stale_snapshot') throw new Error(t('plan.stale'))
       // the file is replaced in one go, but nobody said whether it was
       throw cause instanceof NetworkError ? new Error(t('settings.importLost')) : cause
     } finally {
@@ -174,7 +182,7 @@ async function readLog(event: Event) {
       <button class="btn-secondary" :disabled="busy" @click="replacing = null">
         {{ t('common.cancel') }}
       </button>
-      <button class="btn-danger" :disabled="busy" @click="importData(replacing.path)">
+      <button class="btn-danger" :disabled="busy" @click="importData(replacing)">
         {{ t('settings.replaceConfirm') }}
       </button>
     </template>

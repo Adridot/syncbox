@@ -53,7 +53,22 @@ disconnect Spotify.
 
 ## Artwork
 
-For playlist, event and history tracks that come from Spotify or Deezer, Syncbox stores the address of the cover given with the track, not the image. The interface loads it directly from the image servers of Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address, as for any image. No other address is accepted, neither when it is stored nor when it is displayed. When Spotify is connected, Syncbox asks it for the addresses that are missing: at startup, after you connect the account, after an import or a restore, and after a synchronization when the previous search was cut short. Disconnecting Spotify removes the Spotify addresses, even while the outcome of an interrupted write is unknown.
+Syncbox stores only the cover addresses for playlists, event imports and tracks in your library, events and history. The interface loads images directly from Spotify (`scdn.co`, `spotifycdn.com`) or Deezer (`dzcdn.net`) when the track is on screen, without a referrer. Those servers see your IP address. Syncbox accepts track artwork only from these image hosts.
+
+With Spotify connected, Syncbox looks up missing covers at startup, after you connect, after an import or restore, and after a sync if the previous search was interrupted. Disconnecting removes Spotify cover addresses from the active database, including followed playlists and saved import previews, even while a write awaits recovery. Deezer covers stay in place.
+
+## Listening to a track
+
+Selecting a playable track cover starts a preview of up to 30 seconds. Local
+media is served to the app over loopback by recording ID. It stays on this Mac.
+The player does not change tags, create downloads or record listening history.
+Spotify, YouTube and SoundCloud tracks without a local file only link out to
+the original service.
+
+For a Deezer item without a local file, a click requests the preview for that
+exact Deezer ID. Search results already include the preview address when one
+is available. The app streams it from Deezer, which receives the request and
+your IP address. Syncbox does not save the clip or look up a substitute.
 
 ## Disconnect and deletion
 

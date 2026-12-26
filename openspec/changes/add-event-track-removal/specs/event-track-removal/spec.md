@@ -30,13 +30,7 @@ Removal SHALL be a two-step operation over a batch of chosen tracks. The first s
 
 ### Requirement: What happens to a track depends on where its audio lives
 
-For each applied track in the batch, the plan SHALL classify the outcome from the location of its audio and from whether any other Rekordbox tag retains it:
-
-- audio in the permanent library, or outside application-managed storage: the event's tag is removed from the entry and the file is left untouched;
-- audio staged for this event and retained by no other tag: the event's tag is removed, the Rekordbox entry is soft-deleted, and the staged file is deleted;
-- audio staged for this event and retained by another tag: unresolved, see the blocking requirement.
-
-This classification SHALL be the same one the full event deletion applies, so that the two operations cannot diverge.
+Removal and full event deletion SHALL use the same classification for applied tracks. Permanent or external audio SHALL lose only the event tag. For audio staged by this event alone, removal SHALL remove the tag, soft-delete the Rekordbox entry and trash the file. Another retaining tag SHALL make the staged track unresolved in the removal plan.
 
 #### Scenario: Track the user already owned
 
@@ -140,7 +134,7 @@ A removal SHALL leave the event's MyTag, its smart playlist, its staging directo
 
 ### Requirement: A removal is recoverable and never leaves a half-written state
 
-A removal that writes to Rekordbox SHALL take a backup beforehand, as every other Rekordbox write does. Its files SHALL only be deleted after the Rekordbox change has been durably committed, so a failure during the write leaves both the database and the files intact. A removal that writes nothing to Rekordbox SHALL delete the files first and take the tracks out of the list last, so that a cut leaves them listed. A removal SHALL be refused while the music folder is not there. A failure after the commit SHALL leave the files in place and report the incomplete cleanup rather than losing them.
+Removal SHALL require the music folder. A Rekordbox write SHALL have a backup and commit durably before file cleanup. A failed write SHALL leave the database and files intact. After commit, failed cleanup SHALL preserve the remaining files and report them. Without a Rekordbox write, removal SHALL delete files before taking tracks off the list so an interruption leaves them listed.
 
 #### Scenario: Failure during the Rekordbox write
 

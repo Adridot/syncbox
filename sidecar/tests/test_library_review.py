@@ -1,8 +1,10 @@
 """The reference case of the library, on the demo playlists and a disposable
 collection: 17 sources, one that fails, 11 clear additions and 41 doubtful ones."""
 
+import os
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from demo import server as demo
@@ -13,7 +15,7 @@ from syncbox import api, repos
 from syncbox.safety import process_guard
 
 DISCO, RNB, SOUL = 1, 2, 3
-KEYS = ("id", "status", "content_id", "staging_file_path", "tags", "missing_tags")
+KEYS = ("id", "status", "content_id", "staging_file_path", "review_identity", "tags", "missing_tags")
 
 
 @pytest.fixture
@@ -100,6 +102,84 @@ def test_a_plan_that_changed_writes_nothing(env, change):
     assert not list(deps.backups_root.glob("*"))
 
 
+@pytest.mark.parametrize("change", ["recording", "uuid", "isrc", "file", "source"])
+def test_the_same_content_id_cannot_authorize_another_recording(env, change):
+    deps, collection, client = env
+    plan = _waiting(client, DISCO)
+    track, other = plan[:2]
+    original_db = collection.stat()
+    with closing(sqlite3.connect(collection)) as db, db:
+        if change == "recording":
+            db.execute(
+                "UPDATE djmdContent SET (FolderPath, Title, ISRC) = "
+                "(SELECT FolderPath, Title, ISRC FROM djmdContent WHERE ID = ?) WHERE ID = ?",
+                (other["content_id"], track["content_id"]),
+            )
+        elif change == "uuid":
+            db.execute("UPDATE djmdContent SET UUID = 'X' || substr(UUID, 2) WHERE ID = ?", (track["content_id"],))
+        elif change == "isrc":
+            db.execute("UPDATE djmdContent SET ISRC = 'GBABC2600001' WHERE ID = ?", (track["content_id"],))
+        elif change == "file":
+            path = Path(deps.storage_root) / "collection" / f"{track['content_id']}.wav"
+            original = path.stat()
+            replacement = path.with_suffix(".new")
+            replacement.write_bytes(b"x" * original.st_size)
+            os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+            replacement.replace(path)
+        else:
+            deps.conn.execute("UPDATE library_tracks SET title = 'Other' WHERE id = ?", (track["id"],))
+    if change == "uuid":
+        # A file copy can preserve both attributes used by the snapshot cache.
+        assert collection.stat().st_size == original_db.st_size
+        os.utime(collection, ns=(original_db.st_atime_ns, original_db.st_mtime_ns))
+    before = _links(collection)
+    refused = _send(client, plan)
+    assert (refused.status_code, refused.json().get("error")) == (409, "stale_snapshot")
+    assert _links(collection) == before
+    assert not list(deps.backups_root.glob("*"))
+    refreshed = _waiting(client, DISCO)[0]
+    assert refreshed["review_identity"] != track["review_identity"]
+    if change == "recording":
+        assert refreshed["matched_version"]["title"] == other["title"]
+
+
+def test_missing_identity_never_authorizes_a_present_track(env):
+    deps, collection, client = env
+    track = _waiting(client, DISCO)[0]
+    track.pop("review_identity")
+    before = _links(collection)
+    refused = client.post("/api/library/apply", json={"review": {"tracks": [track]}})
+    assert (refused.status_code, refused.json()["error"]) == (409, "stale_snapshot")
+    assert _links(collection) == before and not list(deps.backups_root.glob("*"))
+
+
+def test_a_replacement_during_backup_rolls_back_the_batch(env, monkeypatch):
+    deps, collection, client = env
+    plan = _waiting(client, DISCO)[:2]
+    before = _links(collection)
+    opener = api.library_service.open_rekordbox
+
+    def replace_before_open(path):
+        audio = Path(deps.storage_root) / "collection" / f"{plan[1]['content_id']}.wav"
+        audio.write_bytes(b"replacement")
+        return opener(path)
+
+    monkeypatch.setattr(api.library_service, "open_rekordbox", replace_before_open)
+    refused = _send(client, plan)
+    assert (refused.status_code, refused.json()["error"]) == (409, "stale_snapshot")
+    assert _links(collection) == before
+    assert len(list(deps.backups_root.glob("*"))) == 1
+    assert not api.link_recovery.pending(deps.conn)
+
+
+def test_an_unrelated_recording_does_not_invalidate_the_review(env):
+    _, collection, client = env
+    chosen, other = _waiting(client, DISCO)[:2]
+    with closing(sqlite3.connect(collection)) as db, db:
+        db.execute("UPDATE djmdContent SET Title = 'Other' WHERE ID = ?", (other["content_id"],))
+    assert _send(client, [chosen]).json()["imported"] == 1
+
+
 def test_a_file_that_is_gone_is_reported_and_the_rest_is_written(env, tmp_path):
     _, collection, client = env
     before = _links(collection)
@@ -134,7 +214,8 @@ def test_a_plan_never_holds_the_same_track_twice(env):
     assert _send(client, [track, track]).status_code == 400
 
 
-def test_another_file_is_another_plan(env, tmp_path):
+@pytest.mark.parametrize("same_path", [False, True])
+def test_another_file_is_another_plan(env, tmp_path, same_path):
     deps, collection, client = env
     track = _waiting(client, DISCO)[0]
     files = [tmp_path / "music" / name for name in ("heard.wav", "other.wav")]
@@ -145,12 +226,15 @@ def test_another_file_is_another_plan(env, tmp_path):
                           " WHERE id = ?", (str(files[0]), track["id"]))
     planned = [t for t in _waiting(client, DISCO) if t["id"] == track["id"]]
     assert planned[0]["staging_file_path"] == str(files[0])
-    with deps.conn:
+    if same_path:
+        files[1].replace(files[0])
+    else:
         deps.conn.execute("UPDATE library_tracks SET staging_file_path = ? WHERE id = ?", (str(files[1]), track["id"]))
     before = _links(collection)
     refused = _send(client, planned)
     assert (refused.status_code, refused.json()["error"]) == (409, "stale_snapshot")
     assert _links(collection) == before
+    assert not list(deps.backups_root.glob("*"))
 
 
 def test_a_collection_that_cannot_be_read_is_no_change_of_plan(env, monkeypatch):
@@ -208,4 +292,4 @@ def test_the_order_of_the_plan_is_kept(env):
     deps, _, client = env
     waiting = _waiting(client, DISCO)
     plan = [{key: t[key] for key in KEYS} for t in waiting[5:] + waiting[:5]]
-    assert api._reviewed_library_ids(deps, {"review": {"tracks": plan}}) == [t["id"] for t in plan]
+    assert list(api._reviewed_library_tracks(deps, {"review": {"tracks": plan}})) == [t["id"] for t in plan]

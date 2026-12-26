@@ -2,6 +2,11 @@ packages:
   - ui
   - shell
 
+# Only the explicitly selected type checker update and its matching core.
+minimumReleaseAgeExclude:
+  - '@vue/language-core@3.4.5'
+  - vue-tsc@3.4.5
+
 # js-beautify and editorconfig (test tools, through @vue/test-utils) still ask
 # for versions with known vulnerabilities. Remove once they ask for these.
 overrides:
