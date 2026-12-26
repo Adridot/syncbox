@@ -30,5 +30,12 @@ candidate: same title and artist in every case, 15 in `Collection` and 1 in
 the remix content, not to the Neil Diamond original: the ISRC keeps the two
 recordings apart.
 
-Not executed. Task 5.2 (execution on production and the Rekordbox check)
-belongs to the owner, from Health > Backups on the released build.
+The preview did not execute the repair. It provides no evidence of a production write or Rekordbox readback.
+
+## Status since v0.11.0
+
+The [v0.11.0 redesign](https://github.com/Adridot/syncbox/pull/76) removed the
+repair module, API and Health panel. Task 5.2 is historical and remains unchecked.
+The independent ISRC matching rule still applies. Under the
+[current event review contract](../../../docs/SPEC-UNIFIED.md#9-implemented-design-decisions),
+a lost match invalidates the entire reviewed plan before any Rekordbox write.

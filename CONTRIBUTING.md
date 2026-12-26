@@ -9,8 +9,10 @@ path is high. Everything else is ordinary open-source work.
 You need an Apple Silicon Mac on macOS 14 or later, plus
 [pnpm](https://pnpm.io), [Rust](https://rustup.rs), and
 [uv](https://docs.astral.sh/uv/). The build uses separate locked Python
-projects: Python 3.14 for the base sidecar and Python 3.13 for the optional
-component.
+projects with Python 3.14 for the base sidecar and Python 3.13 for the two
+optional components. Use the tool versions pinned in `release-build.json`.
+The bundle command builds both add-ons and embeds their install manifests.
+The first build needs internet access to obtain the pinned sources and notices.
 
 ```sh
 pnpm install --frozen-lockfile

@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { api } from '../api/client'
 import type { EventSummary } from '../api/types'
 import DeleteEventsModal from '../components/DeleteEventsModal.vue'
+import EmptyArtwork from '../components/EmptyArtwork.vue'
 import EventDetail from '../components/EventDetail.vue'
 import EventList from '../components/EventList.vue'
 import Icon from '../components/Icon.vue'
@@ -201,6 +202,7 @@ const pickedEvents = computed(
       />
       <p v-else-if="events.length" class="empty">{{ t('events.pickOne') }}</p>
       <div v-else class="empty">
+        <EmptyArtwork place="events" />
         <h2>{{ t('events.noneTitle') }}</h2>
         <p>{{ t('events.noneBody') }}</p>
         <button class="btn-primary" :disabled="status.recoveryPending" @click="editing = 'new'">

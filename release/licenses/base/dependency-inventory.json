@@ -1,6 +1,6 @@
 {
   "artifact": "base",
-  "artifact_version": "0.11.1",
+  "artifact_version": "0.12.0",
   "entries": [
     {
       "bundled_components": [
@@ -62,45 +62,45 @@
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/javascript/@intlify/core-base-11.5.3/00-LICENSE",
+          "path": "texts/javascript/@intlify/core-base-11.6.0/00-LICENSE",
           "sha256": "403a4d6f9815ae33bd7a613202529f0805045c642f92a169fa673d7fa07dd568"
         }
       ],
       "name": "@intlify/core-base",
       "scope": "base-production",
-      "source": "https://registry.npmjs.org/@intlify/core-base/-/core-base-11.5.3.tgz",
-      "source_integrity": "sha512-xlTkSbe4+leUsiX6m5BpgfO3suzg+N+AukIpSfLYHA4cKm2Mzd/tZwHXC6xa+s04peL1j6zTNmymMmYXcKp9sQ==",
-      "version": "11.5.3"
+      "source": "https://registry.npmjs.org/@intlify/core-base/-/core-base-11.6.0.tgz",
+      "source_integrity": "sha512-5v+i88tHejLpY1ERiuqZbWzh/qbOB0KsswoynRJ/TXsWOyiWTB5UM9iis3FKcAX5LEMz+BVSeRTDhl122Sm+6g==",
+      "version": "11.6.0"
     },
     {
       "ecosystem": "javascript",
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/javascript/@intlify/message-compiler-11.5.3/00-LICENSE",
+          "path": "texts/javascript/@intlify/message-compiler-11.6.0/00-LICENSE",
           "sha256": "403a4d6f9815ae33bd7a613202529f0805045c642f92a169fa673d7fa07dd568"
         }
       ],
       "name": "@intlify/message-compiler",
       "scope": "base-production",
-      "source": "https://registry.npmjs.org/@intlify/message-compiler/-/message-compiler-11.5.3.tgz",
-      "source_integrity": "sha512-atE/3oXG86d8VVZHeD/8X9mFH2uGxxQ8vqIXmTtVvK1ywrvcWzzlobOHO6cA8SoqBDbvp3d0buqjJk1Wk9d2jw==",
-      "version": "11.5.3"
+      "source": "https://registry.npmjs.org/@intlify/message-compiler/-/message-compiler-11.6.0.tgz",
+      "source_integrity": "sha512-5NEVUXqEmCDhg/uqp07V8POOon/98gXOYpMp4cP5yGsEufcBRRDVvosh+3wPj5vc2a0FnB8KYL7WxvdROW8hrg==",
+      "version": "11.6.0"
     },
     {
       "ecosystem": "javascript",
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/javascript/@intlify/shared-11.5.3/00-LICENSE",
+          "path": "texts/javascript/@intlify/shared-11.6.0/00-LICENSE",
           "sha256": "403a4d6f9815ae33bd7a613202529f0805045c642f92a169fa673d7fa07dd568"
         }
       ],
       "name": "@intlify/shared",
       "scope": "base-production",
-      "source": "https://registry.npmjs.org/@intlify/shared/-/shared-11.5.3.tgz",
-      "source_integrity": "sha512-SrbscWWaJmviEOh1jl9o3OruOPp8ywg5RlYOghN4bgliZuvNj88HFYFXgLPe3XcIU5C52fqFE86uAi8X6GwfIg==",
-      "version": "11.5.3"
+      "source": "https://registry.npmjs.org/@intlify/shared/-/shared-11.6.0.tgz",
+      "source_integrity": "sha512-Qy11Iz3r+Ku0KmbdXUz+yRLvcoZL36mRQpMCkZRhPFSkwW8Q/wtpuHlm8Y9PpAEoYLGqLEEUDvAQG5Rn1APcZw==",
+      "version": "11.6.0"
     },
     {
       "ecosystem": "javascript",
@@ -261,30 +261,30 @@
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/javascript/vue-i18n-11.5.3/00-LICENSE",
+          "path": "texts/javascript/vue-i18n-11.6.0/00-LICENSE",
           "sha256": "403a4d6f9815ae33bd7a613202529f0805045c642f92a169fa673d7fa07dd568"
         }
       ],
       "name": "vue-i18n",
       "scope": "base-production",
-      "source": "https://registry.npmjs.org/vue-i18n/-/vue-i18n-11.5.3.tgz",
-      "source_integrity": "sha512-4gsMlEhHg1+WCnhkx/9S3kWnydk5W7h4xINmhoPM+r9KIRU2gKVpUjDH4gPoJuag1ei0gqSjTwy4SY+I5UTnyQ==",
-      "version": "11.5.3"
+      "source": "https://registry.npmjs.org/vue-i18n/-/vue-i18n-11.6.0.tgz",
+      "source_integrity": "sha512-iTzg0Wzy1GNCY4uW0IgmsKGx/qzsHrFbQalo2pLGZ9b8IQLftIhiOJRfEP5Q3jSsmvwfNKoB7VHlQMZnkP6ZXg==",
+      "version": "11.6.0"
     },
     {
       "ecosystem": "javascript",
       "license": "MIT",
       "license_files": [
         {
-          "path": "texts/javascript/vue-router-5.7.6/00-LICENSE",
+          "path": "texts/javascript/vue-router-5.7.7/00-LICENSE",
           "sha256": "91a2845c4db44e7497b514b98634a674c737986ad0db81599307cf733bf850b2"
         }
       ],
       "name": "vue-router",
       "scope": "base-production",
-      "source": "https://registry.npmjs.org/vue-router/-/vue-router-5.7.6.tgz",
-      "source_integrity": "sha512-bOdyiLOAwf+f5Kzr65M3Ab72mNpLc1mSrS0G+Bq0isu0wxK8D4aYVQLW/jac1s5NRn0+nEYwqEH66PTEWxpu2g==",
-      "version": "5.7.6"
+      "source": "https://registry.npmjs.org/vue-router/-/vue-router-5.7.7.tgz",
+      "source_integrity": "sha512-x6Cb/b9aNQo+oU+YgFuHh1rr5ahll9zvoC0WJH85KKo3Uxkce/bY0c1+NdO9vYEBVM3oX+MZ3QEJ49F4xMsZKg==",
+      "version": "5.7.7"
     },
     {
       "ecosystem": "native-runtime",
@@ -772,7 +772,7 @@
       ],
       "name": "sqlcipher3-wheels",
       "scope": "base-runtime",
-      "source": "https://github.com/Adridot/syncbox/tree/v0.11.1/sidecar/vendor/sqlcipher3-commoncrypto",
+      "source": "https://github.com/Adridot/syncbox/tree/v0.12.0/sidecar/vendor/sqlcipher3-commoncrypto",
       "source_path": "sidecar/vendor/sqlcipher3-commoncrypto",
       "source_tree_sha256": "345839c783718af1b1501bd7045ebe5d2b7d767b23ff8fde37f5964bd157ce4c",
       "upstream_source": "https://files.pythonhosted.org/packages/40/cf/5ea192a45c79e93a1a05fed799e502ceb1bd728479d3dfeb7bd5cc7a661c/sqlcipher3-0.7.0.tar.gz",
@@ -786,20 +786,20 @@
       "license": "BSD-3-Clause",
       "license_files": [
         {
-          "path": "texts/python/sse-starlette-4.0.1/00-AUTHORS",
+          "path": "texts/python/sse-starlette-4.0.3/00-AUTHORS",
           "sha256": "c2ff63d2ecf128bbda8ab1b2016830a5da124202fbb97168685bb9946aed3f1a"
         },
         {
-          "path": "texts/python/sse-starlette-4.0.1/01-LICENSE",
+          "path": "texts/python/sse-starlette-4.0.3/01-LICENSE",
           "sha256": "80af6bfccbebd2c14d4aab96695cab9950e177190cc80f5ef819e99996883e8e"
         }
       ],
       "name": "sse-starlette",
       "scope": "base-runtime",
-      "source": "https://files.pythonhosted.org/packages/e5/74/65d52700401033bd2a0f230f92d909c66e08057a8adbe910acf5ad77bce0/sse_starlette-4.0.1.tar.gz",
-      "source_sha256": "9c17694696fc98f91a5bf2b358c9e2d6c9269e44ad452f4f8feb5c124dcc9e38",
-      "source_size": 58971,
-      "version": "4.0.1"
+      "source": "https://files.pythonhosted.org/packages/58/af/24c17900062dc8707632fa44de66573d6dc587d4fb3fe270a0f74be3c9a2/sse_starlette-4.0.3.tar.gz",
+      "source_sha256": "e5c1b6f43ff93c072b086902b8be604d94c74baa804901e2d0c8aac1adf751e4",
+      "source_size": 61666,
+      "version": "4.0.3"
     },
     {
       "ecosystem": "python",
@@ -5919,10 +5919,10 @@
     }
   ],
   "inputs": {
-    "cargo_lock_sha256": "9fbdd19dae8e5dae90ac107feaf6d2d5034bae60c42df63c93708ff215782ec3",
-    "pnpm_lock_sha256": "7436128fe7d7994e42db9120e2b6f68ee786803c9be0822471db7277e5c7be77",
-    "python_lock_sha256": "a93c4daa291857df9e39188923b2072ef953276510161bbff386d37d9cc8db83",
-    "release_build_sha256": "bd55de6b7a2610c50e7fee52fa9eb3a61a14329db0beda06db908f590cd8f7b5"
+    "cargo_lock_sha256": "606ba3e893ab79c5d64c5f3c039ad760d3d4f23ecee20fff2c0db3b146ce22e4",
+    "pnpm_lock_sha256": "c23c9ecc05d5f48737e4df33bb722298a4a07a1fb636878a135bec11850c9d47",
+    "python_lock_sha256": "38415a9c5dc6a3a92ad36ae873375f83fb4719107a24d85f29e7f6bac6de8ecf",
+    "release_build_sha256": "b7b3ccd31123627109c7e42307dc4b9e67bdb348fc6527e629323a87200db86a"
   },
   "project": {
     "assets": [
@@ -5932,7 +5932,7 @@
         "license": "MIT",
         "provenance": "owner-confirmed original Syncbox project asset",
         "sha256": "180be746c09c0d96e3cdd8e85cd0b6978afa3e25019c65374679a2a6c4286d7c",
-        "source": "https://github.com/Adridot/syncbox/blob/v0.11.1/shell/src-tauri/icons/icon.icns",
+        "source": "https://github.com/Adridot/syncbox/blob/v0.12.0/shell/src-tauri/icons/icon.icns",
         "source_path": "shell/src-tauri/icons/icon.icns"
       },
       {
@@ -5941,7 +5941,7 @@
         "license": "MIT",
         "provenance": "owner-confirmed original Syncbox project asset",
         "sha256": "d44511110c73d1e940cccba84ef5844f2339f04a0128d4118fa955561b580ad6",
-        "source": "https://github.com/Adridot/syncbox/blob/v0.11.1/shell/src-tauri/icons/128x128@2x.png",
+        "source": "https://github.com/Adridot/syncbox/blob/v0.12.0/shell/src-tauri/icons/128x128@2x.png",
         "source_path": "shell/src-tauri/icons/128x128@2x.png"
       }
     ],

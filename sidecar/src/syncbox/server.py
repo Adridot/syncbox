@@ -185,8 +185,8 @@ def create_app(*, bus: JobBus | None = None, routes=()) -> Starlette:
                 allow_origins=WEBVIEW_ORIGINS,
                 allow_origin_regex=LOOPBACK_ORIGIN_REGEX,
                 allow_credentials=False,
-                allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-                allow_headers=["content-type"],
+                allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+                allow_headers=["content-type", "range"],
             )
         ],
     )

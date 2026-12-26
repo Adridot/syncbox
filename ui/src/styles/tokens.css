@@ -34,6 +34,9 @@
 
   --radius: 6px;
   --radius-modal: 12px;
+  --motion: 140ms;
+  --sleeve: 34px;
+  --track-indent: calc(var(--sleeve) + 10px);
   --control: 28px;
   --row: 44px; /* ROW_HEIGHT in lib/virtualRows.ts */
   --top-chrome-height: 52px;

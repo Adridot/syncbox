@@ -6,7 +6,7 @@ An event created from a Spotify playlist can be brought back in line with that p
 
 ### Requirement: An event backed by a playlist can be refreshed on demand
 
-The system SHALL provide an explicit refresh operation for an event whose Spotify playlist is known. The operation SHALL re-read the playlist from Spotify and reconcile it against the event's playlist-sourced tracks. The operation SHALL NOT modify the Rekordbox database and SHALL therefore be available whether or not Rekordbox is running. Refreshing an event that has no Spotify playlist SHALL be refused with an explanatory error. A refresh that fails to reach Spotify SHALL leave the event exactly as it was.
+On request, the system SHALL read the event's Spotify playlist again and reconcile its playlist tracks without writing to Rekordbox, even while Rekordbox is running. It SHALL explain a refusal when the event has no playlist. A failed Spotify request SHALL leave the event unchanged.
 
 #### Scenario: Refreshing a playlist-backed event
 
@@ -30,7 +30,7 @@ The system SHALL provide an explicit refresh operation for an event whose Spotif
 
 ### Requirement: Only playlist-sourced tracks take part in the reconciliation
 
-Every event track SHALL record where it came from: imported from the event's playlist, added by the user, or adopted from a staged file. Only tracks recorded as coming from the playlist SHALL be compared against the playlist's contents. A track the user added by Spotify link, typed by hand, or that was adopted from a staged file SHALL never be reported as having left the playlist and SHALL never be modified by a refresh. Tracks that existed before this capability SHALL be classified so that no existing track is wrongly reported as having left the playlist.
+The system SHALL record each event track's origin and compare only playlist imports with the playlist. Refresh SHALL neither modify tracks added by link, by hand or from staged files nor report them as departures. The system SHALL classify existing tracks by origin to prevent false departures on older events.
 
 #### Scenario: A track added by link is not in the playlist
 
@@ -49,7 +49,7 @@ Every event track SHALL record where it came from: imported from the event's pla
 
 ### Requirement: Tracks added to the playlist are imported into the event
 
-A refresh SHALL add to the event every playlist track that the event does not already carry, with the same metadata mapping used when the event was created from that playlist. On an event that has already been applied, an added track SHALL be flagged as a pending addition so that it is counted in the event's outstanding changes and written by the existing re-apply operation. Added tracks SHALL be matched against the Rekordbox collection as part of the refresh, so they land matched rather than missing whenever possible.
+Refresh SHALL import playlist tracks the event does not yet contain, using the same metadata mapping as at creation, and match them against the Rekordbox collection. On an already applied event, each new track SHALL count as a pending addition for the next re-apply.
 
 #### Scenario: New track in the playlist
 

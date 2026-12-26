@@ -75,6 +75,31 @@ test('Spotify connects once its client id is there; the steps are spelled out', 
   expect(button(wrapper, 'Connect')!.attributes('disabled')).toBeUndefined()
 })
 
+test('a clipboard refusal offers manual copy and a later successful copy clears the warning', async () => {
+  const writeText = vi.fn().mockRejectedValueOnce(new Error('denied')).mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  const { wrapper } = await open('accounts')
+  await press(wrapper, 'Copy')
+  expect(wrapper.text()).toContain('Clipboard unavailable')
+  expect(wrapper.text()).not.toContain('Copied')
+  await press(wrapper, 'Copy')
+  expect(writeText).toHaveBeenCalledWith('http://127.0.0.1:8765/callback')
+  expect(wrapper.text()).toContain('Copied')
+  expect(wrapper.text()).not.toContain('Clipboard unavailable')
+})
+
+test('a failed initial service read is visible and can be retried', async () => {
+  let failed = true
+  const { wrapper } = await open('accounts', {
+    'GET /api/acquisition/deezer': () => failed ? refuse(500, 'internal_error') : services(),
+  })
+  expect(wrapper.get('[role="alert"]').text()).toBeTruthy()
+  failed = false
+  await press(wrapper, 'Try again')
+  expect(boxes(wrapper)).toHaveLength(2)
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+})
+
 test('leaving Spotify says what goes with it, and asks', async () => {
   const { wrapper, calls } = await open('accounts')
   useStatusStore().spotifyConnected = true
@@ -269,13 +294,16 @@ test('the answer to a restore is lost: nothing is claimed until it is checked', 
   await agree(wrapper)
   expect(modalOf(wrapper).text()).toContain('does not know whether it went back')
   expect(confirm(wrapper).exists()).toBe(false)
+  expect(usePlaceStore().collectionRevision).toBe(0)
   // it did not happen: said, and it can be asked again
   await press(wrapper, 'Check now')
   expect(modalOf(wrapper).text()).toContain('Nothing was changed: Syncbox did not go back.')
+  expect(usePlaceStore().collectionRevision).toBe(0)
   await agree(wrapper)
   live = true
   await press(wrapper, 'Check now')
   expect(wrapper.get('.notice').text()).toContain('are back to')
+  expect(usePlaceStore().collectionRevision).toBe(1)
   expect(calls.filter((call) => call.path.endsWith('/restore'))).toHaveLength(2)
 })
 
@@ -326,7 +354,7 @@ test('everything is replaced only after it was compared, and the way back is tol
   const { wrapper, calls } = await open('general', {
     'POST /api/data/inspect': () =>
       wrong ? refuse(400, 'invalid_request', { message: 'data_file_unreadable' })
-            : { now: { events: 12, sources: 4 }, then: { events: 3, sources: 4 } },
+            : { now: { events: 12, sources: 4 }, then: { events: 3, sources: 4 }, sha256: 'a'.repeat(64) },
     'POST /api/data/import': { backup: '/app/syncbox.db.pre-import-1' },
   })
   await press(wrapper, 'Import…')
@@ -337,6 +365,8 @@ test('everything is replaced only after it was compared, and the way back is tol
   expect(wrapper.findAll('.modal tbody tr').map((row) => row.text())).toEqual(['Events123', 'Followed playlists44'])
   expect(asked(calls, 'POST', '/api/data/import')).toHaveLength(0)
   await press(wrapper, 'Replace everything')
+  expect(asked(calls, 'POST', '/api/data/import')[0].body).toEqual({ path: picked.path, sha256: 'a'.repeat(64) })
+  expect(usePlaceStore().collectionRevision).toBe(1)
   expect(wrapper.get('.notice').text()).toContain('Your earlier data is kept in a file')
   expect(button(wrapper, 'Show the file')).toBeDefined()
 })
@@ -441,7 +471,7 @@ test('two backups of the same minute are told apart, on screen and by a screen r
   expect(new Set(wrapper.findAll('.form li button').map((one) => one.attributes('aria-label'))).size).toBe(3)
 })
 
-const HELD = { now: { events: 12 }, then: { events: 3 } }
+const HELD = { now: { events: 12 }, then: { events: 3 }, sha256: 'a'.repeat(64) }
 async function replace(routes: Parameters<typeof stubEngine>[0]) {
   vi.stubGlobal('__TAURI_INTERNALS__', {})
   picked.path = '/other/syncbox-data.db'
@@ -450,6 +480,21 @@ async function replace(routes: Parameters<typeof stubEngine>[0]) {
   await press(shown.wrapper, 'Replace everything')
   return shown
 }
+
+test('a replaced export needs a fresh comparison and confirmation', async () => {
+  let sha256 = HELD.sha256
+  const { wrapper, calls } = await replace({
+    'POST /api/data/inspect': () => ({ ...HELD, sha256 }),
+    'POST /api/data/import': () => refuse(409, 'stale_snapshot'),
+  })
+  expect(wrapper.get('.notice').text()).toContain(i18n.global.t('plan.stale'))
+  expect(wrapper.find('.modal').exists()).toBe(false)
+  sha256 = 'b'.repeat(64)
+  await press(wrapper, 'Import…')
+  expect(asked(calls, 'POST', '/api/data/import')).toHaveLength(1)
+  await press(wrapper, 'Replace everything')
+  expect(asked(calls, 'POST', '/api/data/import').map(({ body }) => body.sha256)).toEqual([HELD.sha256, sha256])
+})
 
 test('an import whose answer is lost claims nothing, and the settings are read again', async () => {
   const { wrapper, calls } = await replace({ 'POST /api/data/import': LOST })

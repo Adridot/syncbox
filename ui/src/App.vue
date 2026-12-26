@@ -10,7 +10,9 @@ import RecoveryModal from './components/RecoveryModal.vue'
 import SetupOverlay from './components/SetupOverlay.vue'
 import TitleBar from './components/TitleBar.vue'
 import { announcement } from './lib/announce'
+import { useAudioPreview } from './lib/audioPreview'
 import { useDownloadsStore } from './stores/downloads'
+import { usePlaceStore } from './stores/place'
 import { useSettingsStore } from './stores/settings'
 import { useStatusStore } from './stores/status'
 
@@ -18,7 +20,11 @@ const { t } = useI18n()
 const status = useStatusStore()
 const settings = useSettingsStore()
 const downloads = useDownloadsStore()
+const place = usePlaceStore()
 const router = useRouter()
+const { current: preview, failed, progress, stop } = useAudioPreview()
+watch([() => router.currentRoute.value.path, () => place.collectionRevision, () => place.spotifyLeft], stop)
+onBeforeUnmount(stop)
 
 // as soon as the engine answers, however long it took to start
 watch(
@@ -82,13 +88,25 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         {{ t(`status.unavailable.${path}`) }}
         <router-link class="link" to="/settings/folders">{{ t('status.correctPath') }}</router-link>.
       </p>
-      <!-- keep-alive: a screen reopens on its last state, then refreshes
-           silently (useRefreshOnReturn) -->
-      <router-view v-if="status.loaded" v-slot="{ Component }">
+      <!-- Ordinary navigation keeps each screen. A restore discards all the
+           collection screens together and leaves the receipt in Settings. -->
+      <router-view v-if="status.loaded" v-slot="{ Component, route }">
+        <keep-alive :key="place.collectionRevision">
+          <component v-if="route.name !== 'settings'" :is="Component" :key="route.name ?? undefined" class="screen" :inert="status.backendDown" />
+        </keep-alive>
         <keep-alive>
-          <component :is="Component" class="screen" :inert="status.backendDown" />
+          <component v-if="route.name === 'settings'" :is="Component" class="screen" :inert="status.backendDown" />
         </keep-alive>
       </router-view>
+      <div v-if="preview" class="preview-bar">
+        <span class="cut">{{ preview.title }}</span>
+        <span v-if="failed" role="alert" class="cue">{{ t('preview.unavailable') }}</span>
+        <template v-else>
+          <span class="dim">{{ preview.target.local ? t('preview.local') : 'Deezer' }}</span>
+          <progress :value="progress" max="1" :aria-label="preview.title" />
+        </template>
+        <button class="btn-quiet" @click="stop">{{ t(failed ? 'common.close' : 'preview.stop') }}</button>
+      </div>
       <BackendDownOverlay v-if="status.backendDown" />
       <!-- the engine takes a few seconds to start: no screen asks it before -->
       <p v-else-if="!status.loaded" class="empty" role="status">{{ t('status.starting') }}</p>
@@ -115,6 +133,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .screen {
   flex: 1;
   min-height: 0;
+}
+.preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-raised);
+}
+.preview-bar .cut {
+  max-width: 50%;
+  font-weight: 600;
+}
+.preview-bar progress {
+  flex: 1;
+  height: 5px;
+  accent-color: var(--play);
+}
+.preview-bar button {
+  margin-left: auto;
 }
 .outcome {
   margin-top: 10px;

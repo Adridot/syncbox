@@ -46,8 +46,9 @@ if not sqlcipher_metadata.is_file():
     raise RuntimeError("missing sqlcipher3-wheels METADATA")
 runtime_metadata.append((str(sqlcipher_metadata), sqlcipher_info.name))
 web_manifest = Path("src/syncbox/web_audio_component.json")
-if web_manifest.is_file():
-    runtime_metadata.append((str(web_manifest), "syncbox"))
+if not web_manifest.is_file():
+    raise RuntimeError("Missing Web Audio install manifest. Run pnpm --dir shell bundle:macos.")
+runtime_metadata.append((str(web_manifest), "syncbox"))
 
 a = Analysis(
     ["src/syncbox/__main__.py"],

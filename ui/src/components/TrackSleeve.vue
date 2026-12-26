@@ -85,6 +85,7 @@ const sleeve = computed(() => {
 <style scoped>
 .sleeve {
   flex: none;
+  object-fit: contain;
   border-radius: 4px;
   box-shadow: 0 0 0 1px rgb(255 255 255 / 6%);
 }

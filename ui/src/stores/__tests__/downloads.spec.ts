@@ -72,6 +72,39 @@ test('what the engine no longer tells goes, and what it tells late changes nothi
   expect(Object.keys(downloads.jobs)).toEqual(['event:1'])
 })
 
+test('a late poll and a late submission cannot overwrite the restored queue', async () => {
+  vi.useFakeTimers()
+  let release = () => {}
+  const pending = new Promise<void>((resolve) => { release = resolve })
+  let restored = false
+  const old = job(1, 'downloaded')
+  const current = job(1, 'failed', { error: 'unavailable' })
+  stubEngine({
+    [BATCH]: async () => {
+      await pending
+      return { jobs: [job(2, 'downloaded')] }
+    },
+    'GET /api/acquisition/jobs': async () => {
+      if (restored) return { recent: [current] }
+      await pending
+      return { recent: [old] }
+    },
+  })
+  const downloads = useDownloadsStore()
+  const poll = downloads.follow([job(1, 'queued')])
+  const batch = downloads.run([{ scope: 'event', row_id: 2 }])
+  const read = downloads.look()
+  await vi.advanceTimersByTimeAsync(POLL_MS)
+  expect(downloads.total).toBe(1)
+  restored = true
+  await downloads.afterRestore()
+  release()
+  await Promise.all([poll, batch, read])
+  expect(downloads.jobs).toEqual({ 'event:1': current })
+  expect(downloads.states).toEqual({ 'event:1': { phase: 'failed', error: 'unavailable' } })
+  expect([downloads.finished, downloads.done, downloads.total]).toEqual([0, 0, 0])
+})
+
 test('a new attempt hides the old one, whatever the order they are told in', async () => {
   const again = job(5, 'downloaded', { event_track_id: 2 })
   stubEngine({ 'GET /api/acquisition/jobs': { active: [], recent: [again, job(2, 'failed')] } })

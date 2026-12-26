@@ -14,6 +14,7 @@ inside the safety.mutate unit-of-work.
 import logging
 import os
 import sqlite3
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -63,31 +64,62 @@ def count_rows(db_path) -> dict | None:
         return None
 
 
+def _review_rows(cursor, *, ignore=()):
+    """Keep the field names across schema versions, excluding sync bookkeeping.
+    The first column identifies the track, even for the rows attached to it."""
+    skipped = {"usn", "created_at", "updated_at", *ignore}
+    fields = sorted(
+        (name, i) for i, (name, *_) in enumerate(cursor.description[1:], start=1)
+        if not name.startswith("rb_") and name not in skipped
+    )
+    names = tuple(name for name, _ in fields)
+    for row in cursor:
+        yield row[0], (names, tuple(row[i] for _, i in fields))
+
+
 def _marks(conn) -> dict:
-    """What the user sees of each track: its fields, tags, cues and playlists.
-    The counters Rekordbox keeps for its own sync say nothing of it."""
-    columns = [
-        name
-        for (_, name, *_) in conn.execute("PRAGMA table_info(djmdContent)")
-        if not name.startswith("rb_") and name not in ("usn", "created_at", "updated_at")
-    ]
-    marks = {
-        row[0]: [dict(zip(columns, row[1:])), row[-1]]
-        for row in conn.execute(
-            f"SELECT ID, {', '.join(columns)}, (SELECT Name FROM djmdArtist a WHERE a.ID = ArtistID)"
-            f" FROM djmdContent WHERE {_LOCAL}"
-        )
-    }
-    for table, column in (
-        ("djmdSongMyTag", "MyTagID"), ("djmdCue", "InMsec"), ("djmdSongPlaylist", "PlaylistID")
+    """One read snapshot per database. A renamed artist, tag or playlist
+    changes what the user sees even when its ID stays the same."""
+    conn.execute("BEGIN")
+    tracks = conn.execute(f"""
+        SELECT c.ID, c.*, a.Name AS artist, r.Name AS remixer, o.Name AS original_artist,
+               w.Name AS composer, b.Name AS album, aa.Name AS album_artist, g.Name AS genre,
+               k.ScaleName AS musical_key, l.Name AS label, col.ColorCode, col.Commnt AS color_name
+        FROM (SELECT * FROM djmdContent WHERE {_LOCAL}) c
+        LEFT JOIN djmdArtist a ON a.ID = c.ArtistID AND a.rb_local_deleted = 0
+        LEFT JOIN djmdArtist r ON r.ID = c.RemixerID AND r.rb_local_deleted = 0
+        LEFT JOIN djmdArtist o ON o.ID = c.OrgArtistID AND o.rb_local_deleted = 0
+        LEFT JOIN djmdArtist w ON w.ID = c.ComposerID AND w.rb_local_deleted = 0
+        LEFT JOIN djmdAlbum b ON b.ID = c.AlbumID AND b.rb_local_deleted = 0
+        LEFT JOIN djmdArtist aa ON aa.ID = b.AlbumArtistID AND aa.rb_local_deleted = 0
+        LEFT JOIN djmdGenre g ON g.ID = c.GenreID AND g.rb_local_deleted = 0
+        LEFT JOIN djmdKey k ON k.ID = c.KeyID AND k.rb_local_deleted = 0
+        LEFT JOIN djmdLabel l ON l.ID = c.LabelID AND l.rb_local_deleted = 0
+        LEFT JOIN djmdColor col ON col.ID = c.ColorID AND col.rb_local_deleted = 0
+    """)
+    marks = {track: [values] for track, values in _review_rows(tracks)}
+    # Keep every occurrence, independent of insertion order or the IDs of
+    # recreated links. TrackNo is part of each occurrence, including repeats.
+    for sql in (
+        "SELECT ContentID, * FROM djmdCue WHERE rb_local_deleted = 0",
+        """SELECT s.ContentID, s.MyTagID, s.TrackNo, t.Name, t.ParentID, p.Name AS category
+           FROM djmdSongMyTag s JOIN djmdMyTag t ON t.ID = s.MyTagID
+           LEFT JOIN djmdMyTag p ON p.ID = t.ParentID AND p.rb_local_deleted = 0
+           WHERE s.rb_local_deleted = 0 AND t.rb_local_deleted = 0""",
+        """SELECT s.ContentID, s.PlaylistID, s.TrackNo, p.Name, p.ParentID, p.Attribute,
+                  p.SmartList, f.Name AS folder
+           FROM djmdSongPlaylist s JOIN djmdPlaylist p ON p.ID = s.PlaylistID
+           LEFT JOIN djmdPlaylist f ON f.ID = p.ParentID AND f.rb_local_deleted = 0
+           WHERE s.rb_local_deleted = 0 AND COALESCE(p.rb_local_deleted, 0) = 0""",
     ):
-        found = {}
-        for content_id, value in conn.execute(
-            f"SELECT ContentID, {column} FROM {table} WHERE rb_local_deleted = 0 ORDER BY 1, 2"
+        found = defaultdict(Counter)
+        for track, values in _review_rows(
+            conn.execute(sql), ignore=("ID", "UUID", "ContentID", "ContentUUID")
         ):
-            found.setdefault(content_id, []).append(value)
-        for content_id, mark in marks.items():
-            mark.append(found.get(content_id))
+            if track in marks:
+                found[track][values] += 1
+        for track, mark in marks.items():
+            mark.append(found.get(track))
     return marks
 
 
@@ -95,8 +127,10 @@ def count_changed(db_path, other) -> int | None:
     """How many tracks two states of the collection do not share: two equal
     totals can hide a hundred corrected names. None when one cannot be read."""
     try:
-        with closing(open_readonly(db_path)) as one, closing(open_readonly(other)) as two:
-            now, then = _marks(one), _marks(two)
+        with closing(open_readonly(db_path)) as one:
+            now = _marks(one)
+        with closing(open_readonly(other)) as two:
+            then = _marks(two)
     except (OSError, sqlcipher3.DatabaseError, sqlite3.DatabaseError) as exc:
         log.warning("two Rekordbox databases could not be compared (%s)", type(exc).__name__)
         return None
@@ -107,7 +141,7 @@ _CONTENT_SQL = """
 SELECT c.ID, c.Title, a.Name AS artist, r.Name AS remixer, c.Length, c.ISRC, c.BitRate,
        c.FolderPath, k.ScaleName, g.Name AS genre, c.DJPlayCount,
        c.StockDate, c.created_at, c.Rating, c.FileSize, c.SampleRate,
-       c.BitDepth, c.FileType, c.Analysed
+       c.BitDepth, c.FileType, c.Analysed, c.UUID
 FROM djmdContent c
 LEFT JOIN djmdArtist a ON a.ID = c.ArtistID
 LEFT JOIN djmdArtist r ON r.ID = c.RemixerID
@@ -163,7 +197,7 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
         for (
             content_id, title, artist, remixer, length, isrc, bit_rate, folder_path,
             scale_name, genre, play_count, stock_date, created_at, rating,
-            file_size, sample_rate, bit_depth, file_type, analysed,
+            file_size, sample_rate, bit_depth, file_type, analysed, content_uuid,
         ) in conn.execute(_CONTENT_SQL):
             # A Spotify streaming reference has NO local file: no resolved
             # path, and by definition never a missing file.
@@ -176,6 +210,7 @@ def load_snapshot(db_path, storage_root) -> list[dict]:
             rows.append(
                 {
                     "content_id": str(content_id),
+                    "content_uuid": content_uuid,
                     "title": scrub_obfuscated(title),
                     "artist": scrub_obfuscated(artist),
                     "remixer": scrub_obfuscated(remixer),

@@ -6,7 +6,7 @@ Audio files the user drops into an event's staging folder become event tracks on
 
 ### Requirement: Unreferenced staged files become event tracks
 
-When staged files are claimed for an event, every audio file under the event's staging directory that is referenced by no event track's staged path SHALL be adopted as a new event track of that event. Adoption SHALL run after existing claimable tracks have had their chance to claim files, so a file that satisfies a track already in the event is never adopted as a duplicate track. Adoption SHALL be bounded by the same scan limits as the existing staged-file scan and SHALL tolerate per-entry filesystem errors without aborting the pass.
+Existing event tracks SHALL get the first chance to claim staged files. The system SHALL then adopt each audio file under the event's staging directory that no track references by its staged path as a new track in that event. Adoption SHALL respect the existing scan limits and continue past individual filesystem errors.
 
 #### Scenario: A dropped file with no track waiting for it
 
@@ -49,7 +49,7 @@ An adopted track SHALL take its title, artist, duration and ISRC from the audio 
 
 ### Requirement: An adopted track resolves through the existing match and claim flow
 
-An adopted track SHALL be created in the `missing` status so that the automatic event matching and the staged-file claim that already run on this operation determine its outcome. A track that matches an existing Rekordbox collection entry SHALL become `matched` and SHALL be reported as duplicating a collection entry, so the user learns the dropped file was unnecessary. A track that matches nothing SHALL claim the file it was created from and become `ready`. Adoption SHALL NOT write to the Rekordbox database.
+An adopted track SHALL start as `missing` and go through automatic matching and staged-file claiming. A collection match SHALL make it `matched` and identify it as a duplicate to the user. Otherwise it SHALL claim its original file and become `ready`. Adoption SHALL NOT write to Rekordbox.
 
 #### Scenario: Dropped file for a track absent from the collection
 

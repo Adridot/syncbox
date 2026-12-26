@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 
 import { api } from '../api/client'
 import type { CollectionSummary } from '../api/types'
+import EmptyArtwork from '../components/EmptyArtwork.vue'
 import { describeError } from '../lib/errors'
 import { useRefreshOnReturn } from '../lib/refresh'
 import { COLLECTION_CHECKS, type CollectionCheck } from '../router'
@@ -76,6 +77,7 @@ useRefreshOnReturn(load)
         <button class="btn-secondary" @click="load">{{ t('common.retry') }}</button>
       </div>
       <div v-else-if="summary" class="empty">
+        <EmptyArtwork place="collection" />
         <h2>{{ t('collection.fineTitle') }}</h2>
         <p>{{ t('collection.fineBody') }}</p>
         <p v-if="summary.unreachable" class="cue">{{ t('collection.unreachable', summary.unreachable) }}</p>

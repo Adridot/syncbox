@@ -45,6 +45,7 @@ import { usePlaceStore } from '../stores/place'
 import { useStatusStore } from '../stores/status'
 import AddTracks from './AddTracks.vue'
 import ApplyEventModal from './ApplyEventModal.vue'
+import EmptyArtwork from './EmptyArtwork.vue'
 import EventList from './EventList.vue'
 import Icon from './Icon.vue'
 import MenuButton from './MenuButton.vue'
@@ -184,6 +185,7 @@ const size = computed(() => rows.value.filter(inSet).length)
 const tally = computed(() => tallyOf(rows.value))
 const numberOf = (work: Work) => tally.value[work] ?? 0
 
+const revision = place.collectionRevision
 const view = place.views[id]
 const filter = ref<WorkFilter>(view?.filter ?? 'all')
 const query = ref(view?.query ?? '')
@@ -268,7 +270,7 @@ watch([filter, query], async () => {
   if (el && (activeId.value === null || !list.goTo(activeId.value))) el.scrollTop = 0
 })
 onBeforeUnmount(() => {
-  if (loaded.value && place.events[id])
+  if (revision === place.collectionRevision && loaded.value && place.events[id])
     place.views[id] = {
       filter: filter.value,
       query: query.value,
@@ -699,6 +701,7 @@ onBeforeUnmount(unlisten)
       </div>
       <p v-else-if="!tracks" class="empty" role="status">{{ t('common.loading') }}</p>
       <div v-else-if="!rows.length" class="empty">
+        <EmptyArtwork place="events" />
         <h2>{{ t('events.emptyTitle') }}</h2>
         <p>{{ t('events.emptyBody') }}</p>
       </div>
@@ -712,8 +715,8 @@ onBeforeUnmount(unlisten)
           @keydown="onListKey"
         >
           <div class="table-head" role="row" aria-rowindex="1">
-            <span role="columnheader" :aria-label="t('trackPanel.place')">#</span>
-            <span role="columnheader">{{ t('events.column.title') }}</span>
+            <span role="columnheader" class="end" :aria-label="t('trackPanel.place')">#</span>
+            <span role="columnheader" class="title-heading">{{ t('events.column.title') }}</span>
             <span role="columnheader" class="artist">{{ t('events.column.artist') }}</span>
             <span role="columnheader" class="end">{{ t('trackPanel.duration') }}</span>
             <span role="columnheader" class="end">{{ t('trackPanel.state') }}</span>
@@ -734,7 +737,7 @@ onBeforeUnmount(unlisten)
               :style="rowStyle(item)"
               @click="picked ? pick(row) : open(row, false)"
             >
-              <span role="gridcell" class="n dim">
+              <span role="gridcell" class="end n dim">
                 <!-- the row is what one presses, with the mouse or the keyboard -->
                 <input
                   v-if="picked"
@@ -772,6 +775,7 @@ onBeforeUnmount(unlisten)
             </div>
           </div>
           <div v-if="!visible.length" class="empty none">
+            <Icon name="search" />
             <template v-if="!size && filter === 'all' && !query">
               <h2>{{ t('events.outsideSet') }}</h2>
               <button class="btn-secondary" @click="filter = left.length ? 'left' : 'ignored'">
@@ -925,8 +929,6 @@ h1 {
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 25px;
-  letter-spacing: -0.02em;
 }
 .switch {
   display: none;
@@ -953,7 +955,6 @@ h1 {
 }
 .table-body {
   position: relative;
-  scroll-padding-top: 28px;
 }
 .long-set {
   --index-width: 42px;
@@ -981,16 +982,13 @@ h1 {
 }
 .row-note {
   grid-column: 2 / -1;
-  padding-left: 40px; /* under the title, clear of the sleeve */
+  padding-left: var(--track-indent);
   white-space: pre-line;
 }
 .tick {
   display: block;
-  margin: 0;
+  margin-left: auto;
   pointer-events: none;
-}
-.none {
-  margin-top: 48px;
 }
 @container (max-width: 670px) {
   .table-head,

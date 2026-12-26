@@ -3,6 +3,7 @@
 // is well. `count` is null until the list is there.
 import { useI18n } from 'vue-i18n'
 
+import EmptyArtwork from '../../components/EmptyArtwork.vue'
 import NoticeBar from '../../components/NoticeBar.vue'
 import type { Check } from '../../lib/check'
 import type { CollectionCheck } from '../../router'
@@ -18,9 +19,7 @@ const close = () => (props.check.notice = null)
       <header class="detail-head">
         <div>
           <h1>{{ t(`collection.${name}.title`) }}</h1>
-          <p v-if="count !== null" class="soft lead">
-            {{ t(`collection.${name}.${count ? 'lead' : 'none'}`) }}
-          </p>
+          <p v-if="count" class="soft lead">{{ t(`collection.${name}.lead`) }}</p>
         </div>
         <slot v-if="count" name="actions" />
       </header>
@@ -32,6 +31,10 @@ const close = () => (props.check.notice = null)
       <p v-else-if="count === null" class="empty" role="status">{{ t('common.loading') }}</p>
       <div v-else-if="count" class="table">
         <slot />
+      </div>
+      <div v-else class="empty" role="status">
+        <EmptyArtwork place="collection" />
+        <h2>{{ t(`collection.${name}.none`) }}</h2>
       </div>
     </section>
     <slot name="panel" />
@@ -46,6 +49,7 @@ const close = () => (props.check.notice = null)
 }
 .split-detail {
   flex: 1;
+  container-type: inline-size;
 }
 .split-detail:focus {
   outline: none; /* the keyboard starts again from here, it is no control */

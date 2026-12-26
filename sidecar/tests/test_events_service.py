@@ -1285,7 +1285,7 @@ def test_retained_track_migration_on_real_db(tmp_path, monkeypatch):
     from syncbox.safety.mutate import mutate
     from syncbox.safety.paths import stored_form
 
-    manifest_path = Path(os.environ["SYNCBOX_EVENT_MIGRATION_FIXTURE"])
+    manifest_path = Path(os.environ["SYNCBOX_EVENT_MIGRATION_FIXTURE"]).resolve(strict=True)
     fixture_root = manifest_path.parent
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     db_path = fixture_root / "master.db"
@@ -1322,11 +1322,13 @@ def test_retained_track_migration_on_real_db(tmp_path, monkeypatch):
     )
     assert cue_rows and playlist_rows and original_tags
 
-    def analysis_payload(path):
-        parsed = AnlzFile.parse_file(path)
+    def analysis_payload(parsed):
         return [(tag.type, tag.build()) for tag in parsed.tags if tag.type != "PPTH"]
 
-    analysis_before = {path: analysis_payload(path) for path in declared_anlz}
+    analysis_before = {}
+    for path in declared_anlz:
+        parsed = AnlzFile.parse_file(path)
+        analysis_before[path] = (parsed.get("path"), analysis_payload(parsed))
     audio_source = fixture_root / manifest["staging_audio"]
     audio_digest = _sha256(audio_source)
     storage = Path(
@@ -1415,8 +1417,12 @@ def test_retained_track_migration_on_real_db(tmp_path, monkeypatch):
 
     for path in declared_anlz:
         parsed = AnlzFile.parse_file(path)
-        assert parsed.get("path") == stored_destination
-        assert analysis_payload(path) == analysis_before[path]
+        original_path, payload = analysis_before[path]
+        # pyrekordbox 0.5 preserves desktop filename-only PPTH entries and
+        # full paths in older analyses. Each file must keep its own format.
+        expected = f"?/{destination.name}" if original_path.startswith("?/") else stored_destination
+        assert parsed.get("path") == expected
+        assert analysis_payload(parsed) == payload
     assert any(
         all(
             (backup / "extra" / path.relative_to(fixture_root)).is_file()

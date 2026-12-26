@@ -7,19 +7,28 @@ One shared Spotify track-metadata resolver turns Spotify track ids into title/ar
 ## Requirements
 
 ### Requirement: Single resolution ladder shared by all consumers
-The sidecar SHALL provide one reusable resolution function mapping Spotify track ids to `{title, artist}`. With a connected Spotify session it SHALL use the Web API tracks endpoint in batches of at most 50 ids (title AND artist); without a session, or when the API fails, it SHALL fall back to the anonymous oEmbed endpoint (title only, bounded batch). Resolution SHALL be best-effort: failures leave ids unresolved for a later retry and never raise to the caller.
+
+The shared resolver SHALL return Spotify titles and artists, plus duration and ISRC when supplied. It SHALL use supported authenticated endpoints, including individual requests when batches are unavailable. Work and concurrency SHALL be bounded. Without a session or on API failure it SHALL use anonymous oEmbed for a bounded set of unresolved IDs (titles only). Failures SHALL preserve results and leave unresolved IDs for retry without raising. Spotify-to-Deezer acquisition SHALL remain unchanged.
 
 #### Scenario: Connected session
-- **WHEN** 120 distinct ids need resolution and a Spotify session exists
-- **THEN** the resolver issues 3 batched API calls and returns title and artist for the found ids
+- **WHEN** multiple distinct ids need resolution and a Spotify session exists
+- **THEN** the resolver uses supported authenticated endpoints with bounded concurrency and returns the metadata available for the found ids
+
+#### Scenario: Batch retrieval unavailable
+- **WHEN** Spotify's access mode does not support the multiple-track endpoint
+- **THEN** authenticated individual track resolution remains available instead of losing artist and ISRC solely because batch retrieval is unavailable
 
 #### Scenario: No session
 - **WHEN** ids need resolution and no Spotify session exists
-- **THEN** the resolver returns titles from the anonymous oEmbed endpoint (artist absent) for a bounded batch, leaving the rest for a later refresh
+- **THEN** the resolver returns titles from the anonymous oEmbed endpoint for a bounded batch, leaving other ids unresolved for a later refresh
+
+#### Scenario: Partial authenticated failure
+- **WHEN** some authenticated requests succeed and a later request fails or is rate-limited
+- **THEN** successful metadata is retained, retries respect the provider's guidance without blocking unrelated requests, and fallback work remains bounded
 
 #### Scenario: Offline
 - **WHEN** the network is unavailable
-- **THEN** the resolver returns what it has (possibly nothing) without raising, and the caller's flow continues
+- **THEN** the resolver returns what it has, possibly nothing, without raising, and the caller's flow continues
 
 ### Requirement: Prestations history keeps its resolution behavior through the shared resolver
 Play-history rows with a Spotify track id and incomplete title/artist SHALL be filled by the shared resolver on refresh, preserving today's behavior: API resolution completes artist-less oEmbed rows later, and unresolved rows retry on subsequent refreshes.

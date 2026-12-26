@@ -7,7 +7,7 @@ import { api } from '../api/client'
 import type { EventSummary } from '../api/types'
 import { type EventRow, WORKS, inSet } from '../lib/eventWork'
 import { wasApplied } from '../lib/groups'
-import { useReviewedWrite } from '../lib/reviewedWrite'
+import { recordingChanged, reviewedTrack, useReviewedWrite } from '../lib/reviewedWrite'
 import { formatDuration, trackName } from '../lib/tracks'
 import { useStatusStore } from '../stores/status'
 import ModalShell from './ModalShell.vue'
@@ -46,9 +46,7 @@ const freeze = (agreed?: { ready: EventRow[] }) => {
       name: props.event.name,
       default_tag: props.event.default_tag,
       created_at: props.event.created_at,
-      tracks: ready.map(({ track: { id, status, content_id, staging_file_path } }) => ({
-        id, status, content_id, staging_file_path,
-      })),
+      tracks: ready.map(({ track }) => reviewedTrack(track)),
     },
   }
 }
@@ -83,8 +81,7 @@ const differences = computed(() => {
       const { track, work } = now.get(row.id) ?? {}
       const why = !track || !work ? t('apply.gone')
         : work !== 'ready' ? t(`work.${work}`)
-        : track.status !== row.track.status || track.content_id !== row.track.content_id ||
-          track.staging_file_path !== row.track.staging_file_path ? t('apply.otherFile')
+        : recordingChanged(row.track, track) ? t('apply.otherFile')
         : ''
       return why ? [difference(row, why)] : []
     }),

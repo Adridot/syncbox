@@ -44,14 +44,15 @@ import traceback
 import urllib.error
 import uuid as uuidlib
 from collections import deque
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timezone
 from functools import partial
+from itertools import batched
 from pathlib import Path
 
 import anyio.from_thread
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
 from syncbox import (
@@ -68,6 +69,7 @@ from syncbox import (
     matching,
     missing_service,
     performances,
+    previews,
     provider_http,
     repos,
     smartfixes_run,
@@ -122,10 +124,11 @@ from syncbox.settings import Settings, validate_directory
 from syncbox.spotify import (
     AUTHORIZATION_TIMEOUT_SECONDS,
     SPOTIFY_TRACK_PREFIX,
+    TRACKS_PER_REQUEST,
     NotConnectedError,
     SpotifyApiError,
-    cover_of,
-    get_track,
+    SpotifyClient,
+    iter_track_covers,
     resolve_track_meta,
 )
 from syncbox.staging import staged_file_ok
@@ -761,6 +764,8 @@ def _endpoint(deps: Deps, path: str, handler, *, owns_lock=False, waits=True, se
                     {"error": "internal_error", "message": str(exc)}, status_code=500
                 )
             return response
+        if isinstance(result, FileResponse):
+            return result
         if isinstance(result, tuple):
             status, payload = result
             return JSONResponse(payload, status_code=status)
@@ -888,6 +893,10 @@ def _show_version(track: dict) -> bool:
     )
 
 
+def _matched_version(entry):
+    return {key: entry.get(key) for key in ("title", "artist", "duration_ms")} if entry else None
+
+
 def _event_track(track: dict, matches: dict) -> dict:
     """Event track payload + the adoption fields. ``adopted`` READS the 0010
     origin column (event-playlist-refresh) instead of the old inference "no
@@ -903,14 +912,12 @@ def _event_track(track: dict, matches: dict) -> dict:
         **track,
         # checked again on the way out: a database can come from an import
         "cover_url": provider_http.artwork_url(track.get("cover_url")),
+        "review_identity": source_identity.review_identity(track, entry),
         "adopted": adopted,
         "duplicates_collection": duplicates,
         "duplicate_title": entry.get("title") if duplicates and entry else None,
         "duplicate_artist": entry.get("artist") if duplicates and entry else None,
-        "matched_version": (
-            {key: entry.get(key) for key in ("title", "artist", "duration_ms")}
-            if entry else None
-        ),
+        "matched_version": _matched_version(entry),
     }
 
 
@@ -971,7 +978,10 @@ def _track_resolver(client):
 
 
 def sources_list(deps, request, body):
-    return {"sources": repos.list_sources(deps.conn)}
+    sources = repos.list_sources(deps.conn)
+    for source in sources:
+        source["cover_url"] = provider_http.artwork_url(source["cover_url"])
+    return {"sources": sources}
 
 
 def sources_add(deps, request, body):
@@ -1082,6 +1092,31 @@ def _playlist_guard(deps, targets=()):
 COVERS_PAUSE = 1.0
 
 
+class _CoversStopped(Exception):
+    """Unwind a paginated read without treating shutdown as a failed playlist."""
+
+
+class _CoverClient:
+    """Pace only background requests, including next pages and a retry after refresh."""
+
+    def __init__(self, client, stopping, guard):
+        self.client, self.stopping, self.guard = client, stopping, guard
+
+    def _before_request(self):
+        if self.stopping.is_set() or self.stopping.wait(COVERS_PAUSE):
+            raise _CoversStopped
+        # The account or database may have changed during the wait.
+        with self.guard():
+            if self.stopping.is_set():
+                raise _CoversStopped
+
+    def get(self, path):
+        if isinstance(self.client, SpotifyClient):
+            return self.client.get(path, retry=False, before_request=self._before_request)
+        self._before_request()
+        return self.client.get(path)
+
+
 def fill_covers(deps) -> None:
     """Artwork for the tracks stored before Syncbox kept it. A playlist that did
     not change is never read in full again, so nothing else would bring it.
@@ -1097,8 +1132,9 @@ def fill_covers(deps) -> None:
     with deps.lock:
         if deps.spotify_auth is None or not deps.spotify_auth.connected():
             return
-        conn, client = deps.conn, _sync_client(deps)
+        conn = deps.conn
         guard = _playlist_guard(deps)
+        client = _CoverClient(_sync_client(deps), deps.stopping, guard)
         playlists = [row[0] for row in conn.execute(
             "SELECT s.spotify_playlist_id FROM sources s JOIN library_tracks t ON t.source_id = s.id"
             " WHERE t.cover_url IS NULL AND t.status != 'removed_from_source'"
@@ -1112,11 +1148,11 @@ def fill_covers(deps) -> None:
     playlists_asked = tracks_asked = stored = 0
     try:
         for playlist_id in playlists:
-            if deps.stopping.wait(COVERS_PAUSE):
-                return
             playlists_asked += 1
             try:
                 fetched = library_service.fetch_playlist(client, playlist_id)
+            except _PlaylistSessionChanged:
+                raise
             except (ConflictError, SpotifyApiError) as exc:
                 status = getattr(exc, "status_code", None)
                 if status in (401, 429):
@@ -1126,7 +1162,7 @@ def fill_covers(deps) -> None:
             read.update(t["spotify_track_id"] for t in fetched)
             with guard():
                 stored += repos.store_covers(conn, {t["spotify_track_id"]: t["cover_url"] for t in fetched})
-        # One by one, what no playlist just gave: streamed in Rekordbox, added to
+        # What no playlist just gave: streamed in Rekordbox, added to
         # an event by link, gone from its playlist, or in one that could not be read.
         with guard():
             missing = [row[0] for row in conn.execute(
@@ -1144,14 +1180,13 @@ def fill_covers(deps) -> None:
         # In any order: what never gets a cover must not always come first, or a
         # run that is cut short would never reach the others.
         random.shuffle(missing)
-        for track_id in missing:
-            if deps.stopping.wait(COVERS_PAUSE):
-                return
-            tracks_asked += 1
-            track = get_track(client, track_id)
-            if track:
+        for ids in batched(missing, TRACKS_PER_REQUEST):
+            tracks_asked += len(ids)
+            for covers in iter_track_covers(client, ids):
                 with guard():
-                    stored += repos.store_covers(conn, {track_id: cover_of(track.get("album"))})
+                    stored += repos.store_covers(conn, covers)
+    except _CoversStopped:
+        return
     finally:
         if playlists or missing:
             log.info(
@@ -1293,7 +1328,7 @@ def sources_sync_all(deps, request, body):
         return payload
 
 
-def _library_rows(deps) -> list[dict]:
+def _library_rows(deps, *, for_apply=False) -> list[dict]:
     """current_tags = what the Rekordbox entry carries, missing_tags = what it
     does not carry yet: that is the work left, the match alone says nothing
     about it."""
@@ -1302,27 +1337,34 @@ def _library_rows(deps) -> list[dict]:
     if deps.db_path and deps.storage_root:
         try:
             present = {
-                row["content_id"]: row["tags"]
+                row["content_id"]: row
                 for row in deps.cache().get(deps.storage_root)
                 if matching.local_candidate(row)
             }
         except Exception:  # an unreadable collection must never hide the list
+            if for_apply:
+                raise
             log.warning("library list without Rekordbox tags", exc_info=True)
     for track in tracks:
         # checked again on the way out: a database can come from an import
         track["cover_url"] = provider_http.artwork_url(track["cover_url"])
         track["missing_tags"] = []
         track["current_tags"] = []
-        if track["status"] not in ("matched", "imported"):
+        linked = track["status"] in ("matched", "imported")
+        entry = present.get(track["content_id"]) if linked and present is not None else None
+        if not for_apply:
+            track["review_identity"] = source_identity.review_identity(track, entry)
+            track["matched_version"] = _matched_version(entry)
+        if not linked:
             track["tag_status"] = "not_applicable"
         elif present is None:
             track["tag_status"] = "unavailable"
-        elif track["content_id"] not in present:
+        elif entry is None:
             track["tag_status"] = "missing_link"
         else:
             track["tag_status"] = "checked"
             # Rekordbox can hold a tag without a name, or two of the same one
-            tags = track["current_tags"] = sorted({n for n in present[track["content_id"]] if n})
+            tags = track["current_tags"] = sorted({n for n in entry["tags"] if n})
             track["missing_tags"] = [name for name in track["tags"] if name not in tags]
     return tracks
 
@@ -1335,7 +1377,7 @@ def library_tracks(deps, request, body):
 _REVIEWED = ("status", "content_id", "staging_file_path", "tags", "missing_tags")
 
 
-def _reviewed_library_ids(deps, body) -> list[int]:
+def _reviewed_library_tracks(deps, body) -> dict[int, str | None]:
     """The tracks of the reviewed plan, if each would still get what was read.
 
     A link or a file that is gone since is not a change of plan: it can only
@@ -1345,30 +1387,29 @@ def _reviewed_library_ids(deps, body) -> list[int]:
     planned = review.get("tracks") if isinstance(review, dict) else None
     if not isinstance(planned, list) or not planned:
         raise ValueError("review must hold the tracks that were shown")
-    # The list hides a collection it cannot read; here that is the reason to
-    # refuse, not a plan that changed.
-    deps.cache().get(deps.storage_root)
-    now = {track["id"]: track for track in _library_rows(deps)}
-    ids = {}  # in the order of the plan
+    # A replacement collection can have the same size and mtime as the cached one.
+    deps.cache().invalidate()
+    now = {track["id"]: track for track in _library_rows(deps, for_apply=True)}
+    identities = {}  # in the order of the plan
     for told in planned:
         # Python considers True equal to 1, but a boolean is not a track ID.
-        if not isinstance(told, dict) or type(told.get("id")) is not int or told["id"] in ids:
+        if not isinstance(told, dict) or type(told.get("id")) is not int or told["id"] in identities:
             raise ValueError("each reviewed track needs its own id")
         track = now.get(told["id"])
         gone = track is not None and track["tag_status"] == "missing_link"
-        if track is None or any(
+        if track is None or "review_identity" not in told or any(
             told.get(key) != track[key]
             for key in _REVIEWED
             if not (gone and key == "missing_tags")
         ):
             raise StaleSnapshotError("the tracks or their tags changed since review")
-        ids[track["id"]] = True
-    return list(ids)
+        identities[track["id"]] = told["review_identity"]
+    return identities
 
 
 def library_apply(deps, request, body):
     _require_paths(deps)
-    track_ids = _reviewed_library_ids(deps, body)
+    identities = _reviewed_library_tracks(deps, body)
     with _Progress(deps.bus, "library.apply") as progress:
         progress.publish(0, 1)
         # ONE mutate() inside; ConflictError (wrong status / missing MyTag) -> 409.
@@ -1378,7 +1419,8 @@ def library_apply(deps, request, body):
             deps.backups_root,
             deps.cache(),
             deps.storage_root,
-            track_ids,
+            list(identities),
+            reviewed_identities=identities,
             retention=deps.retention,
             app_db_path=deps.app_db_path,
         )
@@ -1386,7 +1428,7 @@ def library_apply(deps, request, body):
         progress.done(**result)
         log.info(
             "library apply: %d planned, %d written, %d not found any more",
-            len(track_ids), result["imported"], len(result["reclassified_missing"]),
+            len(identities), result["imported"], len(result["reclassified_missing"]),
         )
         return result
 
@@ -1475,15 +1517,10 @@ def _collection_candidates(deps, track: dict, *, event: bool = False) -> list[di
             "duration_ms": row["duration_ms"],
             "bit_rate": row["bit_rate"],
             "confidence": confidence,
-            **(
-                {
-                    "same_title_artist": same_title_artist(row),
-                    "format": Path(row["file_path"] or "").suffix[1:].upper(),
-                    "analysed": _analysed(row),
-                }
-                if event
-                else {}
-            ),
+            "file_path": row.get("resolved_path") or row["file_path"],
+            "format": Path(row["file_path"] or "").suffix[1:].upper(),
+            "analysed": _analysed(row),
+            **({"same_title_artist": same_title_artist(row)} if event else {}),
         }
         for confidence, row in scored[:_CANDIDATE_LIMIT]
     ]
@@ -2122,8 +2159,17 @@ def _events_apply(deps, request, body, *, only_delta: bool):
     current = {key: event[key] for key in ("name", "default_tag", "created_at")}
     review = body.get("review")
     tracks = review.get("tracks") if isinstance(review, dict) else None
-    # Python considers True equal to 1, but a boolean is not a track ID.
-    ids = [t["id"] for t in tracks if isinstance(t, dict) and type(t.get("id")) is int] if isinstance(tracks, list) else []
+    if not isinstance(tracks, list) or any(
+        not isinstance(t, dict) or type(t.get("id")) is not int or "review_identity" not in t
+        for t in tracks
+    ):
+        raise StaleSnapshotError("Missing or invalid event review.")
+    # Check the ordered rows here and their recordings on the snapshot used for the write.
+    identities = {t["id"]: t["review_identity"] for t in tracks}
+    review = {
+        **review,
+        "tracks": [{k: v for k, v in t.items() if k != "review_identity"} for t in tracks],
+    }
     current["tracks"] = [
         dict(row)
         for row in deps.conn.execute(
@@ -2131,10 +2177,12 @@ def _events_apply(deps, request, body, *, only_delta: bool):
             "WHERE event_id = ? AND status IN ('matched', 'ready') ORDER BY id",
             (event["id"],),
         )
-        if row["id"] in ids
+        if row["id"] in identities
     ]
     if review != current:
         raise StaleSnapshotError("the event or its tracks changed since review")
+    if identities:
+        deps.cache().invalidate()  # Read the linked recordings again even if the DB timestamp survived.
     with _Progress(deps.bus, "events.reapply" if only_delta else "events.apply") as progress:
         progress.publish(0, 1)
         result = events_service.apply_event(
@@ -2144,7 +2192,8 @@ def _events_apply(deps, request, body, *, only_delta: bool):
             deps.cache(),
             deps.storage_root,
             event,
-            track_ids=ids,
+            track_ids=list(identities),
+            reviewed_identities=identities,
             only_delta=only_delta,
             retention=deps.retention,
             app_db_path=deps.app_db_path,
@@ -3532,42 +3581,46 @@ def _replace_app_database(deps):
         start_filling_covers(deps)
 
 
-def _data_file(deps, body) -> Path:
-    """The file of an all-data import, once every check of the import passed."""
+@contextmanager
+def _data_file(deps, body):
+    """Keep the checked copy private until the counts or the swap are complete."""
     if deps.app_db_path is None:
         raise ValueError("all-data import needs a file-backed app DB")
     source = _body_path(body, must_exist=True)
     if source.samefile(deps.app_db_path):
         raise ValueError("data_file_live")
     _reach(source)
-    try:
-        appdb.validate_restore_source(source)
-    except ValueError as exc:
-        log.warning("data file refused: %s", exc)
-        newer = isinstance(exc, appdb.NewerSchemaError)
-        raise ValueError("data_file_newer" if newer else "data_file_unreadable") from exc
-    return source
+    with ExitStack() as stack:
+        try:
+            checked = stack.enter_context(appdb.staged_import(deps.app_db_path, source))
+        except ValueError as exc:
+            log.warning("data file refused: %s", exc)
+            newer = isinstance(exc, appdb.NewerSchemaError)
+            raise ValueError("data_file_newer" if newer else "data_file_unreadable") from exc
+        yield checked
 
 
 def data_inspect(deps, request, body):
-    """What an import would replace, before it is agreed to. Reads only."""
-    source = _data_file(deps, body)
-    then = appdb.count_file(source)
+    """Compare the live data with the exact export the user can confirm."""
+    with _data_file(deps, body) as (staged, digest):
+        then = appdb.count_file(staged)
     with deps.lock:
-        return {"now": appdb.count_rows(deps.conn), "then": then}
+        return {"now": appdb.count_rows(deps.conn), "then": then, "sha256": digest}
 
 
 def data_import(deps, request, body):
-    """All-data import (5.10): the incoming file is checked (Syncbox schema +
-    integrity_check in appdb.import_data), the current DB is safety-backed-up,
-    then the live connection swaps to the new file - open_app_db migrates it,
-    so an export from an older version imports fine. The folders of this
-    computer hold: those of the file are the ones of another."""
-    source = _data_file(deps, body)
-    with deps.lock:
-        paths = _machine_paths(deps)
-        with _replace_app_database(deps):
-            backup = appdb.import_data(deps.app_db_path, source, settings=paths)
+    """Only publish the reviewed export and keep this computer's paths."""
+    with _data_file(deps, body) as (staged, digest):
+        if body.get("sha256") != digest:
+            raise StaleSnapshotError("The export changed. Compare the file again before importing.")
+        with deps.lock:
+            # A write may have been interrupted while the export was being read.
+            # Only an explicit paired restore may replace an unresolved journal.
+            if link_recovery.pending(deps.conn):
+                raise link_recovery.LinkRecoveryRequired("link_recovery_required")
+            paths = _machine_paths(deps)
+            with _replace_app_database(deps):
+                backup = appdb.publish_import(deps.app_db_path, staged, settings=paths)
     log.info("all data replaced, the previous one is in %s", backup.name if backup else "none")
     return {"backup": str(backup) if backup else None}
 
@@ -4005,7 +4058,7 @@ def spotify_playlists(deps, request, body):
                     "name": item.get("name") or "",
                     "owner": (item.get("owner") or {}).get("display_name"),
                     "tracks_total": page.get("total") or 0,
-                    "image_url": images[0]["url"] if images else None,
+                    "image_url": provider_http.artwork_url(images[0].get("url")) if images else None,
                 }
             )
         url = payload.get("next")  # absolute URL; SpotifyClient.get accepts it
@@ -4057,10 +4110,14 @@ def spotify_disconnect(deps, request, body):
     deps.playlist_reads = {}
     deps.spotify_auth.disconnect()
     with repos.transaction(deps.conn):
-        deps.conn.execute("UPDATE library_tracks SET cover_url = NULL")
-        # by host: older rows do not say where they come from
-        deps.conn.execute("UPDATE event_tracks SET cover_url = NULL WHERE cover_url NOT LIKE 'https://%.dzcdn.net/%'")
-        deps.conn.execute("UPDATE plays SET cover_url = NULL")
+        for table in ("sources", "library_tracks", "plays"):
+            deps.conn.execute(f"UPDATE {table} SET cover_url = NULL WHERE cover_url IS NOT NULL")
+        event_covers = deps.conn.execute("SELECT id, cover_url FROM event_tracks WHERE cover_url IS NOT NULL")
+        deps.conn.executemany(
+            "UPDATE event_tracks SET cover_url = NULL WHERE id = ?",
+            [(key,) for key, url in event_covers if not provider_http.is_deezer_artwork(url)],
+        )
+        link_imports.clear_spotify_covers(deps.conn)
     if recover_links(deps) == "blocked":
         return {"disconnected": True, "rekordbox_changed": False, "playlists_kept": True}
 
@@ -4121,7 +4178,7 @@ def spotify_playlist_preview(deps, request, body):
         "name": payload.get("name"),
         "owner": (payload.get("owner") or {}).get("display_name"),
         "tracks_total": page.get("total") or 0,
-        "image_url": images[0]["url"] if images else None,
+        "image_url": provider_http.artwork_url(images[0].get("url")) if images else None,
     }
 
 
@@ -4133,6 +4190,8 @@ def routes(deps: Deps) -> list[Route]:
         return Route(path, _endpoint(deps, path, handler, **rules), methods=methods)
 
     return [
+        r("/api/previews/deezer/{item:int}", previews.deezer, ["GET"], owns_lock=True),
+        r("/api/previews/local/{scope}/{ref}", previews.local, ["GET"]),
         r("/api/status", status_get, ["GET"], owns_lock=True),
         r("/api/acquisition/web-audio/install", acquisition_web_component_install, ["POST"], owns_lock=True),
         r("/api/sources", sources_list, ["GET"]),

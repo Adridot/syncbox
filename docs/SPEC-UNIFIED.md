@@ -409,6 +409,22 @@ Two v1 additions live **in the Python sidecar**, without a new shell or service.
 
 ## 9. Implemented Design Decisions
 
+### Track previews
+
+One player serves all track covers, including individual version choices.
+Starting a preview stops the previous one. Playing a candidate does not select
+it. Playback ends after 30 seconds, at the end of the track or on navigation.
+Playlist artwork remains a navigation control.
+
+Local audio takes precedence. The webview requests byte ranges from
+`GET /api/previews/local/{scope}/{ref}` with a collection content ID or
+a ready event or library row ID. The endpoint accepts no file path. For a
+Deezer item, use the catalogue preview from search or resolve the exact ID
+with `GET /api/previews/deezer/{item}` on demand. No anonymous stream or
+cross-catalogue substitution is used for Spotify, YouTube or SoundCloud.
+
+### Collection and event workflows
+
 Gate 1 delegated two questions. Both were answered in v1, then revised in
 2026-12 from six months of real use:
 
@@ -448,16 +464,29 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     whose answer was lost is in the folder.
   - Covers come only from the image hosts of Spotify and Deezer. Disconnecting
     Spotify clears its cover addresses and its links kept by the interface.
+    This includes followed sources and saved import previews even when an
+    interrupted write requires keeping the underlying records.
     Missing covers are filled in the background at startup, once Spotify is
     connected, after an import or a restore, and after a sync if the last run was
-    cut short; only `cover_url` changes. A played file shows the cover of the event
+    cut short. Only `cover_url` changes. The worker waits one second before
+    each Spotify request, including subsequent playlist pages. It fetches
+    the remaining covers in [batches of up to 100 tracks](https://developer.spotify.com/personal/documentation/web-api/reference/get-several-tracks).
+    Only HTTP 400 or 404 triggers individual fallback reads for a rejected batch.
+    A rate limit ends the run and preserves completed work.
+    A played file shows the cover of the event
     or followed track it is linked to, even once that track was ignored or left its
     playlist, never that of a link still to be confirmed. A followed track matched
     by title only loses its cover in the history once it leaves its playlist: its
     row no longer says whether the link was confirmed.
+  - Library and event reviews echo the opaque `review_identity` of each track.
+    It covers the requested metadata and, for linked tracks, the Rekordbox
+    UUID, path and recording metadata. Linked and staged files are identified
+    by device, inode, size and timestamps. The engine checks these before
+    backup and again before tagging. A replacement during preparation rolls
+    back the write and can leave a completed backup.
   - The event review covers every matched or ready row, including those
     hidden by search or filters. The UI sends the event name, tag, creation
-    time and the ordered row IDs, states, content IDs and staging paths in
+    time and the ordered row IDs, states, content IDs, identities and staging paths in
     `review`. Both apply routes compare that snapshot under the write lock.
     A mismatch or a missing `review` returns `stale_snapshot` before applying.
     An event apply is all or nothing: a reviewed track whose file or recording
@@ -466,7 +495,7 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     nor a pick-up of files takes a track for missing, and the collection is
     read again when the drive is back.
   - The library review sends `review.tracks`: the ID, state, content ID, staging
-    path, tags and missing tags of each track (`POST /api/library/apply`). A
+    path, identity, tags and missing tags of each track (`POST /api/library/apply`). A
     malformed or empty review is `invalid_request`; any difference returns
     `stale_snapshot` before a backup. Unlike an event, a track whose file or
     link is gone leaves the write: the others are written, and it is returned in
@@ -514,19 +543,31 @@ Gate 1 delegated two questions. Both were answered in v1, then revised in
     (no manifest). The list (`GET /api/doctor/backups`) never reads in full, and
     is `storage_unavailable` without the drive rather than empty.
     `GET …/{name}/check` verifies every hash, then counts both databases, `now`
-    and `then`, on temporary copies, and how many tracks `changed`. The files that
+    and `then`, on temporary copies, and how many tracks `changed`. Each local
+    track counts once, including additions and removals. The comparison covers
+    metadata and linked names, tags, cue and loop details, and every position
+    in each playlist. It ignores deleted rows and sync counters. The files that
     macOS leaves (`.DS_Store`, `._*`) are never part of a backup. `live` says that
     Rekordbox already holds that very state, and `state` names the present one. A
     disk that stops answering is `backup_unreadable`, never a verdict. A verdict lasts until the engine stops, and a fresh look that finds
     damage wins. The interface offers a restore only after that check, and never
     for a copy without a manifest or without the Syncbox database. The restore
     makes every check again and needs the music folder.
+  - Once a restore succeeds, including one confirmed by a later check, the
+    four collection screens discard their previous reports and selections.
+    Settings keeps the confirmation visible. Download results are read from
+    the restored queue, and late answers from the previous queue are ignored.
   - A lost answer to a restore is settled by `live`: both databases are replaced
     together or neither is. When Rekordbox was in that state already, or when
     `state` is not the one of before either, the interface says that it cannot
     tell. A restore and an import keep the two folders chosen on this computer.
-  - A complete import is read first (`POST /api/data/inspect`, `{now, then}`) and
-    keeps the replaced data in a file that the interface shows.
+  - A complete import is read first (`POST /api/data/inspect`, `{now, then, sha256}`).
+    The counts and digest refer to one private copy. `POST /api/data/import`
+    takes `{path, sha256}` and compares the digest of the staged export before
+    migration with the one from inspection. A missing or different digest
+    requires a fresh comparison. A pending link journal under the write lock
+    stops replacement. A successful import keeps the previous data in a file
+    that the interface shows.
   - The keyboard reaches everything: ⌘1 to ⌘4 for the places, ⌘, for the
     settings, Escape closes what is open. Each list on the left is one Tab stop,
     on the open item; the arrows, Home and End move, Return opens.

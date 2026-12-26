@@ -12,10 +12,11 @@ import {
   releaseHoverReveal,
 } from '../lib/hover-reveal'
 import { spotifyAppUri, spotifyUrl } from '../lib/spotify'
-import { openSpotify } from '../shell'
+import { openExternal, openSpotify } from '../shell'
 
-const props = defineProps<{ kind: 'playlist' | 'track'; spotifyId: string }>()
+const props = defineProps<{ kind?: 'playlist' | 'track'; spotifyId?: string; sourceUrl?: string }>()
 const { t } = useI18n()
+const label = computed(() => t(props.sourceUrl ? 'events.openSource' : 'spotify.open'))
 const failed = ref(false)
 
 // Reveal driven by the shared hover-reveal tracker (see lib/hover-reveal.ts)
@@ -72,6 +73,15 @@ onBeforeUnmount(() => {
 async function open() {
   failed.value = false
   try {
+    if (props.sourceUrl) {
+      const url = new URL(props.sourceUrl)
+      if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+          !/(^|\.)(youtube\.com|youtu\.be|soundcloud\.com|deezer\.com)$/.test(url.hostname))
+        throw new Error('Unsupported source')
+      await openExternal(url.href)
+      return
+    }
+    if (!props.kind || !props.spotifyId) return
     await openSpotify(
       spotifyAppUri(props.kind, props.spotifyId),
       spotifyUrl(props.kind, props.spotifyId),
@@ -89,8 +99,8 @@ async function open() {
     class="spotify-attribution"
     :data-failed="failed || undefined"
     :data-shown="shown || undefined"
-    :title="failed ? t('spotify.openFailed') : t('spotify.open')"
-    :aria-label="t('spotify.open')"
+    :title="failed ? t(sourceUrl ? 'preview.openFailed' : 'spotify.openFailed') : label"
+    :aria-label="label"
     @click.stop="open"
   >
     <svg

@@ -3,9 +3,11 @@
 // picked: the user decides, and the automatic matching never undoes it.
 import { useI18n } from 'vue-i18n'
 
-import { formatDuration, trackName } from '../lib/tracks'
+import { formatDuration } from '../lib/tracks'
 import { useVersionChoice } from '../lib/useVersionChoice'
 import ModalShell from './ModalShell.vue'
+import PreviewSleeve from './PreviewSleeve.vue'
+import VersionChoice from './VersionChoice.vue'
 
 const props = defineProps<{
   track: {
@@ -13,6 +15,7 @@ const props = defineProps<{
     artist: string | null
     duration_ms: number | null
     content_id: string | null
+    cover_url?: string | null
   }
   /** address of the track: /api/events/1/tracks/2 or /api/library/tracks/2 */
   path: string
@@ -29,21 +32,29 @@ const { candidates, selected, busy, error, choose } = useVersionChoice(
 
 <template>
   <ModalShell :title="t('version.title')" :busy="busy" @close="emit('close')">
-    <p>
-      {{ t('version.lead') }}
-      <b>{{ trackName(track) }} {{ formatDuration(track.duration_ms) }}</b>
-    </p>
-    <p v-if="!candidates && !error">{{ t('common.loading') }}</p>
+    <template #context>
+      <div class="identity">
+        <PreviewSleeve :track="track" />
+        <div>
+          <span class="dim">{{ t('version.lead') }}</span>
+          <h3>{{ track.title || t('track.untitled') }}</h3>
+          <p>{{ track.artist }} {{ formatDuration(track.duration_ms) }}</p>
+        </div>
+      </div>
+    </template>
+    <p v-if="!candidates && !error" role="status">{{ t('common.loading') }}</p>
     <p v-else-if="candidates && !candidates.length">{{ t('version.none') }}</p>
-    <label v-for="candidate in candidates ?? []" :key="candidate.content_id" class="choice">
-      <input v-model="selected" type="radio" name="version" :value="candidate.content_id" />
-      <span>
-        <b>{{ trackName(candidate) }}</b>
-        {{ formatDuration(candidate.duration_ms) }}
-        <template v-if="candidate.bit_rate">{{ candidate.bit_rate }} kbps</template>
-      </span>
-      <span class="dim">{{ t('version.score', { n: candidate.confidence }) }}</span>
-    </label>
+    <div v-else-if="candidates" role="radiogroup" :aria-label="t('version.panel')">
+      <VersionChoice
+        v-for="candidate in candidates"
+        :key="candidate.content_id"
+        v-model="selected"
+        :candidate="candidate"
+        :candidates="candidates"
+        :busy="busy"
+        show-score
+      />
+    </div>
     <p v-if="error" class="field-error" role="alert">{{ error }}</p>
     <template #foot>
       <button class="btn-quiet left" :disabled="busy" @click="choose(null)">

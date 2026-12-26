@@ -11,6 +11,7 @@ import { usePlaylistLink } from '../lib/playlistLink'
 import { namesake } from '../lib/tags'
 import ModalShell from './ModalShell.vue'
 import TagPicker from './TagPicker.vue'
+import TrackSleeve from './TrackSleeve.vue'
 
 const props = defineProps<{ followed: string[]; catalog: MyTag[] }>()
 const emit = defineEmits<{ close: []; added: [source: Source] }>()
@@ -89,8 +90,10 @@ async function follow() {
       <li v-for="one in found" :key="one.spotify_playlist_id">
         <label class="choice">
           <input v-model="picked" type="radio" name="playlist" :value="one" />
-          <span class="cut">
-            <b>{{ one.name }}</b> {{ one.owner }}
+          <TrackSleeve :title="one.name" :artist="null" :cover="one.image_url" />
+          <span class="playlist">
+            <b class="cut" :title="one.name">{{ one.name }}</b>
+            <span v-if="one.owner" class="dim cut">{{ one.owner }}</span>
           </span>
           <span class="dim">{{ t('events.tracks', one.tracks_total) }}</span>
         </label>
@@ -119,5 +122,17 @@ ul {
   padding: 0;
   overflow-y: auto;
   list-style: none;
+}
+.choice {
+  align-items: center;
+  border: 0;
+}
+.choice:hover {
+  background: var(--bg-high);
+}
+.playlist {
+  display: grid;
+  flex: 1;
+  min-width: 0;
 }
 </style>

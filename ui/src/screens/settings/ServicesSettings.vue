@@ -20,6 +20,7 @@ const session = ref('')
 const busy = ref(false)
 const installing = ref('')
 const error = ref<{ id: string; text: string } | null>(null)
+const loadError = ref('')
 
 const services = computed(() =>
   state.value
@@ -50,10 +51,14 @@ async function act(id: string, request: () => Promise<unknown> = async () => {})
   } catch (cause) {
     error.value = { id, text: describeError(cause) }
   }
-  state.value = await api
-    .get<DownloadServices>('/api/acquisition/deezer')
-    .catch(() => state.value)
-  busy.value = false
+  try {
+    state.value = await api.get<DownloadServices>('/api/acquisition/deezer')
+    loadError.value = ''
+  } catch (cause) {
+    loadError.value = describeError(cause)
+  } finally {
+    busy.value = false
+  }
 }
 useRefreshOnReturn(() => act(''))
 
@@ -82,6 +87,10 @@ async function saveSession() {
 
   <h2>{{ t('settings.downloads') }}</h2>
   <p class="soft">{{ t('settings.downloadsHelp') }}</p>
+  <div v-if="loadError" class="line">
+    <span role="alert" class="field-error">{{ loadError }}</span>
+    <button class="btn-secondary" :disabled="busy" @click="act('')">{{ t('common.retry') }}</button>
+  </div>
   <div v-for="{ id, on, setting, addOn, install: path } in services" :key="id" class="service">
     <label class="check">
       <input

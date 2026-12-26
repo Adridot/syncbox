@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 
 def main():
-    repo = Path(__file__).resolve().parents[4]
+    repo = next(p for p in Path(__file__).resolve().parents if p.name == "openspec").parent
     runner = runpy.run_path(str(repo / "scripts/run_b1_deezer_acquisition.py"))
     with tempfile.TemporaryDirectory(prefix="syncbox-deezer-identity-") as raw:
         component = runner["_load_component"](Path(raw), Path.home())

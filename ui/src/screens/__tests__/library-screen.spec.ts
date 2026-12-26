@@ -1,6 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import App from '../../App.vue'
 import {
   type Shown,
   button,
@@ -11,6 +12,7 @@ import {
   stubEngine,
 } from '../../__tests__/engine'
 import type { LibraryTrack, Source } from '../../api/types'
+import { router } from '../../router'
 import { useDownloadsStore } from '../../stores/downloads'
 import { usePlaceStore } from '../../stores/place'
 import { type UnavailablePath, useStatusStore } from '../../stores/status'
@@ -119,6 +121,66 @@ function reference() {
     libraryTrack({ id: 200 + i, source_id: i + 3, tags: [name], current_tags: [name] }))
   return { sources, tracks: [...disco, ...rnb, ...quiet] }
 }
+
+test('going back to a backup retires the cached library report only after success', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const { sources, tracks } = reference()
+  const name = 'rekordbox-db-20261220-184200'
+  let current = structuredClone(tracks)
+  let refused = true
+  stubEngine({
+    'GET /api/settings': { storage_root: '/music', rekordbox_db_path: '/db', language: 'en' },
+    'GET /api/status': { rb_open: false, spotify_connected: false },
+    'GET /api/sources': { sources },
+    'GET /api/library/tracks': () => ({ tracks: current }),
+    'GET /api/mytags': { tags: [] },
+    'POST /api/library/apply': (body: Sent) => {
+      write(current, body.review.tracks.map(({ id }) => id))
+      return { imported: 11, reclassified_missing: [] }
+    },
+    'GET /api/doctor/backups': { backups: [{ name, coherent: true, verification: 'verified', size_bytes: 10 }] },
+    [`GET /api/doctor/backups/${name}/check`]: { verification: 'verified', changed: 11 },
+    [`POST /api/doctor/backups/${name}/restore`]: () => {
+      if (refused) return refuse(409, 'acquisition_active')
+      current = tracks
+      return { restored: name }
+    },
+  })
+  const visit = async (path: string) => {
+    await router.push(path)
+    await flushPromises()
+  }
+  await visit('/library')
+  const wrapper = await show(App, {}, () => { useStatusStore().loaded = true })
+  const restore = async () => {
+    await visit('/settings/backups')
+    await press(wrapper, 'Go back…')
+    await vi.advanceTimersByTimeAsync(500)
+    await wrapper.get('.modal .btn-play').trigger('click')
+    await flushPromises()
+  }
+  try {
+    await press(wrapper, 'Review 11 additions')
+    await vi.advanceTimersByTimeAsync(500)
+    await confirm(wrapper)
+    const report = '11 tracks are up to date in Rekordbox.'
+    expect(wrapper.text()).toContain(report)
+    await restore()
+    await press(wrapper, 'Cancel')
+    await visit('/library')
+    expect(wrapper.text()).toContain(report)
+
+    refused = false
+    await restore()
+    expect(wrapper.get('.notice').text()).toContain('Rekordbox and Syncbox are back to')
+    await visit('/library')
+    expect(wrapper.get('.meter').text()).toContain('11 to apply')
+    expect(wrapper.text()).not.toContain(report)
+    expect(wrapper.find('.side-panel').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
 
 test('the reference case: one playlist fails, and it alone is read again', async () => {
   let refused = false
@@ -302,8 +364,8 @@ test('the review says which tag goes where, and waits for Rekordbox to quit', as
   ])
   await confirm(wrapper)
   expect(calls.find((call) => call.path === '/api/library/apply')!.body).toEqual({ review: { tracks: [
-    { id: 2, status: 'matched', content_id: 'c1', staging_file_path: null, tags: ['House'], missing_tags: ['House'] },
-    { id: 6, status: 'ready', content_id: null, staging_file_path: null, tags: ['Pop', 'Party'], missing_tags: [] },
+    { id: 2, status: 'matched', content_id: 'c1', staging_file_path: null, review_identity: 'library-recording', tags: ['House'], missing_tags: ['House'] },
+    { id: 6, status: 'ready', content_id: null, staging_file_path: null, review_identity: 'library-recording', tags: ['Pop', 'Party'], missing_tags: [] },
   ] } })
   expect(wrapper.get('.side-panel').text()).toContain('2 tracks are up to date in Rekordbox.')
 })
@@ -343,6 +405,25 @@ test('a plan that changed is refused, its difference shown, and a new one agreed
   await press(wrapper, 'Review the new plan')
   await confirm(wrapper)
   expect(sent(calls)).toEqual([[2, 6], [6]])
+})
+
+test('a reused content ID shows the previous recording and requires a review of the new one', async () => {
+  const { wrapper, state, calls } = await open({
+    'POST /api/library/apply': () => {
+      Object.assign(state.tracks[1], {
+        review_identity: 'other-recording',
+        matched_version: { artist: 'Lumen', title: 'Velours', duration_ms: 210000 },
+      })
+      return refuse(409, 'stale_snapshot')
+    },
+  })
+  await press(wrapper, 'Review 2 additions')
+  await confirm(wrapper)
+  expect(wrapper.get('.side-panel .refused').text()).toMatch(/Untagged.*Another version or file/)
+  expect(wrapper.find('.side-panel footer').exists()).toBe(false)
+  await press(wrapper, 'Review the new plan')
+  expect(wrapper.get('.side-panel').text()).toContain('Lumen - Velours')
+  expect(sent(calls)).toHaveLength(1)
 })
 
 test('a track that becomes ready elsewhere does not undo a review', async () => {
@@ -991,6 +1072,51 @@ test('the list on the left is one stop for Tab', async () => {
   const items = wrapper.findAll<HTMLElement>('.split-item')
   expect(items.length).toBeGreaterThan(1)
   expect(items.filter(({ element }) => element.tabIndex === 0)).toHaveLength(1)
+  wrapper.unmount()
+})
+
+test('playlist art follows navigation and a broken cover falls back to a sleeve', async () => {
+  const cover_url = 'https://i.scdn.co/image/playlist'
+  const { wrapper } = await open({}, {
+    sources: [source(1, 'Night', { cover_url })],
+    tracks: [libraryTrack({ id: 1, missing_tags: ['Night'] })],
+  })
+  expect(item(wrapper, 'Night')!.get('img').attributes('src')).toBe(cover_url)
+  await turnTo(wrapper, 'Night')
+  const image = wrapper.get('.playlist-head img')
+  expect(image.attributes('src')).toBe(cover_url)
+  expect(image.attributes('referrerpolicy')).toBe('no-referrer')
+  await image.trigger('error')
+  expect(wrapper.find('.playlist-head svg.sleeve').exists()).toBe(true)
+  wrapper.unmount()
+})
+
+test('the requested track stays distinct from the linked version throughout comparison', async () => {
+  const track = libraryTrack({
+    title: 'Mirage', artist: 'Nora Venn', duration_ms: 268000,
+    matched_version: { artist: 'Nora Venn', title: 'Mirage (Extended)', duration_ms: 375000 },
+  })
+  const path = '/api/library/tracks/1'
+  const { wrapper, calls } = await open({
+    [`GET ${path}/candidates`]: { candidates: [
+      { ...track.matched_version, content_id: 'c1', file_path: '/Music/Extended.wav', confidence: 95 },
+      { ...track, content_id: 'c2', file_path: '/Music/Radio.wav', confidence: 90 },
+    ] },
+  }, { tracks: [track] })
+  const row = wrapper.get('.v-rows .row')
+  expect(row.get('.duration').text()).toBe('4:28')
+  expect(row.get('.linked').text()).toContain('Mirage (Extended) · 6:15')
+  await row.trigger('click')
+  await press(wrapper, 'Pick another version')
+  expect(wrapper.get('.modal .context').text()).toContain('4:28')
+  expect(wrapper.get('.modal .context').text()).not.toContain('Extended')
+  expect(wrapper.get('.modal-body').text()).toContain('Extended.wav')
+  expect(wrapper.find('.version .btn-icon').exists()).toBe(false)
+  expect(wrapper.find('.version .listen').exists()).toBe(true)
+  await wrapper.get('.version input[value="c2"]').setValue(true)
+  await wrapper.get('.modal-foot .btn-primary').trigger('click')
+  await flushPromises()
+  expect(calls).toContainEqual({ method: 'POST', path: `${path}/match`, body: { content_id: 'c2' } })
   wrapper.unmount()
 })
 

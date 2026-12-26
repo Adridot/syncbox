@@ -2,6 +2,7 @@
 change is read in full first, and reading changes nothing. On the demo's
 disposable collection."""
 
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -11,6 +12,7 @@ import pytest
 from demo import server as demo
 from pyrekordbox.masterdb.registry import RekordboxAgentRegistry
 from starlette.testclient import TestClient
+from test_api import inspected_import
 
 from syncbox import api, appdb, rb
 from syncbox.safety import backup, process_guard
@@ -129,6 +131,7 @@ def test_an_import_is_counted_first_and_refused_in_words(env, tmp_path):
     kept = exported.read_bytes()
 
     found = client.post("/api/data/inspect", json={"path": str(exported)}).json()
+    assert found["sha256"] == hashlib.sha256(kept).hexdigest()
     assert found["then"]["events"] - found["now"]["events"] == 1
     assert exported.read_bytes() == kept
     assert not list(tmp_path.glob("data.db-*"))
@@ -146,6 +149,56 @@ def test_an_import_is_counted_first_and_refused_in_words(env, tmp_path):
     answer = client.post("/api/settings/import", json={"path": str(exported)})
     assert answer.json()["message"] == "settings_file_unreadable"
     assert appdb.count_rows(deps.conn) == live
+
+
+def test_import_requires_the_exact_export_even_when_counts_match(env, tmp_path):
+    deps, _, client = env
+    original = deps.conn
+    deps.settings.update({"language": "fr"})
+    source = appdb.export_data(original, tmp_path / "export.db")
+    body = {"path": str(source)}
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    checked = client.post("/api/data/inspect", json=body).json()
+    deps.settings.update({"language": "en"})
+    replacement = appdb.export_data(original, tmp_path / "replacement.db")
+    assert appdb.count_file(replacement) == checked["then"]
+    replacement.replace(source)
+    deps.settings.update({"language": "fr"})
+    for request in ({**body, "sha256": digest}, body):
+        refused = client.post("/api/data/import", json=request)
+        assert (refused.status_code, refused.json().get("error")) == (409, "stale_snapshot")
+        assert deps.conn is original and deps.settings.get("language") == "fr"
+        assert deps.db_generation == 0
+        assert not list(deps.app_db_path.parent.glob("*.pre-import-*"))
+    again = client.post("/api/data/inspect", json=body).json()
+    assert again["sha256"] != digest
+    assert client.post("/api/data/import", json={**body, "sha256": again["sha256"]}).status_code == 200
+    assert deps.settings.get("language") == "en"
+
+
+def test_inspection_and_publication_never_reopen_the_path_after_copying(env, tmp_path, monkeypatch):
+    deps, _, client = env
+    source = appdb.export_data(deps.conn, tmp_path / "export.db")
+    reviewed = source.read_bytes()
+    before = appdb.count_rows(deps.conn)
+    deps.conn.execute("DELETE FROM events WHERE name = ?", (demo.ATLAS,))
+    other = appdb.export_data(deps.conn, tmp_path / "other.db")
+    assert appdb.count_rows(deps.conn) != before
+    validate = appdb.validate_import_source
+
+    def replace_after_check(path):
+        validate(path)
+        shutil.copyfile(other, source)
+
+    monkeypatch.setattr(appdb, "validate_import_source", replace_after_check)
+    body = {"path": str(source)}
+    checked = client.post("/api/data/inspect", json=body).json()
+    assert checked["then"] == before
+    assert checked["sha256"] == hashlib.sha256(reviewed).hexdigest()
+    source.write_bytes(reviewed)
+    answer = client.post("/api/data/import", json={**body, "sha256": checked["sha256"]})
+    assert answer.status_code == 200 and source.read_bytes() != reviewed
+    assert appdb.count_rows(deps.conn) == before
 
 
 @pytest.fixture
@@ -192,6 +245,76 @@ def test_equal_totals_do_not_hide_what_changes(env):
     assert found["now"]["tracks"] - again["now"]["tracks"] == 1
 
 
+def test_restore_counts_each_track_once_across_cues_and_repeated_playlist_entries(env):
+    _, collection, client = env
+    assert client.post(f"/api/doctor/backups/{GOOD}/restore").is_success
+
+    def changed():
+        check = _check(client, GOOD).json()
+        assert check["now"] == check["then"]
+        return check["changed"]
+
+    assert changed() == 0
+    with closing(sqlite3.connect(collection)) as db:
+        # Neither the starts nor the number of cues changed.
+        with db:
+            db.execute("UPDATE djmdCue SET OutMsec = 8500 WHERE ID = 'cargo-a-0'")
+            db.execute("UPDATE djmdCue SET Comment = 'Drop' WHERE ID = 'verre-a-0'")
+        assert changed() == 2
+        with db:
+            db.execute("UPDATE djmdCue SET Kind = 4, ActiveLoop = 1 WHERE ID = 'cargo-a-1'")
+            db.execute("UPDATE djmdCue SET Color = 5 WHERE ID = 'verre-b-0'")
+        assert changed() == 3
+        # Club has eight positions. Two refer to absent library tracks and
+        # cargo-b occurs twice. Five tracks move, plus verre-b outside Club.
+        with db:
+            db.execute("UPDATE djmdSongPlaylist SET TrackNo = 9 - TrackNo WHERE PlaylistID = 'club'")
+        assert changed() == 6
+        with db:
+            db.execute("UPDATE djmdSongPlaylist SET TrackNo = 9 - TrackNo WHERE PlaylistID = 'club'")
+            db.execute("UPDATE djmdSongPlaylist SET TrackNo = 9 WHERE ID = 'club-8'")
+        assert changed() == 4  # only the second occurrence of cargo-b moved
+
+
+def test_restore_compares_live_names_and_ignores_sync_bookkeeping(env):
+    _, collection, client = env
+    assert client.post(f"/api/doctor/backups/{GOOD}/restore").is_success
+    with closing(sqlite3.connect(collection)) as db:
+        with db:
+            for table in ("djmdContent", "djmdCue", "djmdSongMyTag", "djmdSongPlaylist"):
+                db.execute(f"UPDATE {table} SET updated_at = '2026-12-25', usn = 47, rb_local_usn = 45")
+            db.execute("INSERT INTO djmdCue (ID, ContentID, InMsec, rb_local_deleted)"
+                       " VALUES ('deleted', 'verre-b', 10, 1)")
+        assert _check(client, GOOD).json()["changed"] == 0
+        with db:
+            db.execute("UPDATE djmdMyTag SET Name = 'Favourite' WHERE Name = 'Favoris'")
+        assert _check(client, GOOD).json()["changed"] == 1
+        with db:
+            db.execute("UPDATE djmdPlaylist SET Name = 'New Club' WHERE ID = 'club'")
+        assert _check(client, GOOD).json()["changed"] == 5
+
+
+def test_comparison_preserves_duplicate_cues_and_follows_metadata_references(env, tmp_path):
+    _, collection, _ = env
+    with closing(sqlite3.connect(collection)) as db:
+        with db:
+            db.execute("INSERT INTO djmdGenre (ID, Name, rb_local_deleted) VALUES ('g', 'Soul', 0)")
+            db.execute("UPDATE djmdContent SET GenreID = 'g' WHERE ID = 'loin'")
+        original = shutil.copyfile(collection, tmp_path / "original.db")
+        # Rebuilding a cue leaves its meaning intact. A second identical
+        # cue does change the track, even with no new start time.
+        with db:
+            db.execute("UPDATE djmdCue SET ID = 'rebuilt', UUID = 'new' WHERE ID = 'cargo-a-0'")
+        assert rb.count_changed(collection, original) == 0
+        with db:
+            db.execute("INSERT INTO djmdCue (ID, ContentID, InMsec, rb_local_deleted)"
+                       " SELECT 'duplicate', ContentID, InMsec, 0 FROM djmdCue WHERE ID = 'rebuilt'")
+        assert rb.count_changed(collection, original) == 1
+        with db:
+            db.execute("UPDATE djmdGenre SET Name = 'Funk' WHERE ID = 'g'")
+        assert rb.count_changed(collection, original) == 2
+
+
 def test_only_an_untouched_database_proves_that_a_restore_did_not_happen(env):
     _, collection, client = env
     before = _check(client, GOOD).json()
@@ -217,7 +340,7 @@ def test_the_folders_of_this_computer_hold_after_a_restore_and_an_import(env, tm
     listed = json.loads(manifest.read_text())
     listed["files"]["syncbox/syncbox.db"] = {"size": made.stat().st_size, "sha256": backup._sha256(made)}
     manifest.write_text(json.dumps(listed))
-    for route, body in ((f"doctor/backups/{GOOD}/restore", {}), ("data/import", {"path": str(exported)})):
+    for route, body in ((f"doctor/backups/{GOOD}/restore", {}), ("data/import", inspected_import(client, exported))):
         deps.settings.update({"language": "en"})
         assert client.post(f"/api/{route}", json=body).status_code == 200
         assert deps.settings.get("language") == "fr"  # the rest did come back

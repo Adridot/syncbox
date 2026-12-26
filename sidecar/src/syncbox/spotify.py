@@ -40,6 +40,7 @@ REDIRECT_URI = "http://127.0.0.1:8765/callback"  # exact dashboard match; never 
 SCOPES = "playlist-read-private playlist-read-collaborative"
 MAX_ATTEMPTS = 4
 MAX_RETRY_WAIT_SECONDS = 10
+TRACKS_PER_REQUEST = 100
 AUTHORIZATION_TIMEOUT_SECONDS = 120
 
 ACCESS_TOKEN = "spotify.access_token"
@@ -324,12 +325,14 @@ class SpotifyClient:
         self._retry_until = 0
         self._limit_code = None
 
-    def get(self, path: str, *, retry=True) -> dict:
+    def get(self, path: str, *, retry=True, before_request=None) -> dict:
         url = path if path.startswith("http") else f"{API_BASE}{path}"
         parsed = provider_http.validate_url(url, {"api.spotify.com"})
         if not parsed.path.startswith("/v1/"):
             raise ValueError("unsupported_spotify_api_path")
         for attempt in range(MAX_ATTEMPTS):
+            if before_request is not None:
+                before_request()
             with self._limit_lock:
                 if time.monotonic() < self._retry_until:
                     raise SpotifyApiError(429, "provider_rate_limited", self._limit_code)
@@ -387,8 +390,10 @@ class SpotifyClient:
 def cover_of(album):
     """The smallest artwork of an album payload (rows are 30 px high).
     Spotify lists the widest first."""
-    images = (album or {}).get("images") or []
-    return provider_http.artwork_url(images[-1].get("url")) if images else None
+    images = album.get("images") if isinstance(album, dict) else None
+    if not isinstance(images, list) or not images or not isinstance(images[-1], dict):
+        return None
+    return provider_http.artwork_url(images[-1].get("url"))
 
 
 def get_track(client, track_id):
@@ -401,6 +406,35 @@ def get_track(client, track_id):
         if exc.status_code in {400, 404}:
             return None
         raise
+
+
+def iter_track_covers(client, ids):
+    """Yield the covers from one batch, or each successful individual fallback."""
+    if len(ids) > 1:
+        query = ",".join(urllib.parse.quote(track_id, safe="") for track_id in ids)
+        try:
+            response = client.get(f"/tracks?ids={query}")
+        except SpotifyApiError as exc:
+            # One malformed ID can invalidate the request. Never fan out a
+            # rate limit, authorization failure or outage into individual reads.
+            if exc.status_code not in (400, 404):
+                raise
+        else:
+            tracks = response.get("tracks") if isinstance(response, dict) else None
+            if not isinstance(tracks, list) or len(tracks) != len(ids):
+                raise ValueError("invalid_spotify_track_batch")
+            # Unavailable tracks occupy their original slots as null.
+            yield {
+                track_id: cover_of(track.get("album"))
+                for track_id, track in zip(ids, tracks, strict=True)
+                if isinstance(track, dict) and track.get("id") == track_id
+            }
+            return
+
+    for track_id in ids:
+        track = get_track(client, track_id)
+        if isinstance(track, dict) and track.get("id", track_id) == track_id:
+            yield {track_id: cover_of(track.get("album"))}
 
 
 def resolve_track_meta(ids, client, transport=None, *, on_attempt=None) -> dict:

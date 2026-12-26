@@ -18,10 +18,9 @@ log = logging.getLogger(__name__)
 
 
 class StaleSnapshotError(RuntimeError):
-    """master.db changed after the dry-run snapshot was taken.
+    """The reviewed inputs changed. No collection changes were committed.
 
-    Nothing was written and no backup was created; the caller must run a
-    fresh dry-run and retry (SPEC-UNIFIED 5.11 freshness guard).
+    A change during preparation can leave a completed safety backup.
     """
 
 
@@ -129,12 +128,6 @@ def mutate(
             f"{db_path} changed since the dry-run snapshot; nothing was "
             "written and no backup was created. Run a fresh dry-run and retry."
         )
-    # Accepted residual window: a non-Rekordbox external writer (e.g. a cloud
-    # sync client resolving a conflict) can land between this check and
-    # open_db. The check's placement (at entry, before backup/open) is what
-    # SPEC-UNIFIED 5.11 and POC 09 specify; re-checking after open risks
-    # spurious aborts from SQLite's own wal recovery at open. The backup
-    # taken below still covers whatever state gets mutated.
     backup_path = create_backup(
         db_path,
         backups_root,
@@ -144,6 +137,10 @@ def mutate(
         reason=backup_reason,
         defer_rotation=True,
     )
+    # Backups can take minutes. Check again before opening the writer, while
+    # SQLite's own WAL recovery on open cannot invalidate the fingerprint.
+    if expected_fingerprint is not None and fingerprint(db_path) != expected_fingerprint:
+        raise StaleSnapshotError("The collection changed during backup. Review it again.")
     if backup_observer is not None:
         backup_observer(backup_path)
     handle = open_db(db_path)

@@ -12,6 +12,8 @@ import { describeError } from '../../lib/errors'
 import { useRefreshOnReturn } from '../../lib/refresh'
 import { formatSize } from '../../lib/tracks'
 import { hasShell, revealInFolder } from '../../shell'
+import { useDownloadsStore } from '../../stores/downloads'
+import { usePlaceStore } from '../../stores/place'
 import { useSettingsStore } from '../../stores/settings'
 import { useStatusStore } from '../../stores/status'
 import RestoreModal from './RestoreModal.vue'
@@ -19,6 +21,8 @@ import RestoreModal from './RestoreModal.vue'
 const { t, te } = useI18n()
 const settings = useSettingsStore()
 const status = useStatusStore()
+const place = usePlaceStore()
+const downloads = useDownloadsStore()
 
 const backups = ref<BackupInfo[] | null>(null)
 const folder = ref('')
@@ -78,6 +82,8 @@ function close() {
   void load() // the full reading may have found something
 }
 async function onRestored(backup: BackupInfo) {
+  place.afterRestore()
+  void downloads.afterRestore()
   notice.value = { tone: 'success', text: t('restore.done', { day: when(backup) }) }
   close()
   // Syncbox went back too, its settings with it

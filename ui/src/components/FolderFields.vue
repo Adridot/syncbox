@@ -9,6 +9,7 @@ import { describeError } from '../lib/errors'
 import { hasShell, pickDirectory, pickFile } from '../shell'
 import { useSettingsStore } from '../stores/settings'
 import { useStatusStore } from '../stores/status'
+import Icon from './Icon.vue'
 
 const { t } = useI18n()
 const settings = useSettingsStore()
@@ -83,10 +84,14 @@ onMounted(start)
   </p>
   <template v-else>
     <div v-for="(field, name) in fields" :key="name" class="field">
-      <label :for="name">{{ t(`folders.${name}`) }}</label>
+      <label :for="name">
+        <Icon :name="name === 'storage_root' ? 'folder' : 'collection'" />
+        {{ t(`folders.${name}`) }}
+      </label>
       <div class="line">
         <input
           :id="name"
+          :name="name"
           v-model="field.value"
           :aria-describedby="`${name}-help`"
           :aria-invalid="Boolean(field.error)"
@@ -100,7 +105,7 @@ onMounted(start)
       </div>
       <span :id="`${name}-help`" class="field-help" role="status">
         <span v-if="field.error" class="field-error">{{ field.error }}</span>
-        <span v-else-if="field.found" class="play">{{ t('folders.found') }}</span>
+        <span v-else-if="field.found" class="play"><Icon name="check" />{{ t('folders.found') }}</span>
         {{ t(`folders.${name}_help`) }}
         <span v-if="left && name === 'storage_root'" class="cue">{{ t('folders.left', { path: left }) }}</span>
       </span>
@@ -109,6 +114,28 @@ onMounted(start)
 </template>
 
 <style scoped>
+.field {
+  position: relative;
+}
+label, .play {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+label > .icon {
+  color: var(--text-dim);
+}
+.play {
+  position: absolute;
+  top: 0;
+  right: 0;
+  gap: 3px;
+  font-size: var(--size-small);
+}
+.field-help {
+  max-width: none;
+  overflow-wrap: anywhere;
+}
 .line {
   display: flex;
   gap: 8px;

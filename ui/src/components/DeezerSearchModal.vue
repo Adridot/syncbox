@@ -9,15 +9,15 @@ import type { DeezerSearchResult } from '../api/types'
 import { useAudioPreview } from '../lib/audioPreview'
 import { describeError } from '../lib/errors'
 import { formatDuration, trackName } from '../lib/tracks'
-import Icon from './Icon.vue'
 import ModalShell from './ModalShell.vue'
+import PreviewSleeve from './PreviewSleeve.vue'
 
 const props = defineProps<{
   track: { title: string | null; artist: string | null; duration_ms?: number | null }
 }>()
 const emit = defineEmits<{ close: []; pick: [deezerTrackId: number] }>()
 const { t } = useI18n()
-const { playingId, toggle, stop } = useAudioPreview()
+const { stop } = useAudioPreview()
 
 const query = ref([props.track.artist, props.track.title].filter(Boolean).join(' '))
 const results = ref<DeezerSearchResult[] | null>(null)
@@ -59,19 +59,12 @@ onUnmounted(stop)
     <p v-else-if="results && !results.length">{{ t('deezer.empty') }}</p>
     <ul v-if="results?.length">
       <li v-for="result in results" :key="result.id">
-        <button
-          class="cover"
-          :disabled="!result.preview_url"
-          :aria-label="t(playingId === result.id ? 'deezer.pause' : 'deezer.play', { title: result.title })"
-          @click="result.preview_url && toggle(result.id, result.preview_url)"
-        >
-          <img v-if="result.cover_url" :src="result.cover_url" alt="" width="40" height="40" />
-          <Icon v-if="result.preview_url" :name="playingId === result.id ? 'pause' : 'play'" />
-        </button>
+        <PreviewSleeve :track="result" />
         <span class="cut">
-          <b>{{ result.title }}</b> {{ formatDuration((result.duration ?? 0) * 1000) }}<br />
+          <b>{{ result.title }}</b><br />
           {{ result.artist }}<span v-if="result.album" class="dim">, {{ result.album }}</span>
         </span>
+        <span class="length">{{ formatDuration((result.duration ?? 0) * 1000) }}</span>
         <button class="btn-secondary" @click="emit('pick', result.id)">
           {{ t('find.download') }}
         </button>
@@ -98,7 +91,7 @@ ul {
 }
 li {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto;
+  grid-template-columns: 40px minmax(0, 1fr) 48px auto;
   align-items: center;
   gap: 12px;
   padding: 6px 0;
@@ -106,23 +99,11 @@ li {
 b {
   color: var(--text);
 }
-.cover {
-  position: relative;
+.length {
+  text-align: right;
+}
+li :deep(.sleeve) {
   width: 40px;
   height: 40px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: var(--bg-high);
-  overflow: hidden;
-  cursor: pointer;
-}
-.cover img {
-  display: block;
-  opacity: 0.6;
-}
-.cover .icon {
-  position: absolute;
-  inset: 12px;
 }
 </style>

@@ -12,7 +12,7 @@ import { formatDuration } from '../lib/tracks'
 import { useStatusStore } from '../stores/status'
 import FindActions from './FindActions.vue'
 import SidePanel from './SidePanel.vue'
-import TrackSleeve from './TrackSleeve.vue'
+import PreviewSleeve from './PreviewSleeve.vue'
 import TrackStatus from './TrackStatus.vue'
 
 const props = defineProps<{
@@ -50,7 +50,7 @@ const out = computed(() => ['left', 'ignored'].includes(props.row.work))
 <template>
   <SidePanel :title="t('trackPanel.title')" @close="emit('close')">
     <div class="identity">
-      <TrackSleeve :title="row.track.title" :artist="row.track.artist" :cover="row.track.cover_url" />
+      <PreviewSleeve :track="row.track" />
       <div>
         <h2>{{ row.track.title || t('track.untitled') }}</h2>
         <p class="dim">{{ row.track.artist }}</p>
@@ -62,6 +62,13 @@ const out = computed(() => ['left', 'ignored'].includes(props.row.work))
       <template v-if="row.track.duration_ms">
         <dt>{{ t('trackPanel.duration') }}</dt>
         <dd>{{ formatDuration(row.track.duration_ms) }}</dd>
+      </template>
+      <template v-if="row.track.matched_version">
+        <dt>{{ t('version.associated') }}</dt>
+        <dd>
+          {{ row.track.matched_version.title || t('track.untitled') }}
+          <div class="dim">{{ row.track.matched_version.artist }} {{ formatDuration(row.track.matched_version.duration_ms) }}</div>
+        </dd>
       </template>
       <template v-if="known">
         <dt>{{ t('library.currentTags') }}</dt>

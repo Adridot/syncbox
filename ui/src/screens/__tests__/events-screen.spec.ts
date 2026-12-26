@@ -13,6 +13,7 @@ import {
 } from '../../__tests__/engine'
 import type { EventSummary, EventTrack } from '../../api/types'
 import { useDownloadsStore } from '../../stores/downloads'
+import { usePlaceStore } from '../../stores/place'
 import { useStatusStore } from '../../stores/status'
 import EventsScreen from '../EventsScreen.vue'
 
@@ -71,6 +72,16 @@ const titles = (wrapper: Shown) =>
 const notice = (wrapper: Shown) => wrapper.get('.notice').text()
 const setStatus = (state: State, id: number, status: string) =>
   (state.tracks = state.tracks.map((track) => (track.id === id ? { ...track, status } : track)))
+
+test('a discarded event cannot save its old view over a restored collection', async () => {
+  const { wrapper } = await open([eventTrack()])
+  const place = usePlaceStore()
+  expect(place.events[1]).toBeDefined()
+  place.views[2] = { filter: 'all', query: 'before', scroll: null }
+  place.afterRestore()
+  wrapper.unmount()
+  expect(place.views).toEqual({})
+})
 
 test('each event says its day and how much it still waits for, the nearest first', async () => {
   stubEngine({
@@ -139,8 +150,8 @@ test('an event is applied with its exact figures, and only with Rekordbox closed
     default_tag: 'Summer Set',
     created_at: event().created_at,
     tracks: [
-      { id: 1, status: 'ready', content_id: null, staging_file_path: null },
-      { id: 2, status: 'matched', content_id: null, staging_file_path: null },
+      { id: 1, status: 'ready', content_id: null, staging_file_path: null, review_identity: 'event-recording' },
+      { id: 2, status: 'matched', content_id: null, staging_file_path: null, review_identity: 'event-recording' },
     ],
   })
   expect(notice(wrapper)).toBe('2 tracks are in Rekordbox, in the playlist “Summer Set”.')
@@ -652,6 +663,32 @@ test('a version is chosen by the user alone, for this event', async () => {
   expect(button(wrapper, 'Review 1 track to send')).toBeDefined()
 })
 
+test('namesakes show their file and, only when needed, their folder or entry ID', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {})
+  const candidate = (content_id: string, file_path: string) => ({
+    content_id, file_path, title: 'Mirage', artist: 'Nora Venn', duration_ms: 268000,
+    format: 'WAV', analysed: null, same_title_artist: true, confidence: 99,
+  })
+  const { wrapper, calls } = await open([eventTrack({ status: 'ambiguous', title: 'Mirage' })], {}, () => ({
+    'GET /api/events/1/tracks/1/candidates': { candidates: [
+      candidate('1', '/Live/Edit.wav'),
+      candidate('2', '/Studio/Edit.wav'),
+      candidate('3', '/Live/Radio.wav'),
+      candidate('4', '/Studio/Edit.wav'),
+    ] },
+  }))
+  await press(wrapper, 'Pick a version for 1 track')
+  const files = wrapper.findAll('.version .file').map((file) => file.text().replace(/\s+/g, ''))
+  expect(files).toEqual(['/Live/Edit.wav', '/Studio/Edit.wav#2', 'Radio.wav', '/Studio/Edit.wav#4'])
+  expect(wrapper.get('.version').text()).toContain('Analysis unknown')
+  expect(wrapper.findAll('.version .listen')).toHaveLength(4)
+  await wrapper.findAll('.version .btn-icon')[1].trigger('click')
+  expect(openedFolder).toHaveBeenLastCalledWith('/Studio/Edit.wav')
+  expect(wrapper.find('.version input:checked').exists()).toBe(false)
+  expect(calls.some(({ path }) => path.endsWith('/tracks/1/match'))).toBe(false)
+  wrapper.unmount()
+})
+
 test('a delayed choice updates its row without closing the next track', async () => {
   let finish!: () => void
   const saved = new Promise<void>((resolve) => { finish = resolve })
@@ -733,7 +770,7 @@ test('what is ready can be sent while the rest downloads, from the menu and the 
   wrapper.unmount()
 })
 
-test('a different recording arriving during review blocks confirmation even at the same count', async () => {
+test.each(['long', 'radio'])('a replacement during review blocks confirmation with content ID %s', async (id) => {
   const { wrapper, state, calls } = await open([eventTrack({
     title: 'Mirage', status: 'matched', content_id: 'long',
     matched_version: { artist: 'Nora Venn', title: 'Mirage (Extended Mix)', duration_ms: 375000 },
@@ -741,7 +778,10 @@ test('a different recording arriving during review blocks confirmation even at t
   await press(wrapper, 'Review 1 track to send')
   expect(wrapper.get('.modal li').text()).toContain('Mirage (Extended Mix)')
   expect(wrapper.get('.modal li').text()).toContain('6:15')
-  state.tracks = [eventTrack({ title: 'Mirage', status: 'matched', content_id: 'radio' })]
+  state.tracks = [eventTrack({
+    title: 'Mirage', status: 'matched', content_id: id,
+    review_identity: id === 'long' ? 'replacement' : 'event-recording',
+  })]
   useDownloadsStore().finished++
   await flushPromises()
   expect(wrapper.find('.modal .btn-play').exists()).toBe(false)

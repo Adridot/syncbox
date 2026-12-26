@@ -7,12 +7,14 @@ from contextlib import closing
 
 import pytest
 from demo import server as demo
+from make_collection import make_collection
 from pyrekordbox.masterdb.aux_files import MasterPlaylistXml
 from pyrekordbox.masterdb.registry import RekordboxAgentRegistry
 from starlette.testclient import TestClient
+from test_performances import play as history_play
 from test_synthetic_collection import _CollectionSession
 
-from syncbox import api, appdb, performances
+from syncbox import api, appdb, performances, rb
 from syncbox.safety import process_guard
 
 
@@ -45,6 +47,62 @@ def _playlists(collection):
 
 def _url(one):
     return f"/api/performances/{one['id']}/export-playlist"
+
+
+def test_repeated_plays_survive_an_encrypted_export_and_restore(tmp_path, monkeypatch):
+    """Use the production playlist writer and reopen SQLCipher after each operation."""
+    make_collection(tmp_path)
+    collection = tmp_path / "master.db"
+    app = tmp_path / "syncbox.db"
+    monkeypatch.setattr(process_guard, "is_rekordbox_running", lambda: False)
+    deps = api.Deps(appdb.open_app_db(app), app_db_path=app)
+    deps.settings.update({"rekordbox_db_path": str(collection), "storage_root": str(tmp_path)})
+    client = TestClient(api.build_app(deps), base_url="http://127.0.0.1")
+    order = ["2", "3", "2"]
+    try:
+        performances.ingest(deps.conn, [
+            history_play(f"play-{n}", "set", f"2026-12-18 20:0{n}:00", track_no=n, content_id=track)
+            for n, track in enumerate(order, 1)
+        ])
+        performances.rebuild(deps.conn)
+        [one] = performances.list_performances(deps.conn)
+        performance = f"/api/performances/{one['id']}"
+        plan = client.get(_url(one)).json()
+        assert [row["content_id"] for row in plan["tracks"]] == order
+        assert client.post(_url(one), json={"plan": plan}).json()["tracks"] == 3
+        # A change in Syncbox alone lets us check both halves of each restore.
+        assert client.patch(performance, json={"favorite": True}).json()["favorite"] == 1
+
+        def entries():
+            with closing(rb.open_readonly(collection)) as db:
+                return db.execute(
+                    "SELECT s.TrackNo, s.ContentID FROM djmdPlaylist p "
+                    "JOIN djmdPlaylist f ON f.ID = p.ParentID "
+                    # An empty playlist must fail the restore check too.
+                    "LEFT JOIN djmdSongPlaylist s ON s.PlaylistID = p.ID AND s.rb_local_deleted = 0 "
+                    "WHERE p.Name = ? AND f.Name = ? AND p.rb_local_deleted = 0 "
+                    "AND f.rb_local_deleted = 0 ORDER BY s.TrackNo",
+                    (plan["playlist"], plan["folder"]),
+                ).fetchall()
+
+        expected = list(enumerate(order, 1))
+        assert entries() == expected
+        backups = "/api/doctor/backups"
+        [before] = client.get(backups).json()["backups"]
+        check = client.get(f"{backups}/{before['name']}/check").json()
+        assert check["verified"] and check["changed"] == 2  # two tracks, three positions
+        assert check["now"]["playlists"] == check["then"]["playlists"] + 1
+        restored = client.post(f"{backups}/{before['name']}/restore").json()
+        assert entries() == []
+        assert client.get(performance).json()["favorite"] == 0
+        undo = f"{backups}/{restored['pre_restore_snapshot']}"
+        assert client.get(f"{undo}/check").json()["verified"]
+        assert client.post(f"{undo}/restore").is_success
+        assert entries() == expected
+        assert client.get(performance).json()["favorite"] == 1
+    finally:
+        client.close()
+        deps.conn.close()
 
 
 def test_the_set_is_written_in_order_with_its_repeats_and_without_what_is_gone(env):

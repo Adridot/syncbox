@@ -2,9 +2,7 @@
 
 ### Requirement: Direct links retain their exact provider item
 
-Deezer, YouTube, and SoundCloud link additions SHALL acquire the identified provider item. The system SHALL NOT substitute another item, another provider, or an approximate local/staged match automatically. This constraint SHALL apply to initial matching, later rematching, staged-file claiming, retries, and manual acquisition requests. An unavailable exact item SHALL remain unresolved with an explanation.
-
-An existing file SHALL be associated automatically only through one of two proofs of identity: recorded provenance for the same provider item and a valid file, or an active local collection content whose ISRC equals the linked item's ISRC and passes the existing ISRC duration guard. Recorded provenance takes precedence. Title, artist, or duration similarity, and staged-file metadata scoring, SHALL NOT associate a file with an exact-source track; other local associations SHALL require explicit user selection. When an ISRC association is applied to Rekordbox, the system SHALL re-verify that the matched content still carries the same ISRC and SHALL otherwise return the row to unresolved before writing.
+Deezer, YouTube and SoundCloud links SHALL acquire the exact item or explain why it remains unresolved. Automatic local reuse SHALL require a valid file with matching provider and item provenance or, failing that, an active local recording with the same ISRC that passes the duration and version checks. Other associations SHALL require explicit selection. Syncbox SHALL recheck ISRC matches before writing and reject the entire reviewed event plan if a match is no longer valid.
 
 #### Scenario: Remix resembles a local original
 - **WHEN** a linked remix resembles a local original by title, artist, or duration and the two carry different ISRCs
@@ -20,11 +18,13 @@ An existing file SHALL be associated automatically only through one of two proof
 
 #### Scenario: ISRC association no longer valid at apply time
 - **WHEN** an ISRC-matched exact-source row is applied and the matched content is no longer active or no longer carries that ISRC
-- **THEN** the row is returned to unresolved before any Rekordbox write and the rest of the event applies normally
+- **THEN** Syncbox returns `stale_snapshot` without writing any track to Rekordbox
+- **AND** sending the remaining tracks requires a new review and confirmation
 
 #### Scenario: Exact Deezer item is unavailable
 - **WHEN** a linked Deezer item is unavailable but another item has the same ISRC
 - **THEN** acquisition fails for the linked item without automatically downloading the other item
+- **AND** retries and manual acquisition requests cannot silently substitute another provider or item
 
 #### Scenario: Subsequent rematch or staged-file scan
 - **WHEN** a linked SoundCloud item is still missing and a later matching or staging scan finds an approximate candidate

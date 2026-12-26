@@ -32,8 +32,16 @@ export interface PlaylistSyncResult {
   }
 }
 
-export interface LibraryTrack {
+export interface ReviewedTrack {
   id: number
+  status: string
+  content_id: string | null
+  staging_file_path: string | null
+  /** Opaque identity of the recording and file at the time the list was read. */
+  review_identity: string | null
+}
+
+export interface LibraryTrack extends ReviewedTrack {
   source_id: number
   spotify_track_id: string
   title: string | null
@@ -41,11 +49,9 @@ export interface LibraryTrack {
   duration_ms: number | null
   isrc: string | null
   cover_url?: string | null
-  status: string
-  content_id: string | null
+  matched_version?: Pick<MatchCandidate, 'title' | 'artist' | 'duration_ms'> | null
   match_method: string | null
   confidence: number | null
-  staging_file_path: string | null
   tags: string[]
   prior_status: string | null
   /** Only a checked link can confirm that no tag is missing. */
@@ -90,8 +96,7 @@ export interface EventSummary {
   counts: Record<string, number>
 }
 
-export interface EventTrack {
-  id: number
+export interface EventTrack extends ReviewedTrack {
   event_id: number
   spotify_track_id: string | null
   source_provider?: 'spotify' | 'deezer' | 'youtube' | 'soundcloud' | null
@@ -106,10 +111,7 @@ export interface EventTrack {
   isrc: string | null
   /** artwork at Spotify or Deezer, when the source gives one */
   cover_url?: string | null
-  status: string
-  content_id: string | null
   confidence: number | null
-  staging_file_path: string | null
   added_after_apply: number
   prior_status: string | null
   /** Where the row came from. Only `playlist` rows take part in a refresh's
@@ -294,6 +296,7 @@ export interface PlaylistRefresh {
 
 export interface MatchCandidate {
   content_id: string
+  file_path?: string | null
   same_title_artist?: boolean
   title: string | null
   artist: string | null

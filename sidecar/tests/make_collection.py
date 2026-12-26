@@ -25,8 +25,8 @@ NOW = datetime(2026, 1, 1)
 ODD_TITLES = {9: "Track 9 [www.site.com]", 10: "Track 10  x "}  # something to fix
 
 
-def main() -> None:
-    path = TESTDATA / "master.db"
+def make_collection(directory: Path) -> None:
+    path = directory / "master.db"
     if path.exists():
         raise SystemExit(f"{path} exists: left as it is")
     engine = create_engine(
@@ -62,7 +62,8 @@ def main() -> None:
         add(tables.DjmdCue, ID="1", ContentID="2", InMsec=0, Kind=0)
         db.commit()
         node = f"{int(playlist.ID):X}"
-    (TESTDATA / "masterPlaylists6.xml").write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
+    engine.dispose()
+    (directory / "masterPlaylists6.xml").write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
 <MASTER_PLAYLIST Version="3.0.0" AutomaticSync="0">
 <PRODUCT Name="rekordbox" Version="7.2.0" Company="AlphaTheta"/>
 <PLAYLISTS><NODE Id="{node}" ParentId="0" Attribute="0" Timestamp="1767225600000" Lib_Type="0" CheckType="0"/></PLAYLISTS>
@@ -71,4 +72,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    make_collection(TESTDATA)

@@ -1,3 +1,7 @@
+> **Historical design.** Since v0.11.0, a lost ISRC match invalidates the
+> [entire reviewed plan](../../specs/event-source-acquisition/spec.md).
+> The repair and its migration plan were retired. See the [verification record](verification.md).
+
 ## Context
 
 See proposal.md - Why. The relevant code today:
@@ -23,9 +27,9 @@ In the exact-source branch of `match_event_tracks`: provenance first (unchanged)
 
 Alternatives: treating Deezer like Spotify (full fuzzy) contradicts the remix/original decision; storing a match method column to distinguish ISRC matches adds schema for something the apply guard can re-verify statelessly (decision 2).
 
-### 2. Apply re-verifies the ISRC instead of demanding provenance
+### 2. Apply re-verifies the ISRC
 
-`apply_event` keeps demoting exact-source `matched` rows that fail `eligible_file`, but first accepts the row when the current snapshot row for `content_id` has a normalized ISRC equal to the track's. The comparison is the matcher's own `_isrc` normalization, so match and apply agree. No new column, no new state.
+The reviewed send rechecks the recording against the current collection. If the content is no longer active or the ISRC no longer matches, the send returns `stale_snapshot` before writing any track. Sending the remaining tracks requires a new review.
 
 ### 3. Reconciliation is a sibling of the acquisition storage migration
 
@@ -70,7 +74,7 @@ Same component pattern as the storage migration block: load the preview, show it
 - [Plan drifts while the user reads it] → fingerprint + file-state equality refuses execution, same as the other repairs.
 - [Duplicate content soft-deleted while Rekordbox is open] → `mutate()` already enforces the closed-Rekordbox guard used by every write.
 
-## Migration Plan
+## Migration Plan (retired in v0.11.0)
 
 1. Ship matcher and apply changes; new imports stop downloading ISRC-known recordings immediately.
 2. The owner opens Health > Backups on production, reads the preview and the coverage figures, and executes once satisfied. Backups are taken by `mutate()`; trashed files are recoverable from the OS trash.

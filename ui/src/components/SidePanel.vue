@@ -47,6 +47,7 @@ function onEscape(event: KeyboardEvent) {
         <Icon name="close" />
       </button>
     </header>
+    <div v-if="$slots.context" class="context"><slot name="context" /></div>
     <!-- table-body: a long list inside only draws the rows in view -->
     <div class="content table-body"><slot /></div>
     <footer v-if="$slots.foot"><slot name="foot" /></footer>
@@ -68,6 +69,7 @@ function onEscape(event: KeyboardEvent) {
   outline-offset: -2px;
 }
 header {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -75,6 +77,13 @@ header {
   border-bottom: 1px solid var(--line);
   font-size: var(--size-large);
   font-weight: 600;
+}
+.context {
+  flex: none;
+  max-height: 24vh;
+  overflow-y: auto;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
 }
 .content {
   flex: 1;
@@ -86,10 +95,14 @@ header {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.context + .content {
+  padding-top: 0;
+}
 .content > :slotted(*) {
   flex: none;
 }
 footer {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;

@@ -10,6 +10,7 @@ import { api, ApiError } from '../api/client'
 import type { LibraryTrack, MyTag, PlaylistSyncResult, Source } from '../api/types'
 import ChooseVersionModal from '../components/ChooseVersionModal.vue'
 import EditTagsModal from '../components/EditTagsModal.vue'
+import EmptyArtwork from '../components/EmptyArtwork.vue'
 import FollowPlaylistModal from '../components/FollowPlaylistModal.vue'
 import Icon from '../components/Icon.vue'
 import LibraryReviewPanel from '../components/LibraryReviewPanel.vue'
@@ -17,6 +18,7 @@ import LibraryTrackPanel from '../components/LibraryTrackPanel.vue'
 import MenuButton from '../components/MenuButton.vue'
 import ModalShell from '../components/ModalShell.vue'
 import NoticeBar, { type Notice } from '../components/NoticeBar.vue'
+import PlaylistSleeve from '../components/PlaylistSleeve.vue'
 import SpotifyAttributionLink from '../components/SpotifyAttributionLink.vue'
 import TagPicker from '../components/TagPicker.vue'
 import TrackStatus from '../components/TrackStatus.vue'
@@ -55,6 +57,7 @@ import {
 import { useRefreshOnReturn } from '../lib/refresh'
 import { namesake } from '../lib/tags'
 import { useTrackList } from '../lib/trackList'
+import { formatDuration, trackName } from '../lib/tracks'
 import { downloadItem, downloadKey, useDownloadsStore } from '../stores/downloads'
 import { usePlaceStore } from '../stores/place'
 import { useStatusStore } from '../stores/status'
@@ -329,6 +332,15 @@ watch(tally, (now) => {
   emptied = true
   filter.value = 'all'
 })
+// The request stays searchable under its own name. Call out the local
+// recording only when the two would read differently in the list.
+function versionOf(track: LibraryTrack) {
+  const local = track.matched_version
+  if (!local) return ''
+  const duration = formatDuration(local.duration_ms)
+  if (local.title === track.title && local.artist === track.artist && duration === formatDuration(track.duration_ms)) return ''
+  return [trackName(local) || t('track.untitled'), duration].filter(Boolean).join(' · ')
+}
 function explained({ track, work }: LibraryRow): string {
   if (groupOf(track.status) !== 'find') return acquisitionDetails(stateOf(track))
   return work === 'busy' ? '' : acquisitionError(stateOf(track)?.error)
@@ -539,15 +551,18 @@ function onTagged() {
             :disabled="writing && (source?.id ?? null) !== openId"
             @click="turnTo(source?.id ?? null)"
           >
-            <span class="name cut" :title="source?.name">{{ source ? source.name : t('library.all') }}</span>
-            <span v-if="source && unread.has(source.id)" class="state stop cut">{{ t('library.unread') }}</span>
-            <span
-              v-else
-              class="state cut"
-              :class="{ cue: works.get(source?.id ?? null) }"
-              :title="works.get(source?.id ?? null)"
-            >
-              {{ works.get(source?.id ?? null) || t(source && !source.last_synced_at ? 'library.unread' : 'library.upToDate') }}
+            <PlaylistSleeve :source="source" :sources="sources" />
+            <span class="playlist">
+              <span class="name cut" :title="source?.name">{{ source ? source.name : t('library.all') }}</span>
+              <span v-if="source && unread.has(source.id)" class="state stop cut">{{ t('library.unread') }}</span>
+              <span
+                v-else
+                class="state"
+                :class="{ cue: works.get(source?.id ?? null) }"
+                :title="works.get(source?.id ?? null)"
+              >
+                {{ works.get(source?.id ?? null) || t(source && !source.last_synced_at ? 'library.unread' : 'library.upToDate') }}
+              </span>
             </span>
           </button>
         </li>
@@ -570,15 +585,19 @@ function onTagged() {
         </div>
         <p v-else-if="!sources" class="empty" role="status">{{ t('common.loading') }}</p>
         <div v-else-if="!sources.length" class="empty">
+          <EmptyArtwork place="library" />
           <h2>{{ t('library.noneTitle') }}</h2>
           <p>{{ t('library.noneBody') }}</p>
           <button class="btn-primary" @click="dialog = 'follow'">{{ t('library.follow') }}</button>
         </div>
         <template v-else>
           <header class="detail-head">
-            <div>
-              <h1 class="cut" :title="open?.name">{{ open?.name ?? t('library.all') }}</h1>
-              <p class="soft cut">{{ summary }}</p>
+            <div class="playlist-head">
+              <PlaylistSleeve :source="open" :sources="sources" />
+              <div class="playlist">
+                <h1 class="cut" :title="open?.name">{{ open?.name ?? t('library.all') }}</h1>
+                <p class="dim cut">{{ summary }}</p>
+              </div>
             </div>
             <template v-if="open">
               <SpotifyAttributionLink kind="playlist" :spotify-id="open.spotify_playlist_id" />
@@ -643,7 +662,11 @@ function onTagged() {
           </div>
 
           <div v-if="!scoped.length" class="empty">
+            <EmptyArtwork place="library" />
             <h2>{{ t('events.noTracks') }}</h2>
+            <button class="btn-secondary" :disabled="syncing || writing" @click="sync(open ? [open] : undefined)">
+              <Icon name="refresh" />{{ t(open ? 'events.refresh' : 'library.readAll') }}
+            </button>
           </div>
           <div v-else class="table">
             <div
@@ -668,9 +691,10 @@ function onTagged() {
                     @change="pickShown"
                   />
                 </span>
-                <span role="columnheader">{{ t('events.column.title') }}</span>
+                <span role="columnheader" class="title-heading">{{ t('events.column.title') }}</span>
                 <span role="columnheader" class="artist">{{ t('events.column.artist') }}</span>
                 <span role="columnheader">{{ t('library.tag') }}</span>
+                <span role="columnheader" class="end duration">{{ t('trackPanel.duration') }}</span>
                 <span role="columnheader" class="end">{{ t('trackPanel.state') }}</span>
               </div>
               <div ref="body" class="v-rows" role="rowgroup" :style="{ height: `${totalSize}px` }">
@@ -720,6 +744,7 @@ function onTagged() {
                   <span v-else role="gridcell" class="cut dim" :title="row.track.tags.join(', ')">
                     {{ row.track.tags.join(', ') }}
                   </span>
+                  <span role="gridcell" class="end duration dim">{{ formatDuration(row.track.duration_ms) }}</span>
                   <span role="gridcell">
                     <TrackStatus
                       :work="row.work"
@@ -728,10 +753,15 @@ function onTagged() {
                       :provider="leadFor(row.track).acquisition?.provider"
                     />
                   </span>
+                  <span v-if="versionOf(row.track)" role="gridcell" class="row-note linked">
+                    <Icon name="versions" />
+                    <span class="cut" :title="versionOf(row.track)">{{ t('version.associated') }} · {{ versionOf(row.track) }}</span>
+                  </span>
                   <span v-if="explained(row)" role="gridcell" class="row-note">{{ explained(row) }}</span>
                 </div>
               </div>
               <div v-if="!visible.length" class="empty none">
+                <Icon name="search" />
                 <h2>{{ t('events.noMatch') }}</h2>
                 <button class="btn-secondary" @click="showAll">{{ t('events.clearFilters') }}</button>
               </div>
@@ -869,11 +899,35 @@ function onTagged() {
 .split-foot {
   justify-content: space-between;
 }
+.split-item, .playlist-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.split-item {
+  padding: 8px;
+  margin-bottom: 2px;
+}
+.split-item .name {
+  font-weight: 600;
+}
+.split-item .state {
+  margin-top: 2px;
+  text-wrap: pretty;
+}
+.playlist-head {
+  --art-size: 52px;
+  gap: 12px;
+}
+.playlist {
+  min-width: 0;
+  flex: 1;
+}
 .split-item .state.stop {
   color: var(--stop);
 }
 .detail-head {
-  padding-bottom: 6px;
+  padding-bottom: 12px;
 }
 .unread,
 .doubt {
@@ -919,12 +973,11 @@ function onTagged() {
 }
 .table-head,
 .row {
-  grid-template-columns: 16px minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 0.8fr) 151px;
+  grid-template-columns: 16px minmax(0, 1.9fr) minmax(0, 1fr) minmax(100px, 0.85fr) 52px 151px;
   column-gap: 12px;
 }
 .table-body {
   position: relative;
-  scroll-padding-top: 28px;
 }
 .row {
   cursor: pointer;
@@ -951,16 +1004,35 @@ function onTagged() {
 }
 .row-note {
   grid-column: 2 / -1;
-  padding-left: 40px; /* under the title, clear of the sleeve */
+  padding-left: var(--track-indent);
   white-space: pre-line;
 }
-.none {
-  margin-top: 48px;
+.linked {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 0;
 }
-@container (max-width: 670px) {
+@container (max-width: 800px) {
   .table-head,
   .row {
-    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 104px) 136px;
+    grid-template-columns: 16px minmax(0, 1fr) minmax(100px, 0.4fr) 48px 136px;
+  }
+  .artist {
+    display: none;
+  }
+  .row :deep(.artist-under) {
+    display: block;
+  }
+}
+@container (max-width: 580px) {
+  .table-head,
+  .row {
+    grid-template-columns: 16px minmax(0, 1fr) 94px 128px;
+    column-gap: 8px;
+  }
+  .duration {
+    display: none;
   }
 }
 </style>

@@ -6,7 +6,7 @@ import uuid
 
 from syncbox import events_service
 from syncbox.music_links import LinkError, parse_link
-from syncbox.provider_http import artwork_url
+from syncbox.provider_http import artwork_url, is_deezer_artwork
 
 MAX_ITEMS = 1000
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
@@ -40,6 +40,26 @@ def get(conn, event_id, import_id):
     if row is None:
         raise KeyError("link import not found")
     return _decode(row)
+
+
+def clear_spotify_covers(conn):
+    """Keep preview selections and committed import references usable for recovery."""
+    for import_id, encoded in conn.execute(
+        "SELECT id, manifest FROM event_link_imports WHERE manifest IS NOT NULL"
+    ):
+        manifest = json.loads(encoded)
+        # Imported databases only guarantee valid JSON. An unrelated old
+        # preview must never roll back the entire disconnect.
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("entries"), list):
+            continue
+        changed = False
+        for entry in manifest["entries"]:
+            if isinstance(entry, dict) and entry.get("cover_url") and not is_deezer_artwork(entry["cover_url"]):
+                entry["cover_url"] = None
+                changed = True
+        if changed:
+            conn.execute("UPDATE event_link_imports SET manifest = ? WHERE id = ?",
+                         (_json(manifest), import_id))
 
 
 def list_imports(conn, event_id):

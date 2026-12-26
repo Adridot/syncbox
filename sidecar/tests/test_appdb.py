@@ -235,13 +235,13 @@ def test_import_copy_failure_leaves_live_database_untouched(tmp_path, monkeypatc
     before = db.read_bytes()
 
     monkeypatch.setattr(
-        appdb.shutil, "copy2", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("copy failed"))
+        appdb.shutil, "copyfile", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("copy failed"))
     )
     with pytest.raises(OSError, match="copy failed"):
         appdb.import_data(db, source)
 
     assert db.read_bytes() == before
-    assert not list(tmp_path.glob(".app.db.import-*.tmp"))
+    assert not list(tmp_path.glob(".app.db.import-*"))
 
 
 def test_import_replace_failure_keeps_original_and_safety_backup(tmp_path, monkeypatch):
@@ -262,7 +262,7 @@ def test_import_replace_failure_keeps_original_and_safety_backup(tmp_path, monke
     backups = list(tmp_path.glob("app.db.pre-import-*"))
     assert len(backups) == 1
     assert backups[0].read_bytes() == before
-    assert not list(tmp_path.glob(".app.db.import-*.tmp"))
+    assert not list(tmp_path.glob(".app.db.import-*"))
 
 
 def test_export_refuses_overwrite(tmp_path):
