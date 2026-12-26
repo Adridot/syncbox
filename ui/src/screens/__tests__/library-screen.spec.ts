@@ -620,11 +620,14 @@ test('a daily reading that got no answer is tried again on the next visit', asyn
 
 test('the daily reading waits for the drive to be back', async () => {
   const old = [source(1, 'House', { last_synced_at: '2026-01-01 10:00:00' })]
-  const { calls } = await open({}, { sources: old, connected: true, away: ['storage_root'] })
+  const { wrapper, calls } = await open({}, { sources: old, connected: true, away: ['storage_root'] })
   const reads = () => calls.filter((call) => call.path === '/api/sources/sync').length
   expect(reads()).toBe(0)
-  useStatusStore().unavailablePaths = []
-  await vi.waitFor(() => expect(reads()).toBe(1), 5000) // slow on a busy machine
+  const status = useStatusStore(wrapper.vm.$pinia)
+  status.unavailablePaths = []
+  await flushPromises()
+  expect(reads()).toBe(1)
+  wrapper.unmount()
 })
 
 test('the daily reading adds at the end, and moves nothing one is reading', async () => {

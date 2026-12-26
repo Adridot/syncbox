@@ -697,7 +697,7 @@ test('a delayed choice updates its row without closing the next track', async ()
     eventTrack({ id: 2, title: 'Nocturne', status: 'applied' }),
   ], {}, (state) => ({
     'GET /api/events/1/tracks/1/candidates': {
-      candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }],
+      candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }],
     },
     'POST /api/events/1/tracks/1/match': async () => {
       await saved
@@ -1072,7 +1072,7 @@ test('an ambiguous track can be removed from its version panel', async () => {
 test('after a choice the keyboard is back on the row, even if the busy button lost it', async () => {
   const { wrapper } = await open([eventTrack({ status: 'ambiguous', title: 'Mirage' })], {}, (state) => ({
     'GET /api/events/1/tracks/1/candidates': {
-      candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }],
+      candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }],
     },
     'POST /api/events/1/tracks/1/match': () => {
       // what a browser does to a focused button that gets disabled
@@ -1093,9 +1093,9 @@ test('an alternate cut is visible, the other request is read-only and no cut is 
   const { wrapper, calls } = await open([eventTrack({ status: 'ambiguous', title: 'Mirage' })], {}, () => ({
     'GET /api/events/1/tracks/1/candidates': {
       candidates: [
-        { content_id: 'radio', title: 'Radio Edit', confidence: 99 },
-        { content_id: 'long', title: 'Extended Mix', confidence: 0, same_title_artist: true },
-        { content_id: 'other', title: 'Unrelated', confidence: 25 },
+        { content_id: 'radio', title: 'Radio Edit', artist: null, confidence: 99 },
+        { content_id: 'long', title: 'Extended Mix', artist: null, confidence: 0, same_title_artist: true },
+        { content_id: 'other', title: 'Unrelated', artist: null, confidence: 25 },
       ],
       other_requests: [{ name: 'Club Atlas', position: 2 }],
     },
@@ -1168,8 +1168,8 @@ test('two downloads, one fails: it alone starts again, and the version ticked me
     }),
     'GET /api/events/1/tracks/3/candidates': {
       candidates: [
-        { content_id: 'radio', title: 'Radio Edit', confidence: 99, format: 'MP3', analysed: true },
-        { content_id: 'long', title: 'Extended Mix', confidence: 98, analysed: null },
+        { content_id: 'radio', title: 'Radio Edit', artist: null, confidence: 99, format: 'MP3', analysed: true },
+        { content_id: 'long', title: 'Extended Mix', artist: null, confidence: 98, analysed: null },
       ],
     },
     'POST /api/events/1/tracks/3/match': () => setStatus(state, 3, 'matched'),
@@ -1253,7 +1253,7 @@ test('“mark as missing” can be undone, and a download turned off says where 
     eventTrack({ status: 'missing', title: 'Mirage', chosen_content_id: '' }),
   ], {}, () => ({
     'GET /api/missing/event': { entries: [{ id: 1, purchase_links: [], acquisition: { available: false, provider: 'deezer', reason: 'disabled' } }] },
-    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }] },
   }))
   await look(wrapper, 'Mirage')
   expect(wrapper.get('.side-panel').text()).toContain('Deezer downloads are not turned on.')
@@ -1267,7 +1267,7 @@ test('a file no track uses any more is named after a choice, one click from its 
   let unlisted: { path: string; mark: string }[] = []
   const { wrapper, calls } = await open([eventTrack({ status: 'ambiguous', title: 'Mirage' })], {}, (state) => ({
     'GET /api/events/1/unlisted': () => ({ unlisted }),
-    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }] },
     'POST /api/events/1/tracks/1/match': () => setStatus(state, 1, 'matched'),
   }))
   expect(button(wrapper, '1 file outside the list')).toBeUndefined()
@@ -1371,7 +1371,7 @@ test('the folder is only searched for a track when none of the versions fits', a
     eventTrack({ id: 1, status: 'ambiguous', title: 'Mirage' }),
     eventTrack({ id: 2, status: 'removed_upstream', prior_status: 'ready', title: 'Gone' }),
   ], {}, (state) => ({
-    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }] },
     'POST /api/events/1/tracks/1/match': () => setStatus(state, 1, 'missing'),
   }))
   const count = (end: string) => calls.filter((call) => call.path.endsWith(end)).length
@@ -1393,7 +1393,7 @@ test('closing the downloads does not go back to the comparison of another track'
     eventTrack({ id: 2, status: 'acquisition_failed', title: 'Ondes' }),
   ], {}, () => ({
     'GET /api/missing/event': { entries: [{ id: 2, purchase_links: [], acquisition: { available: true, provider: 'deezer' } }] },
-    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', confidence: 99 }] },
+    'GET /api/events/1/tracks/1/candidates': { candidates: [{ content_id: 'long', title: 'Extended', artist: null, confidence: 99 }] },
   }))
   await look(wrapper, 'Mirage')
   if (button(wrapper, 'Compare')) await press(wrapper, 'Compare')
@@ -1412,9 +1412,9 @@ test('a version ticked in the folded group is still in sight on return', async (
     eventTrack({ id: 1, status: 'ambiguous', title: 'Mirage' }),
   ], {}, () => ({
     'GET /api/events/1/tracks/1/candidates': { candidates: [
-      { content_id: 'near', title: 'Mirage', confidence: 99 },
-      { content_id: 'next', title: 'Mirages', confidence: 60 },
-      { content_id: 'far', title: 'Something else', confidence: 12 },
+      { content_id: 'near', title: 'Mirage', artist: null, confidence: 99 },
+      { content_id: 'next', title: 'Mirages', artist: null, confidence: 60 },
+      { content_id: 'far', title: 'Something else', artist: null, confidence: 12 },
     ] },
   }))
   await press(wrapper, 'Pick a version for 1 track')
